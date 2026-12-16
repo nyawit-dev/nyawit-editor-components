@@ -26,7 +26,7 @@ const siblings = computed(() =>
   <div>
     <div style="margin-bottom: 14px; display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--muted)">
       <button type="button" class="mini-btn" @click="emit('filter-category', 'all')">
-        ← Katalog 49 Komponen
+        ← Katalog 67 Komponen
       </button>
       <span>/</span>
       <button

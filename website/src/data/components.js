@@ -7,6 +7,7 @@ export const CATEGORIES = [
   { slug: 'kolaborasi-agen', title: 'Kolaborasi & Agen', count: 4 },
   { slug: 'diagnostik-git', title: 'Diagnostik & Git', count: 2 },
   { slug: 'editor', title: 'Editor & CodeEditor', count: 7 },
+  { slug: 'material3', title: 'Material Design 3', count: 18 },
 ]
 
 export const COMPONENTS = [
@@ -1019,6 +1020,303 @@ assert_eq!(state.cursor_position(), Position::new(1, 13));`,
       { symbol: 'EditorState::with_text(s, Language)', desc: 'Menginisialisasi buffer Rope dengan deteksi bahasa Rust/Json/PlainText.' },
       { symbol: 'apply(Action) / set_selection(Selection) / selected_text()', desc: 'Manipulasi kursor, seleksi lintas baris, clipboard, dan undo/redo.' },
       { symbol: 'GPUI Interaktif (ShowcaseView)', desc: 'Mendukung seleksi drag mouse, double/triple-click, Ctrl+C/X/V, Ctrl+/, Ctrl+D, Find/Replace, Completion, Gutter & Minimap.' },
+    ],
+  },
+  {
+    slug: 'badge',
+    name: 'Badge',
+    category: 'Material Design 3',
+    categorySlug: 'material3',
+    summary: "Lencana titik/angka (maks 999+) untuk menandai notifikasi pada ikon atau item navigasi.",
+    code: `use nyawit_components::material3::Badge;
+
+let titik = Badge::dot();
+let angka = Badge::count(24);
+let penuh = Badge::count(1500);
+assert!(titik.is_dot());
+assert_eq!(angka.label().as_deref(), Some("24"));
+assert_eq!(penuh.label().as_deref(), Some("999+"));`,
+    api: [
+      { symbol: 'nyawit_components::material3::Badge', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+    ],
+  },
+  {
+    slug: 'fab',
+    name: 'Fab',
+    category: 'Material Design 3',
+    categorySlug: 'material3',
+    summary: "Floating Action Button: tombol aksi utama melayang, ukuran Small/Medium/Large.",
+    code: `use nyawit_components::material3::{Fab, FabSize};
+
+let mut fab = Fab::new("+");
+fab.size = FabSize::Large;
+assert_eq!(fab.size.diameter(), 96.0);`,
+    api: [
+      { symbol: 'nyawit_components::material3::Fab', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+    ],
+  },
+  {
+    slug: 'extended-fab',
+    name: 'ExtendedFab',
+    category: 'Material Design 3',
+    categorySlug: 'material3',
+    summary: "FAB memanjang dengan label teks; bisa diciutkan menjadi FAB biasa.",
+    code: `use nyawit_components::material3::ExtendedFab;
+
+let mut fab = ExtendedFab::new("Tulis").with_icon("✎");
+assert!(fab.expanded);
+assert!(!fab.toggle_expanded());`,
+    api: [
+      { symbol: 'nyawit_components::material3::ExtendedFab', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+    ],
+  },
+  {
+    slug: 'card',
+    name: 'Card',
+    category: 'Material Design 3',
+    categorySlug: 'material3',
+    summary: "Kartu konten Elevated/Filled/Outlined dengan header, isi, dan baris aksi.",
+    code: `use nyawit_components::material3::{Card, CardVariant};
+
+let mut kartu = Card::new("Hutan Nyawit", "Ringkasan kondisi hutan hari ini.");
+kartu.variant = CardVariant::Outlined;
+kartu.actions = vec!["Bagikan".into(), "Jelajahi".into()];
+assert_eq!(kartu.actions.len(), 2);`,
+    api: [
+      { symbol: 'nyawit_components::material3::Card', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+    ],
+  },
+  {
+    slug: 'navigation-bar',
+    name: 'NavigationBar',
+    category: 'Material Design 3',
+    categorySlug: 'material3',
+    summary: "Bilah navigasi bawah: ikon + label dengan indikator pill pada tujuan terpilih.",
+    code: `use nyawit_components::material3::{Badge, NavigationBar, NavigationItem};
+
+let mut bar = NavigationBar::new(vec![
+    NavigationItem::new("⌂", "Beranda"),
+    NavigationItem::new("✉", "Pesan").with_badge(Badge::count(3)),
+]);
+assert!(bar.select(1));
+assert_eq!(bar.selected_item().unwrap().label, "Pesan");`,
+    api: [
+      { symbol: 'nyawit_components::material3::NavigationBar', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+    ],
+  },
+  {
+    slug: 'navigation-rail',
+    name: 'NavigationRail',
+    category: 'Material Design 3',
+    categorySlug: 'material3',
+    summary: "Rel navigasi tegak untuk layar lebar: ikon + label + indikator pill.",
+    code: `use nyawit_components::material3::{NavigationItem, NavigationRail};
+
+let mut rail = NavigationRail::new(vec![
+    NavigationItem::new("⌂", "Beranda"),
+    NavigationItem::new("⌕", "Cari"),
+]);
+assert!(rail.select(1));`,
+    api: [
+      { symbol: 'nyawit_components::material3::NavigationRail', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+    ],
+  },
+  {
+    slug: 'navigation-drawer',
+    name: 'NavigationDrawer',
+    category: 'Material Design 3',
+    categorySlug: 'material3',
+    summary: "Laci navigasi samping dengan judul, item pill penuh, dan badge.",
+    code: `use nyawit_components::material3::{Badge, NavigationDrawer, NavigationItem};
+
+let mut drawer = NavigationDrawer::new(vec![
+    NavigationItem::new("✉", "Kotak masuk").with_badge(Badge::count(24)),
+    NavigationItem::new("➤", "Terkirim"),
+]);
+drawer.title = Some("Surat".into());
+drawer.open = true;
+assert!(drawer.select(1));`,
+    api: [
+      { symbol: 'nyawit_components::material3::NavigationDrawer', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+    ],
+  },
+  {
+    slug: 'top-app-bar',
+    name: 'TopAppBar',
+    category: 'Material Design 3',
+    categorySlug: 'material3',
+    summary: "Bilah aplikasi atas Small/Medium/Large/CenterAligned dengan aksi.",
+    code: `use nyawit_components::material3::{TopAppBar, TopAppBarVariant};
+
+let mut bar = TopAppBar::new("Hutan Nyawit");
+bar.variant = TopAppBarVariant::Large;
+bar.actions = vec!["⌕".into(), "⋮".into()];
+assert_eq!(bar.variant.height(), 152.0);`,
+    api: [
+      { symbol: 'nyawit_components::material3::TopAppBar', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+    ],
+  },
+  {
+    slug: 'bottom-app-bar',
+    name: 'BottomAppBar',
+    category: 'Material Design 3',
+    categorySlug: 'material3',
+    summary: "Bilah aplikasi bawah dengan aksi dan FAB opsional.",
+    code: `use nyawit_components::material3::BottomAppBar;
+
+let mut bar = BottomAppBar::new(vec!["☰".into(), "⌕".into(), "★".into()]);
+bar.fab_icon = Some("+".into());
+assert_eq!(bar.height(), 80.0);`,
+    api: [
+      { symbol: 'nyawit_components::material3::BottomAppBar', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+    ],
+  },
+  {
+    slug: 'search-bar',
+    name: 'SearchBar',
+    category: 'Material Design 3',
+    categorySlug: 'material3',
+    summary: "Bilah pencarian pill tinggi 56 dengan kueri dan tombol bersihkan.",
+    code: `use nyawit_components::material3::SearchBar;
+
+let mut cari = SearchBar::new("Cari di Nyawit");
+cari.set_query("sawit");
+assert_eq!(cari.query, "sawit");
+cari.clear();
+assert!(cari.query.is_empty());`,
+    api: [
+      { symbol: 'nyawit_components::material3::SearchBar', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+    ],
+  },
+  {
+    slug: 'search-view',
+    name: 'SearchView',
+    category: 'Material Design 3',
+    categorySlug: 'material3',
+    summary: "Tampilan pencarian aktif dengan daftar saran tersaring dari kueri.",
+    code: `use nyawit_components::material3::SearchView;
+
+let mut view = SearchView::new("Cari", vec!["sawit".into(), "sagu".into(), "hutan".into()]);
+view.activate();
+view.bar.set_query("sa");
+assert_eq!(view.filtered().len(), 2);`,
+    api: [
+      { symbol: 'nyawit_components::material3::SearchView', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+    ],
+  },
+  {
+    slug: 'dialog',
+    name: 'Dialog',
+    category: 'Material Design 3',
+    categorySlug: 'material3',
+    summary: "Dialog Basic/FullScreen dengan ikon, judul, isi, dan aksi konfirmasi/batal.",
+    code: `use nyawit_components::material3::Dialog;
+
+let mut dialog = Dialog::basic("Hapus berkas?", "Tindakan ini tidak bisa diurungkan.");
+dialog.open = true;
+dialog.confirm();
+assert!(!dialog.open);`,
+    api: [
+      { symbol: 'nyawit_components::material3::Dialog', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+    ],
+  },
+  {
+    slug: 'bottom-sheet',
+    name: 'BottomSheet',
+    category: 'Material Design 3',
+    categorySlug: 'material3',
+    summary: "Lembar bawah modal dengan drag handle dan fraksi ekspansi.",
+    code: `use nyawit_components::material3::BottomSheet;
+
+let mut sheet = BottomSheet::new("Pilihan berbagi");
+sheet.set_fraction(0.5);
+assert!(sheet.open);
+sheet.dismiss();
+assert!(!sheet.open);`,
+    api: [
+      { symbol: 'nyawit_components::material3::BottomSheet', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+    ],
+  },
+  {
+    slug: 'snackbar',
+    name: 'Snackbar',
+    category: 'Material Design 3',
+    categorySlug: 'material3',
+    summary: "Pesan singkat sementara dengan aksi (mis. Urungkan) lewat SnackbarHost.",
+    code: `use nyawit_components::material3::{Snackbar, SnackbarHost};
+
+let mut host = SnackbarHost::default();
+host.show(Snackbar::new("Berkas dihapus").with_action("Urungkan"));
+assert!(host.current.is_some());
+host.dismiss_current();
+assert!(host.current.is_none());`,
+    api: [
+      { symbol: 'nyawit_components::material3::Snackbar', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+    ],
+  },
+  {
+    slug: 'date-picker',
+    name: 'DatePicker',
+    category: 'Material Design 3',
+    categorySlug: 'material3',
+    summary: "Pemilih tanggal kalender bulanan (kabisat benar) dengan nama bulan Indonesia.",
+    code: `use nyawit_components::material3::DatePicker;
+
+let mut tanggal = DatePicker::new(2026, 12);
+assert_eq!(tanggal.days_in_month(), 31);
+assert!(tanggal.select_day(16));
+assert_eq!(tanggal.selected_text().as_deref(), Some("16 Desember 2026"));`,
+    api: [
+      { symbol: 'nyawit_components::material3::DatePicker', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+    ],
+  },
+  {
+    slug: 'time-picker',
+    name: 'TimePicker',
+    category: 'Material Design 3',
+    categorySlug: 'material3',
+    summary: "Pemilih waktu 24/12 jam dengan sudut dial jam dan menit.",
+    code: `use nyawit_components::material3::TimePicker;
+
+let mut waktu = TimePicker::new(22, 45);
+waktu.add_minutes(30);
+assert_eq!(waktu.text(), "23:15");`,
+    api: [
+      { symbol: 'nyawit_components::material3::TimePicker', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+    ],
+  },
+  {
+    slug: 'carousel',
+    name: 'Carousel',
+    category: 'Material Design 3',
+    categorySlug: 'material3',
+    summary: "Korsel item horizontal dengan navigasi sebelum/sesudah.",
+    code: `use nyawit_components::material3::{Carousel, CarouselItem};
+
+let mut carousel = Carousel::new(vec![
+    CarouselItem::new("Hutan hujan"),
+    CarouselItem::new("Sungai"),
+]);
+assert_eq!(carousel.next_item(), 1);
+assert_eq!(carousel.current().unwrap().title, "Sungai");`,
+    api: [
+      { symbol: 'nyawit_components::material3::Carousel', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+    ],
+  },
+  {
+    slug: 'progress-indicator',
+    name: 'ProgressIndicator',
+    category: 'Material Design 3',
+    categorySlug: 'material3',
+    summary: "Indikator kemajuan Linear/Circular, determinate atau indeterminate.",
+    code: `use nyawit_components::material3::ProgressIndicator;
+
+let linear = ProgressIndicator::linear(0.7);
+let circular = ProgressIndicator::circular(0.25);
+assert_eq!(linear.fraction(), 0.7);
+assert_eq!(circular.fraction(), 0.25);`,
+    api: [
+      { symbol: 'nyawit_components::material3::ProgressIndicator', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
     ],
   },
 ]

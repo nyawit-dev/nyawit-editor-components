@@ -54,7 +54,7 @@ Semua komponen di `nyawit-components` berbentuk struct data + metode state. Lapi
 ## Menjalankan Proyek Sampel
 
 ```sh
-# 1. Showcase GPUI native: 49 komponen interaktif + CodeEditor + tombol </> contoh kode
+# 1. Showcase GPUI native: 67 komponen interaktif + CodeEditor + tombol </> contoh kode
 cargo run -p nyawit-showcase
 
 # 2. Cetak contoh kode komponen tertentu langsung dari showcase CLI
@@ -65,6 +65,6 @@ cargo run -p nyawit-showcase -- --contoh CodeEditor
 cargo run -p nyawit-editor-demo
 cargo run -p nyawit-editor-demo -- --smoke
 
-# 4. Jalankan seluruh 49 contoh dokumentasi (diverifikasi compiler)
+# 4. Jalankan seluruh 67 contoh dokumentasi (diverifikasi compiler)
 cargo run -p nyawit-editor-demo --bin docs_examples
 ```

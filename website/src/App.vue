@@ -122,7 +122,7 @@ function onSearchInput() {
           :class="{ active: route === 'katalog' || selectedComponent }"
           @click="openCategory('all')"
         >
-          49 Komponen
+          67 Komponen
         </button>
         <button
           type="button"
@@ -246,7 +246,7 @@ function onSearchInput() {
         </div>
 
         <div class="side-group">
-          <div class="side-heading">Katalog (49)</div>
+          <div class="side-heading">Katalog (67)</div>
           <button
             type="button"
             class="side-link"
@@ -254,7 +254,7 @@ function onSearchInput() {
             @click="openCategory('all')"
           >
             <span>Semua Komponen</span>
-            <span class="side-count">49</span>
+            <span class="side-count">67</span>
           </button>
           <button
             v-for="cat in CATEGORIES"
@@ -301,10 +301,10 @@ function onSearchInput() {
           @navigate="(dest) => navigate(dest)"
         />
 
-        <!-- KATALOG 49 KOMPONEN -->
+        <!-- KATALOG 67 KOMPONEN -->
         <div v-else-if="route === 'katalog'">
           <div style="margin-bottom: 16px">
-            <h1 style="margin: 0 0 6px; font-size: 28px">Katalog 49 Komponen Nyawit</h1>
+            <h1 style="margin: 0 0 6px; font-size: 28px">Katalog 67 Komponen Nyawit</h1>
             <p style="margin: 0; color: var(--muted)">
               Klik <strong>&lt;/&gt; Contoh Kode</strong> untuk melihat kode Rust langsung, atau klik
               gambar/<strong>Detail &amp; API</strong> untuk dokumentasi penuh tiap komponen.
@@ -318,7 +318,7 @@ function onSearchInput() {
               :class="{ active: categoryFilter === 'all' }"
               @click="categoryFilter = 'all'"
             >
-              Semua (49)
+              Semua (67)
             </button>
             <button
               v-for="cat in CATEGORIES"
@@ -351,7 +351,7 @@ function onSearchInput() {
           <section class="hero">
             <div>
               <span class="brand-badge">Rust 1.90+ · GPUI Native · GPL-3.0-or-later</span>
-              <h1>49 Komponen UI &amp; Editor Kode Rust Bertema Hutan</h1>
+              <h1>67 Komponen UI &amp; Editor Kode Rust Bertema Hutan</h1>
               <p>
                 Library komponen antarmuka framework-agnostic dan mesin editor kode clean-room dengan
                 <em>Rope</em>, seleksi presisi, undo/redo transaksi, syntax highlighting, tema Hutan
@@ -359,7 +359,7 @@ function onSearchInput() {
               </p>
               <div class="hero-actions">
                 <button type="button" class="btn-primary" @click="openCategory('all')">
-                  Jelajahi 49 Komponen →
+                  Jelajahi 67 Komponen →
                 </button>
                 <button type="button" class="btn-secondary" @click="navigate('memulai')">
                   Panduan Memulai
@@ -371,13 +371,13 @@ function onSearchInput() {
             </div>
 
             <div class="hero-preview">
-              <img :src="`${base}previews/katalog.png`" alt="Showcase GPUI 49 Komponen Nyawit" />
+              <img :src="`${base}previews/katalog.png`" alt="Showcase GPUI 67 Komponen Nyawit" />
             </div>
           </section>
 
           <section class="stats-row">
             <div class="stat-card">
-              <div class="stat-value">49</div>
+              <div class="stat-value">67</div>
               <div class="stat-label">Komponen UI Teruji &amp; Terdokumentasi</div>
             </div>
             <div class="stat-card">
@@ -386,7 +386,7 @@ function onSearchInput() {
             </div>
             <div class="stat-card">
               <div class="stat-value">114</div>
-              <div class="stat-label">Unit Test Lulus + 49 Contoh Compiler</div>
+              <div class="stat-label">Unit Test Lulus + 67 Contoh Compiler</div>
             </div>
             <div class="stat-card">
               <div class="stat-value">GPUI</div>
@@ -407,7 +407,7 @@ function onSearchInput() {
             <div class="comp-card-head" style="margin-bottom: 14px">
               <h2 style="margin: 0">Kelompok Komponen</h2>
               <button type="button" class="mini-btn" @click="openCategory('all')">
-                Lihat Semua 49 Komponen →
+                Lihat Semua 67 Komponen →
               </button>
             </div>
             <div class="swatch-grid">

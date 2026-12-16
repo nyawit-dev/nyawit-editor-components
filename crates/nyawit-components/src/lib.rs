@@ -15,6 +15,7 @@ use nyawit_editor_theme::{Color, Theme};
 pub mod collab;
 pub mod editor_advanced;
 pub mod general;
+pub mod material3;
 
 /// Ukuran standar komponen interaktif.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1145,6 +1146,24 @@ pub const CATALOG: &[&str] = &[
     "HoverPopup",
     "FindReplaceBar",
     "CodeEditor",
+    "Badge",
+    "Fab",
+    "ExtendedFab",
+    "Card",
+    "NavigationBar",
+    "NavigationRail",
+    "NavigationDrawer",
+    "TopAppBar",
+    "BottomAppBar",
+    "SearchBar",
+    "SearchView",
+    "Dialog",
+    "BottomSheet",
+    "Snackbar",
+    "DatePicker",
+    "TimePicker",
+    "Carousel",
+    "ProgressIndicator",
 ];
 
 #[cfg(test)]
@@ -1286,6 +1305,6 @@ mod tests {
 
     #[test]
     fn catalog_complete() {
-        assert_eq!(CATALOG.len(), 49);
+        assert_eq!(CATALOG.len(), 67);
     }
 }

@@ -109,7 +109,7 @@ jobs:
           cat > release-notes.md <<'EOF'
           ## Nyawit Editor Components — Library & Showcase
 
-          Rilis resmi library **49 komponen UI** framework-agnostic & **editor kode Rust clean-room** bertema **Hutan** (`GPL-3.0-or-later`).
+          Rilis resmi library **67 komponen UI** framework-agnostic & **editor kode Rust clean-room** bertema **Hutan** (`GPL-3.0-or-later`).
 
           ### Paket Library yang Disertakan
           - Bundel sumber lengkap library (`.tar.gz` & `.zip` berisi semua 6 crate: `nyawit-editor-core`, `nyawit-editor-theme`, `nyawit-editor-highlight`, `nyawit-editor`, `nyawit-components`, `nyawit-editor-gpui`)

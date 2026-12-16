@@ -14,6 +14,12 @@ use nyawit_components::general::{
     Accordion, Breadcrumb, BreadcrumbItem, Key, MarkdownPreview, Pagination, ProgressBar,
     RadioGroup, SegmentedControl, Slider, Spinner, Splitter, Thumbnail,
 };
+use nyawit_components::material3::{
+    Badge, BottomAppBar, BottomSheet, Card, CardVariant, Carousel, CarouselItem, DatePicker,
+    Dialog, ExtendedFab, Fab, FabSize, NavigationBar, NavigationDrawer, NavigationItem,
+    NavigationRail, ProgressIndicator, SearchBar, SearchView, Snackbar, SnackbarHost, TimePicker,
+    TopAppBar, TopAppBarVariant,
+};
 use nyawit_components::{
     Avatar, Banner, Button, ButtonState, Callout, Checkbox, Chip, ContextMenu, DataTable, Divider,
     Dropdown, Icon, IconButton, Label, List, ListItem, MenuItem, Modal, Notification, Popover,
@@ -87,7 +93,26 @@ fn main() {
     contoh_find_replace_bar();
     contoh_code_editor();
 
-    println!("Semua 49 contoh komponen di dokumentasi terverifikasi!");
+    println!("Semua 67 contoh komponen di dokumentasi terverifikasi!");
+    // Material Design 3 (komponen baru)
+    contoh_m3_badge();
+    contoh_m3_fab();
+    contoh_m3_extendedfab();
+    contoh_m3_card();
+    contoh_m3_navigationbar();
+    contoh_m3_navigationrail();
+    contoh_m3_navigationdrawer();
+    contoh_m3_topappbar();
+    contoh_m3_bottomappbar();
+    contoh_m3_searchbar();
+    contoh_m3_searchview();
+    contoh_m3_dialog();
+    contoh_m3_bottomsheet();
+    contoh_m3_snackbar();
+    contoh_m3_datepicker();
+    contoh_m3_timepicker();
+    contoh_m3_carousel();
+    contoh_m3_progressindicator();
 }
 
 // --- Dasar ---
@@ -695,4 +720,139 @@ fn contoh_code_editor() {
     assert_eq!(state.selected_text(), "salam");
     assert_eq!(state.cursor_position(), Position::new(1, 13));
     assert!(!state.highlights().is_empty());
+}
+
+fn contoh_m3_badge() {
+    let titik = Badge::dot();
+    let angka = Badge::count(24);
+    let penuh = Badge::count(1500);
+    assert!(titik.is_dot());
+    assert_eq!(angka.label().as_deref(), Some("24"));
+    assert_eq!(penuh.label().as_deref(), Some("999+"));
+}
+
+fn contoh_m3_fab() {
+    let mut fab = Fab::new("+");
+    fab.size = FabSize::Large;
+    assert_eq!(fab.size.diameter(), 96.0);
+}
+
+fn contoh_m3_extendedfab() {
+    let mut fab = ExtendedFab::new("Tulis").with_icon("✎");
+    assert!(fab.expanded);
+    assert!(!fab.toggle_expanded());
+}
+
+fn contoh_m3_card() {
+    let mut kartu = Card::new("Hutan Nyawit", "Ringkasan kondisi hutan hari ini.");
+    kartu.variant = CardVariant::Outlined;
+    kartu.actions = vec!["Bagikan".into(), "Jelajahi".into()];
+    assert_eq!(kartu.actions.len(), 2);
+}
+
+fn contoh_m3_navigationbar() {
+    let mut bar = NavigationBar::new(vec![
+        NavigationItem::new("⌂", "Beranda"),
+        NavigationItem::new("✉", "Pesan").with_badge(Badge::count(3)),
+    ]);
+    assert!(bar.select(1));
+    assert_eq!(bar.selected_item().unwrap().label, "Pesan");
+}
+
+fn contoh_m3_navigationrail() {
+    let mut rail = NavigationRail::new(vec![
+        NavigationItem::new("⌂", "Beranda"),
+        NavigationItem::new("⌕", "Cari"),
+    ]);
+    assert!(rail.select(1));
+}
+
+fn contoh_m3_navigationdrawer() {
+    let mut drawer = NavigationDrawer::new(vec![
+        NavigationItem::new("✉", "Kotak masuk").with_badge(Badge::count(24)),
+        NavigationItem::new("➤", "Terkirim"),
+    ]);
+    drawer.title = Some("Surat".into());
+    drawer.open = true;
+    assert!(drawer.select(1));
+}
+
+fn contoh_m3_topappbar() {
+    let mut bar = TopAppBar::new("Hutan Nyawit");
+    bar.variant = TopAppBarVariant::Large;
+    bar.actions = vec!["⌕".into(), "⋮".into()];
+    assert_eq!(bar.variant.height(), 152.0);
+}
+
+fn contoh_m3_bottomappbar() {
+    let mut bar = BottomAppBar::new(vec!["☰".into(), "⌕".into(), "★".into()]);
+    bar.fab_icon = Some("+".into());
+    assert_eq!(bar.height(), 80.0);
+}
+
+fn contoh_m3_searchbar() {
+    let mut cari = SearchBar::new("Cari di Nyawit");
+    cari.set_query("sawit");
+    assert_eq!(cari.query, "sawit");
+    cari.clear();
+    assert!(cari.query.is_empty());
+}
+
+fn contoh_m3_searchview() {
+    let mut view = SearchView::new("Cari", vec!["sawit".into(), "sagu".into(), "hutan".into()]);
+    view.activate();
+    view.bar.set_query("sa");
+    assert_eq!(view.filtered().len(), 2);
+}
+
+fn contoh_m3_dialog() {
+    let mut dialog = Dialog::basic("Hapus berkas?", "Tindakan ini tidak bisa diurungkan.");
+    dialog.open = true;
+    dialog.confirm();
+    assert!(!dialog.open);
+}
+
+fn contoh_m3_bottomsheet() {
+    let mut sheet = BottomSheet::new("Pilihan berbagi");
+    sheet.set_fraction(0.5);
+    assert!(sheet.open);
+    sheet.dismiss();
+    assert!(!sheet.open);
+}
+
+fn contoh_m3_snackbar() {
+    let mut host = SnackbarHost::default();
+    host.show(Snackbar::new("Berkas dihapus").with_action("Urungkan"));
+    assert!(host.current.is_some());
+    host.dismiss_current();
+    assert!(host.current.is_none());
+}
+
+fn contoh_m3_datepicker() {
+    let mut tanggal = DatePicker::new(2026, 12);
+    assert_eq!(tanggal.days_in_month(), 31);
+    assert!(tanggal.select_day(16));
+    assert_eq!(tanggal.selected_text().as_deref(), Some("16 Desember 2026"));
+}
+
+fn contoh_m3_timepicker() {
+    let mut waktu = TimePicker::new(22, 45);
+    waktu.add_minutes(30);
+    assert_eq!(waktu.text(), "23:15");
+}
+
+fn contoh_m3_carousel() {
+    let mut carousel = Carousel::new(vec![
+        CarouselItem::new("Hutan hujan"),
+        CarouselItem::new("Sungai"),
+    ]);
+    assert_eq!(carousel.next_item(), 1);
+    assert_eq!(carousel.current().unwrap().title, "Sungai");
+}
+
+fn contoh_m3_progressindicator() {
+    let linear = ProgressIndicator::linear(0.7);
+    let circular = ProgressIndicator::circular(0.25);
+    assert_eq!(linear.fraction(), 0.7);
+    assert_eq!(circular.fraction(), 0.25);
 }

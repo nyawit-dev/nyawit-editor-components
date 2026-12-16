@@ -1,6 +1,6 @@
 [package]
 name = "nyawit-showcase"
-description = "Showcase jendela native GPUI: katalog 49 komponen + editor Nyawit (bukan bagian library)"
+description = "Showcase jendela native GPUI: katalog 67 komponen + editor Nyawit (bukan bagian library)"
 publish = false
 version.workspace = true
 edition.workspace = true

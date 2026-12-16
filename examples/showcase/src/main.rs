@@ -1,4 +1,4 @@
-//! Showcase native GPUI Nyawit: katalog 49 komponen + editor kode
+//! Showcase native GPUI Nyawit: katalog 67 komponen + editor kode
 //! dalam satu jendela, tema Hutan Malam/Siang.
 //!
 //! Jalankan jendela showcase: `cargo run -p nyawit-showcase`
@@ -7,11 +7,11 @@
 use nyawit_editor_gpui::component_examples::{code_example_for, COMPONENT_EXAMPLES};
 
 fn print_help() {
-    println!("nyawit-showcase — showcase GPUI 49 komponen & contoh kode Rust");
+    println!("nyawit-showcase — showcase GPUI 67 komponen & contoh kode Rust");
     println!();
     println!("Penggunaan:");
     println!("  cargo run -p nyawit-showcase                    Buka jendela GUI showcase");
-    println!("  cargo run -p nyawit-showcase -- --list          Daftar seluruh 49 komponen");
+    println!("  cargo run -p nyawit-showcase -- --list          Daftar seluruh 67 komponen");
     println!("  cargo run -p nyawit-showcase -- --contoh <Nama> Cetak contoh kode Rust komponen");
 }
 

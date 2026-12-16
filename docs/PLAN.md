@@ -37,6 +37,6 @@ Input Native ──▶ Keymap ──▶ Action ──▶ EditorState (entity)
 - Output seragam berupa `Vec<HighlightSpan>` terurut dan bebas tumpang tindih di batas karakter.
 - Mendukung fitur opsional `tree-sitter` untuk grammar Rust & JSON serta tokenizer fallback bawaan agar workspace selalu dapat dikompilasi tanpa toolchain C.
 
-### 4. Katalog 49 Komponen & Showcase GPUI (`nyawit-components` & `nyawit-editor-gpui`)
-- 49 komponen framework-agnostic dengan field publik dan metode transisi state teruji.
-- Renderer GPUI (`ShowcaseView`) menyajikan seluruh 49 komponen secara interaktif beserta `CodeEditor` dan fitur pemuat contoh kode Rust (`</>`) per komponen.
+### 4. Katalog 67 Komponen & Showcase GPUI (`nyawit-components` & `nyawit-editor-gpui`)
+- 67 komponen framework-agnostic dengan field publik dan metode transisi state teruji.
+- Renderer GPUI (`ShowcaseView`) menyajikan seluruh 67 komponen secara interaktif beserta `CodeEditor` dan fitur pemuat contoh kode Rust (`</>`) per komponen.

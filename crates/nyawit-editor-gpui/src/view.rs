@@ -1,4 +1,4 @@
-//! Render GPUI native: katalog 49 komponen + panel editor kode.
+//! Render GPUI native: katalog 67 komponen + panel editor kode.
 //!
 //! Semua bentuk digambar sebagai element GPUI sungguhan (`div` berlapis
 //! dengan warna tema Hutan), bukan mockup: setiap komponen terhubung ke
@@ -29,6 +29,12 @@ use nyawit_components::general::{
     Accordion, AccordionItem, Breadcrumb, MarkdownBlock, MarkdownPreview, MarkdownSpan, Pagination,
     PaginationItem, ProgressBar, RadioGroup, SegmentedControl, Slider, Spinner, Splitter,
     Thumbnail,
+};
+use nyawit_components::material3::{
+    Badge, BottomAppBar, BottomSheet, Card, CardVariant, Carousel, CarouselItem, DatePicker,
+    Dialog, ExtendedFab, Fab, NavigationBar, NavigationDrawer, NavigationItem, NavigationRail,
+    ProgressIndicator, ProgressKind, SearchView, Snackbar, SnackbarHost, TimePicker, TopAppBar,
+    TopAppBarVariant,
 };
 use nyawit_components::{
     Avatar, Banner, Button, ButtonState, Callout, Checkbox, Chip, ContextMenu, DataTable, Dropdown,
@@ -416,9 +422,9 @@ const SAMPLE_MAIN: &str = "// Nyawit Editor — ketik di sini!\nuse std::collect
 
 const SAMPLE_THEME: &str = "use nyawit_editor_theme::{Color, Theme};\n\npub fn pilih_tema(gelap: bool) -> Theme {\n    if gelap {\n        Theme::hutan_malam()\n    } else {\n        Theme::hutan_siang()\n    }\n}\n\npub fn aksen(theme: &Theme) -> Color {\n    theme.accent\n}\n";
 
-const SAMPLE_README: &str = "# nyawit-editor-components\n\nKatalog **49 komponen** UI dan editor kode Rust clean-room.\n\n- Tema Hutan Malam (gelap) & Hutan Siang (terang)\n- Render GPUI native interaktif\n- Rope buffer, selection, undo/redo, highlight sintaksis\n";
+const SAMPLE_README: &str = "# nyawit-editor-components\n\nKatalog **67 komponen** UI dan editor kode Rust clean-room.\n\n- Tema Hutan Malam (gelap) & Hutan Siang (terang)\n- Render GPUI native interaktif\n- Rope buffer, selection, undo/redo, highlight sintaksis\n";
 
-/// View showcase: katalog 49 komponen (kiri, bisa digulir) + editor
+/// View showcase: katalog 67 komponen (kiri, bisa digulir) + editor
 /// kode sungguhan (kanan) dalam satu jendela GPUI.
 pub struct ShowcaseView {
     focus_handle: FocusHandle,
@@ -485,6 +491,20 @@ pub struct ShowcaseView {
     editor_code_bounds: Rc<Cell<Bounds<Pixels>>>,
     editor_visible_line_numbers: Vec<usize>,
     active_code_component: Option<String>,
+    m3_nav_bar: NavigationBar,
+    m3_nav_rail: NavigationRail,
+    m3_drawer: NavigationDrawer,
+    m3_top_bar: TopAppBar,
+    m3_search: SearchView,
+    m3_dialog: Dialog,
+    m3_sheet: BottomSheet,
+    m3_snackbars: SnackbarHost,
+    m3_date: DatePicker,
+    m3_time: TimePicker,
+    m3_carousel: Carousel,
+    m3_extended_fab: ExtendedFab,
+    m3_card: Card,
+    m3_progress: ProgressIndicator,
 }
 
 impl ShowcaseView {
@@ -526,7 +546,7 @@ impl ShowcaseView {
                     ..ListItem::new("nyawit-editor-core")
                 },
                 ListItem {
-                    detail: Some("49 komponen".into()),
+                    detail: Some("67 komponen".into()),
                     selected: true,
                     ..ListItem::new("nyawit-components")
                 },
@@ -616,7 +636,7 @@ impl ShowcaseView {
         let mut thread = AgentThread::new("thread-1", "Review Komponen");
         thread.add_message(AgentMessage::new(
             AgentRole::Assistant,
-            "✓ 49 komponen lulus & siap dipakai.",
+            "✓ 67 komponen lulus & siap dipakai.",
         ));
         agent_panel.add_thread(thread);
         agent_panel.prompt.placeholder = "Tanya agen…".into();
@@ -756,7 +776,7 @@ impl ShowcaseView {
             context_menu,
             popover,
             modal,
-            notification: Notification::new("Build berhasil", "49 komponen ter-render GPUI."),
+            notification: Notification::new("Build berhasil", "67 komponen ter-render GPUI."),
             notification_visible: true,
             banner,
             callout,
@@ -820,6 +840,73 @@ impl ShowcaseView {
             editor_code_bounds: Rc::new(Cell::new(Bounds::default())),
             editor_visible_line_numbers: Vec::new(),
             active_code_component: None,
+            m3_nav_bar: NavigationBar::new(vec![
+                NavigationItem::new("⌂", "Beranda"),
+                NavigationItem::new("✉", "Pesan").with_badge(Badge::count(3)),
+                NavigationItem::new("★", "Favorit").with_badge(Badge::dot()),
+                NavigationItem::new("⚙", "Setelan"),
+            ]),
+            m3_nav_rail: NavigationRail::new(vec![
+                NavigationItem::new("⌂", "Beranda"),
+                NavigationItem::new("⌕", "Cari"),
+                NavigationItem::new("✎", "Tulis"),
+            ]),
+            m3_drawer: {
+                let mut drawer = NavigationDrawer::new(vec![
+                    NavigationItem::new("✉", "Kotak masuk").with_badge(Badge::count(24)),
+                    NavigationItem::new("➤", "Terkirim"),
+                    NavigationItem::new("🗑", "Sampah"),
+                ]);
+                drawer.title = Some("Surat".into());
+                drawer.open = true;
+                drawer
+            },
+            m3_top_bar: {
+                let mut bar = TopAppBar::new("Hutan Nyawit");
+                bar.actions = vec!["⌕".into(), "⋮".into()];
+                bar
+            },
+            m3_search: SearchView::new(
+                "Cari komponen…",
+                vec!["Button".into(), "Card".into(), "Carousel".into(), "Checkbox".into(), "Dialog".into()],
+            ),
+            m3_dialog: {
+                let mut dialog = Dialog::basic("Hapus berkas?", "Berkas contoh.rs akan dihapus permanen.");
+                dialog.icon = Some("🗑".into());
+                dialog.open = false;
+                dialog
+            },
+            m3_sheet: {
+                let mut sheet = BottomSheet::new("Bagikan ke…  ·  Salin tautan  ·  Unduh");
+                sheet.title = Some("Bagikan".into());
+                sheet
+            },
+            m3_snackbars: {
+                let mut host = SnackbarHost::default();
+                host.show(Snackbar::new("Berkas tersimpan").with_action("Urungkan"));
+                host
+            },
+            m3_date: {
+                let mut picker = DatePicker::new(2026, 12);
+                picker.select_day(16);
+                picker
+            },
+            m3_time: TimePicker::new(22, 30),
+            m3_carousel: Carousel::new(vec![
+                CarouselItem::new("Hutan Malam"),
+                CarouselItem::new("Hutan Siang"),
+                CarouselItem::new("Rimba Sawit"),
+            ]),
+            m3_extended_fab: ExtendedFab::new("Buat baru").with_icon("＋"),
+            m3_card: {
+                let mut card = Card::new("Kartu Material 3", "Radius 12, padding 16, header avatar dan aksi, tombol di bawah.");
+                card.subtitle = Some("Elevated · Filled · Outlined".into());
+                card.header_avatar = Some("RM".into());
+                card.header_action = Some("⋮".into());
+                card.actions = vec!["Buka".into(), "Bagikan".into()];
+                card
+            },
+            m3_progress: ProgressIndicator::linear(0.65),
         };
         view.ensure_spinner_loop(cx);
         view
@@ -989,7 +1076,7 @@ impl ShowcaseView {
 
     fn submit_agent_prompt(&mut self) {
         if let Some(prompt) = self.agent_panel.submit_prompt() {
-            let reply = format!("Menerima \"{}\" — 49 komponen aktif.", prompt);
+            let reply = format!("Menerima \"{}\" — 67 komponen aktif.", prompt);
             if let Some(thread) = self.agent_panel.active_thread_mut() {
                 thread.add_message(AgentMessage::new(AgentRole::Assistant, reply));
             }
@@ -1998,9 +2085,9 @@ impl ShowcaseView {
                     .flex_row()
                     .items_center()
                     .gap(px(5.0))
-                    .px(px(10.0))
-                    .py(px(4.0))
-                    .rounded(px(999.0))
+                    .h(px(32.0))
+                    .px(px(12.0))
+                    .rounded(px(8.0))
                     .bg(bg)
                     .border_1()
                     .border_color(if is_primary && self.chip_selected {
@@ -5670,6 +5757,947 @@ impl ShowcaseView {
             .into_any_element()
     }
 
+    fn badge_el(&self, pal: Pal, badge: Badge) -> AnyElement {
+        let theme = self.theme.clone();
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(badge.width()))
+            .h(px(badge.height()))
+            .rounded(px(999.0))
+            .bg(theme_color(badge.background(&theme)))
+            .text_size(px(10.0))
+            .text_color(pal.on_accent)
+            .font_family(UI_FONT)
+            .font_weight(FontWeight::BOLD)
+            .child(badge.label().unwrap_or_default())
+            .into_any_element()
+    }
+
+    fn nav_item_el(
+        &self,
+        cx: &mut Context<Self>,
+        pal: Pal,
+        id: String,
+        item: &NavigationItem,
+        selected: bool,
+        action: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let mut icon_box = div()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(64.0))
+            .h(px(32.0))
+            .rounded(px(999.0))
+            .bg(if selected { pal.accent_bg } else { pal.panel })
+            .text_size(px(17.0))
+            .text_color(if selected { pal.accent } else { pal.muted })
+            .child(item.icon.clone());
+        if let Some(badge) = item.badge {
+            icon_box = icon_box.child(
+                div()
+                    .absolute()
+                    .top(px(-2.0))
+                    .right(px(8.0))
+                    .child(self.badge_el(pal, badge)),
+            );
+        }
+        div()
+            .id(SharedString::from(id))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(3.0))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _e, _w, cx| {
+                action(this, cx);
+                cx.notify();
+            }))
+            .child(icon_box)
+            .child(label(
+                item.label.clone(),
+                11.5,
+                if selected { pal.fg } else { pal.muted },
+            ))
+            .into_any_element()
+    }
+
+    fn section_material3(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = self.pal();
+        let theme = self.theme.clone();
+
+        let nav_bar_items: Vec<AnyElement> = self
+            .m3_nav_bar
+            .items
+            .clone()
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let selected = self.m3_nav_bar.selected == index;
+                self.nav_item_el(
+                    cx,
+                    pal,
+                    format!("m3-navbar-{index}"),
+                    item,
+                    selected,
+                    move |this, _| {
+                        this.m3_nav_bar.select(index);
+                        this.status =
+                            format!("NavigationBar: {}", this.m3_nav_bar.items[index].label);
+                    },
+                )
+            })
+            .collect();
+        let nav_rail_items: Vec<AnyElement> = self
+            .m3_nav_rail
+            .items
+            .clone()
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let selected = self.m3_nav_rail.selected == index;
+                self.nav_item_el(
+                    cx,
+                    pal,
+                    format!("m3-rail-{index}"),
+                    item,
+                    selected,
+                    move |this, _| {
+                        this.m3_nav_rail.select(index);
+                        this.status =
+                            format!("NavigationRail: {}", this.m3_nav_rail.items[index].label);
+                    },
+                )
+            })
+            .collect();
+        let drawer_items: Vec<AnyElement> = self
+            .m3_drawer
+            .items
+            .clone()
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let selected = self.m3_drawer.selected == index;
+                let mut el = div()
+                    .id(SharedString::from(format!("m3-drawer-{index}")))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.0))
+                    .h(px(56.0))
+                    .px(px(16.0))
+                    .rounded(px(28.0))
+                    .bg(if selected { pal.accent_bg } else { pal.panel })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                        this.m3_drawer.select(index);
+                        this.m3_drawer.open = true;
+                        this.status =
+                            format!("NavigationDrawer: {}", this.m3_drawer.items[index].label);
+                        cx.notify();
+                    }))
+                    .child(label(item.icon.clone(), 17.0, pal.muted))
+                    .child(label(item.label.clone(), 13.0, pal.fg));
+                if let Some(badge) = item.badge {
+                    el = el.child(self.badge_el(pal, badge));
+                }
+                el.into_any_element()
+            })
+            .collect();
+
+        let search_suggestions: Vec<AnyElement> = self
+            .m3_search
+            .filtered()
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let name = (*name).to_owned();
+                self.small_btn(
+                    cx,
+                    &format!("m3-search-{index}"),
+                    format!("⌕ {name}"),
+                    false,
+                    move |this, _| {
+                        this.m3_search.bar.set_query(name.clone());
+                        this.status = format!("Search: {name}");
+                    },
+                )
+            })
+            .collect();
+
+        let date = self.m3_date;
+        let mut calendar: Vec<AnyElement> = Vec::new();
+        for _ in 0..date.first_weekday() {
+            calendar.push(div().w(px(36.0)).h(px(36.0)).into_any_element());
+        }
+        for day in 1..=date.days_in_month() {
+            let selected = date.selected_day == Some(day);
+            calendar.push(
+                div()
+                    .id(SharedString::from(format!("m3-day-{day}")))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(36.0))
+                    .h(px(36.0))
+                    .rounded(px(999.0))
+                    .bg(if selected { pal.accent } else { pal.panel })
+                    .text_size(px(12.5))
+                    .text_color(if selected { pal.on_accent } else { pal.fg })
+                    .font_family(UI_FONT)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                        this.m3_date.select_day(day);
+                        this.status = format!(
+                            "DatePicker: {}",
+                            this.m3_date.selected_text().unwrap_or_default()
+                        );
+                        cx.notify();
+                    }))
+                    .child(day.to_string())
+                    .into_any_element(),
+            );
+        }
+
+        let fab = Fab::new("＋");
+        let (fab_bg, fab_fg) = fab.colors(&theme);
+        let card_colors = self.m3_card.colors(&theme);
+        let bottom_bar = BottomAppBar::new(vec!["☰".into(), "⌕".into(), "✎".into(), "⋮".into()]);
+        let snackbar_text = self
+            .m3_snackbars
+            .current
+            .as_ref()
+            .map(|s| s.message.clone())
+            .unwrap_or_else(|| "Tidak ada snackbar".into());
+        let carousel_title = self
+            .m3_carousel
+            .current()
+            .map(|item| item.title.clone())
+            .unwrap_or_default();
+
+        section(
+            pal,
+            "Material Design 3",
+            vec![
+                card(
+                    pal,
+                    "Badge",
+                    self.active_code_component.as_deref() == Some("Badge"),
+                    self.code_btn(cx, pal, "Badge"),
+                    row(vec![
+                        self.badge_el(pal, Badge::dot()),
+                        self.badge_el(pal, Badge::count(1)),
+                        self.badge_el(pal, Badge::count(24)),
+                        self.badge_el(pal, Badge::count(1000)),
+                        label("titik · 1 · 24 · 999+", 12.0, pal.muted),
+                    ]),
+                ),
+                card(
+                    pal,
+                    "Fab",
+                    self.active_code_component.as_deref() == Some("Fab"),
+                    self.code_btn(cx, pal, "Fab"),
+                    row(vec![
+                        div()
+                            .id("m3-fab")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(fab.size.diameter()))
+                            .h(px(fab.size.diameter()))
+                            .rounded(px(fab.size.radius()))
+                            .bg(theme_color(fab_bg))
+                            .text_size(px(24.0))
+                            .text_color(theme_color(fab_fg))
+                            .cursor_pointer()
+                            .shadow_md()
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.status = "FAB diklik".into();
+                                cx.notify();
+                            }))
+                            .child(fab.icon.clone())
+                            .into_any_element(),
+                        div()
+                            .id("m3-extended-fab")
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .h(px(56.0))
+                            .px(px(20.0))
+                            .rounded(px(16.0))
+                            .bg(theme_color(fab_bg))
+                            .text_size(px(14.0))
+                            .text_color(theme_color(fab_fg))
+                            .font_family(UI_FONT)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .cursor_pointer()
+                            .shadow_md()
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.m3_extended_fab.toggle_expanded();
+                                this.status = if this.m3_extended_fab.expanded {
+                                    "ExtendedFAB dibentangkan".into()
+                                } else {
+                                    "ExtendedFAB diciutkan".into()
+                                };
+                                cx.notify();
+                            }))
+                            .child(if self.m3_extended_fab.expanded {
+                                format!("＋ {}", self.m3_extended_fab.label)
+                            } else {
+                                "＋".into()
+                            })
+                            .into_any_element(),
+                    ]),
+                ),
+                card(
+                    pal,
+                    "Card",
+                    self.active_code_component.as_deref() == Some("Card"),
+                    self.code_btn(cx, pal, "Card"),
+                    col(vec![
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .p(px(16.0))
+                            .rounded(px(12.0))
+                            .bg(theme_color(card_colors.0))
+                            .shadow_sm()
+                            .when_some(card_colors.1, |el, border| {
+                                el.border_1().border_color(theme_color(border))
+                            })
+                            .child(row(vec![
+                                avatar(
+                                    pal,
+                                    self.m3_card.header_avatar.as_deref().unwrap_or("?"),
+                                    pal.accent,
+                                    40.0,
+                                ),
+                                col(vec![
+                                    bold_label(self.m3_card.title.clone(), 14.0, pal.fg),
+                                    label(
+                                        self.m3_card.subtitle.clone().unwrap_or_default(),
+                                        11.5,
+                                        pal.muted,
+                                    ),
+                                ]),
+                                label(
+                                    self.m3_card.header_action.clone().unwrap_or_default(),
+                                    16.0,
+                                    pal.muted,
+                                ),
+                            ]))
+                            .child(label(self.m3_card.body.clone(), 12.5, pal.muted))
+                            .child(row(self
+                                .m3_card
+                                .actions
+                                .clone()
+                                .iter()
+                                .enumerate()
+                                .map(|(index, action)| {
+                                    let action = action.clone();
+                                    self.pill_btn(
+                                        cx,
+                                        &format!("m3-card-action-{index}"),
+                                        &Button::tonal(action.clone()),
+                                        move |this, _| {
+                                            this.status = format!("Card: {action}");
+                                        },
+                                    )
+                                })
+                                .collect()))
+                            .into_any_element(),
+                        row(vec![
+                            self.small_btn(
+                                cx,
+                                "m3-card-elevated",
+                                "Elevated".into(),
+                                self.m3_card.variant == CardVariant::Elevated,
+                                |this, _| this.m3_card.variant = CardVariant::Elevated,
+                            ),
+                            self.small_btn(
+                                cx,
+                                "m3-card-filled",
+                                "Filled".into(),
+                                self.m3_card.variant == CardVariant::Filled,
+                                |this, _| this.m3_card.variant = CardVariant::Filled,
+                            ),
+                            self.small_btn(
+                                cx,
+                                "m3-card-outlined",
+                                "Outlined".into(),
+                                self.m3_card.variant == CardVariant::Outlined,
+                                |this, _| this.m3_card.variant = CardVariant::Outlined,
+                            ),
+                        ]),
+                    ]),
+                ),
+                card(
+                    pal,
+                    "NavigationBar",
+                    self.active_code_component.as_deref() == Some("NavigationBar"),
+                    self.code_btn(cx, pal, "NavigationBar"),
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_around()
+                        .items_center()
+                        .h(px(80.0))
+                        .rounded(px(12.0))
+                        .bg(pal.panel)
+                        .children(nav_bar_items)
+                        .into_any_element(),
+                ),
+                card(
+                    pal,
+                    "NavigationRail",
+                    self.active_code_component.as_deref() == Some("NavigationRail"),
+                    self.code_btn(cx, pal, "NavigationRail"),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(14.0))
+                        .w(px(80.0))
+                        .py(px(12.0))
+                        .rounded(px(12.0))
+                        .bg(pal.panel)
+                        .children(nav_rail_items)
+                        .into_any_element(),
+                ),
+                card(
+                    pal,
+                    "NavigationDrawer",
+                    self.active_code_component.as_deref() == Some("NavigationDrawer"),
+                    self.code_btn(cx, pal, "NavigationDrawer"),
+                    col({
+                        let mut items = vec![bold_label(
+                            self.m3_drawer.title.clone().unwrap_or_default(),
+                            14.0,
+                            pal.fg,
+                        )];
+                        items.extend(drawer_items);
+                        items
+                    }),
+                ),
+                card(
+                    pal,
+                    "TopAppBar",
+                    self.active_code_component.as_deref() == Some("TopAppBar"),
+                    self.code_btn(cx, pal, "TopAppBar"),
+                    col(vec![
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(12.0))
+                            .h(px(self.m3_top_bar.variant.height().min(112.0)))
+                            .px(px(16.0))
+                            .rounded(px(12.0))
+                            .bg(pal.panel)
+                            .child(label(
+                                self.m3_top_bar.navigation_icon.clone().unwrap_or_default(),
+                                18.0,
+                                pal.fg,
+                            ))
+                            .child(bold_label(self.m3_top_bar.title.clone(), 17.0, pal.fg))
+                            .children(
+                                self.m3_top_bar
+                                    .actions
+                                    .iter()
+                                    .map(|a| label(a.clone(), 17.0, pal.muted)),
+                            )
+                            .into_any_element(),
+                        row(vec![
+                            self.small_btn(
+                                cx,
+                                "m3-top-small",
+                                "Small".into(),
+                                self.m3_top_bar.variant == TopAppBarVariant::Small,
+                                |this, _| this.m3_top_bar.variant = TopAppBarVariant::Small,
+                            ),
+                            self.small_btn(
+                                cx,
+                                "m3-top-medium",
+                                "Medium".into(),
+                                self.m3_top_bar.variant == TopAppBarVariant::Medium,
+                                |this, _| this.m3_top_bar.variant = TopAppBarVariant::Medium,
+                            ),
+                            self.small_btn(
+                                cx,
+                                "m3-top-large",
+                                "Large".into(),
+                                self.m3_top_bar.variant == TopAppBarVariant::Large,
+                                |this, _| this.m3_top_bar.variant = TopAppBarVariant::Large,
+                            ),
+                            self.small_btn(
+                                cx,
+                                "m3-top-center",
+                                "Center".into(),
+                                self.m3_top_bar.variant == TopAppBarVariant::CenterAligned,
+                                |this, _| this.m3_top_bar.variant = TopAppBarVariant::CenterAligned,
+                            ),
+                        ]),
+                    ]),
+                ),
+                card(
+                    pal,
+                    "BottomAppBar",
+                    self.active_code_component.as_deref() == Some("BottomAppBar"),
+                    self.code_btn(cx, pal, "BottomAppBar"),
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(18.0))
+                        .h(px(bottom_bar.height()))
+                        .px(px(16.0))
+                        .rounded(px(12.0))
+                        .bg(pal.panel)
+                        .children(
+                            bottom_bar
+                                .actions
+                                .iter()
+                                .map(|a| label(a.clone(), 19.0, pal.muted)),
+                        )
+                        .child(div().flex_1().into_any_element())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .w(px(56.0))
+                                .h(px(56.0))
+                                .rounded(px(16.0))
+                                .bg(theme_color(fab_bg))
+                                .text_size(px(22.0))
+                                .text_color(theme_color(fab_fg))
+                                .child("＋")
+                                .into_any_element(),
+                        )
+                        .into_any_element(),
+                ),
+                card(
+                    pal,
+                    "SearchBar",
+                    self.active_code_component.as_deref() == Some("SearchBar"),
+                    self.code_btn(cx, pal, "SearchBar"),
+                    col(vec![
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(12.0))
+                            .h(px(56.0))
+                            .px(px(16.0))
+                            .rounded(px(999.0))
+                            .bg(pal.raised)
+                            .shadow_sm()
+                            .child(label("⌕", 18.0, pal.muted))
+                            .child(label(
+                                if self.m3_search.bar.query.is_empty() {
+                                    self.m3_search.bar.placeholder.clone()
+                                } else {
+                                    self.m3_search.bar.query.clone()
+                                },
+                                14.0,
+                                pal.fg,
+                            ))
+                            .child(div().flex_1().into_any_element())
+                            .child(avatar(pal, "RM", pal.accent, 32.0))
+                            .into_any_element(),
+                        row(search_suggestions),
+                        self.small_btn(
+                            cx,
+                            "m3-search-clear",
+                            "Bersihkan kueri".into(),
+                            false,
+                            |this, _| {
+                                this.m3_search.bar.clear();
+                            },
+                        ),
+                    ]),
+                ),
+                card(
+                    pal,
+                    "Dialog",
+                    self.active_code_component.as_deref() == Some("Dialog"),
+                    self.code_btn(cx, pal, "Dialog"),
+                    col(vec![
+                        if self.m3_dialog.open {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(10.0))
+                                .p(px(24.0))
+                                .rounded(px(28.0))
+                                .bg(pal.raised)
+                                .shadow_md()
+                                .child(label(
+                                    self.m3_dialog.icon.clone().unwrap_or_default(),
+                                    22.0,
+                                    pal.danger,
+                                ))
+                                .child(bold_label(self.m3_dialog.title.clone(), 17.0, pal.fg))
+                                .child(label(self.m3_dialog.body.clone(), 13.0, pal.muted))
+                                .child(row(vec![
+                                    self.pill_btn(
+                                        cx,
+                                        "m3-dialog-dismiss",
+                                        &Button::tonal(
+                                            self.m3_dialog
+                                                .dismiss_label
+                                                .clone()
+                                                .unwrap_or_default(),
+                                        ),
+                                        |this, _| {
+                                            this.m3_dialog.dismiss();
+                                            this.status = "Dialog dibatalkan".into();
+                                        },
+                                    ),
+                                    self.pill_btn(
+                                        cx,
+                                        "m3-dialog-confirm",
+                                        &Button::tonal(self.m3_dialog.confirm_label.clone()),
+                                        |this, _| {
+                                            this.m3_dialog.confirm();
+                                            this.status = "Dialog dikonfirmasi".into();
+                                        },
+                                    ),
+                                ]))
+                                .into_any_element()
+                        } else {
+                            label("Dialog tertutup", 12.5, pal.muted)
+                        },
+                        self.small_btn(
+                            cx,
+                            "m3-dialog-open",
+                            "Buka dialog".into(),
+                            self.m3_dialog.open,
+                            |this, _| {
+                                this.m3_dialog.open = true;
+                            },
+                        ),
+                    ]),
+                ),
+                card(
+                    pal,
+                    "BottomSheet",
+                    self.active_code_component.as_deref() == Some("BottomSheet"),
+                    self.code_btn(cx, pal, "BottomSheet"),
+                    col(vec![
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(10.0))
+                            .p(px(16.0))
+                            .rounded_t(px(28.0))
+                            .bg(pal.raised)
+                            .shadow_md()
+                            .child(
+                                div()
+                                    .w(px(32.0))
+                                    .h(px(4.0))
+                                    .rounded(px(999.0))
+                                    .bg(pal.muted)
+                                    .into_any_element(),
+                            )
+                            .child(bold_label(
+                                self.m3_sheet.title.clone().unwrap_or_default(),
+                                14.0,
+                                pal.fg,
+                            ))
+                            .child(label(self.m3_sheet.body.clone(), 12.5, pal.muted))
+                            .into_any_element(),
+                        row(vec![
+                            self.small_btn(
+                                cx,
+                                "m3-sheet-half",
+                                "Setengah".into(),
+                                (self.m3_sheet.expanded_fraction - 0.5).abs() < 0.01,
+                                |this, _| this.m3_sheet.set_fraction(0.5),
+                            ),
+                            self.small_btn(
+                                cx,
+                                "m3-sheet-full",
+                                "Penuh".into(),
+                                self.m3_sheet.expanded_fraction > 0.9,
+                                |this, _| this.m3_sheet.set_fraction(1.0),
+                            ),
+                            self.small_btn(
+                                cx,
+                                "m3-sheet-close",
+                                "Tutup".into(),
+                                !self.m3_sheet.open,
+                                |this, _| this.m3_sheet.dismiss(),
+                            ),
+                        ]),
+                    ]),
+                ),
+                card(
+                    pal,
+                    "Snackbar",
+                    self.active_code_component.as_deref() == Some("Snackbar"),
+                    self.code_btn(cx, pal, "Snackbar"),
+                    col(vec![
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(12.0))
+                            .px(px(16.0))
+                            .py(px(12.0))
+                            .rounded(px(4.0))
+                            .bg(pal.hover)
+                            .shadow_md()
+                            .child(label(snackbar_text, 13.0, pal.fg))
+                            .child(self.pill_btn(
+                                cx,
+                                "m3-snackbar-action",
+                                &Button::tonal("Urungkan"),
+                                |this, _| {
+                                    this.m3_snackbars.dismiss_current();
+                                    this.status = "Snackbar: Urungkan".into();
+                                },
+                            ))
+                            .into_any_element(),
+                        self.small_btn(
+                            cx,
+                            "m3-snackbar-show",
+                            "Tampilkan lagi".into(),
+                            false,
+                            |this, _| {
+                                this.m3_snackbars.show(
+                                    Snackbar::new("Perubahan tersimpan").with_action("Urungkan"),
+                                );
+                            },
+                        ),
+                    ]),
+                ),
+                card(
+                    pal,
+                    "DatePicker",
+                    self.active_code_component.as_deref() == Some("DatePicker"),
+                    self.code_btn(cx, pal, "DatePicker"),
+                    col(vec![
+                        row(vec![
+                            self.small_btn(cx, "m3-date-prev", "‹".into(), false, |this, _| {
+                                this.m3_date.previous_month()
+                            }),
+                            bold_label(
+                                format!("{} {}", date.month_name(), date.year),
+                                14.0,
+                                pal.fg,
+                            ),
+                            self.small_btn(cx, "m3-date-next", "›".into(), false, |this, _| {
+                                this.m3_date.next_month()
+                            }),
+                        ]),
+                        row(vec!["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"]
+                            .into_iter()
+                            .map(|d| {
+                                div()
+                                    .w(px(36.0))
+                                    .flex()
+                                    .justify_center()
+                                    .child(label(d, 11.0, pal.muted))
+                                    .into_any_element()
+                            })
+                            .collect()),
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .w(px(252.0))
+                            .children(calendar)
+                            .into_any_element(),
+                        label(
+                            date.selected_text()
+                                .unwrap_or_else(|| "Belum memilih tanggal".into()),
+                            12.5,
+                            pal.accent,
+                        ),
+                    ]),
+                ),
+                card(
+                    pal,
+                    "TimePicker",
+                    self.active_code_component.as_deref() == Some("TimePicker"),
+                    self.code_btn(cx, pal, "TimePicker"),
+                    col(vec![
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(180.0))
+                            .h(px(180.0))
+                            .rounded(px(999.0))
+                            .bg(pal.raised)
+                            .child(bold_label(self.m3_time.text(), 30.0, pal.fg))
+                            .into_any_element(),
+                        row(vec![
+                            self.small_btn(
+                                cx,
+                                "m3-time-minus",
+                                "-15 mnt".into(),
+                                false,
+                                |this, _| this.m3_time.add_minutes(-15),
+                            ),
+                            self.small_btn(
+                                cx,
+                                "m3-time-plus",
+                                "+15 mnt".into(),
+                                false,
+                                |this, _| this.m3_time.add_minutes(15),
+                            ),
+                            self.small_btn(
+                                cx,
+                                "m3-time-format",
+                                if self.m3_time.use_24_hour {
+                                    "24 jam".into()
+                                } else {
+                                    "12 jam".into()
+                                },
+                                false,
+                                |this, _| {
+                                    this.m3_time.use_24_hour = !this.m3_time.use_24_hour;
+                                },
+                            ),
+                        ]),
+                    ]),
+                ),
+                card(
+                    pal,
+                    "Carousel",
+                    self.active_code_component.as_deref() == Some("Carousel"),
+                    self.code_btn(cx, pal, "Carousel"),
+                    col(vec![
+                        row(vec![
+                            div()
+                                .flex()
+                                .items_end()
+                                .w(px(220.0))
+                                .h(px(140.0))
+                                .p(px(14.0))
+                                .rounded(px(20.0))
+                                .bg(pal.accent_bg)
+                                .child(bold_label(carousel_title, 17.0, pal.fg))
+                                .into_any_element(),
+                            div()
+                                .w(px(44.0))
+                                .h(px(140.0))
+                                .rounded(px(20.0))
+                                .bg(pal.raised)
+                                .into_any_element(),
+                        ]),
+                        row(vec![
+                            self.small_btn(
+                                cx,
+                                "m3-carousel-prev",
+                                "‹ Sebelumnya".into(),
+                                false,
+                                |this, _| {
+                                    this.m3_carousel.previous_item();
+                                },
+                            ),
+                            label(
+                                format!(
+                                    "{} / {}",
+                                    self.m3_carousel.index + 1,
+                                    self.m3_carousel.items.len()
+                                ),
+                                12.0,
+                                pal.muted,
+                            ),
+                            self.small_btn(
+                                cx,
+                                "m3-carousel-next",
+                                "Berikutnya ›".into(),
+                                false,
+                                |this, _| {
+                                    this.m3_carousel.next_item();
+                                },
+                            ),
+                        ]),
+                    ]),
+                ),
+                card(
+                    pal,
+                    "ProgressIndicator",
+                    self.active_code_component.as_deref() == Some("ProgressIndicator"),
+                    self.code_btn(cx, pal, "ProgressIndicator"),
+                    col(vec![
+                        div()
+                            .relative()
+                            .h(px(4.0))
+                            .w_full()
+                            .rounded(px(999.0))
+                            .bg(pal.hover)
+                            .child(
+                                div()
+                                    .h(px(4.0))
+                                    .w(px(CARD_INNER_WIDTH * self.m3_progress.fraction()))
+                                    .rounded(px(999.0))
+                                    .bg(pal.accent)
+                                    .into_any_element(),
+                            )
+                            .into_any_element(),
+                        row(vec![
+                            label(
+                                format!(
+                                    "Linear {}%",
+                                    (self.m3_progress.fraction() * 100.0).round() as i64
+                                ),
+                                12.0,
+                                pal.muted,
+                            ),
+                            self.small_btn(
+                                cx,
+                                "m3-progress-dec",
+                                "-10%".into(),
+                                false,
+                                |this, _| {
+                                    let v = this.m3_progress.fraction() - 0.1;
+                                    this.m3_progress.set_value(v);
+                                },
+                            ),
+                            self.small_btn(
+                                cx,
+                                "m3-progress-inc",
+                                "+10%".into(),
+                                false,
+                                |this, _| {
+                                    let v = this.m3_progress.fraction() + 0.1;
+                                    this.m3_progress.set_value(v);
+                                },
+                            ),
+                            self.small_btn(
+                                cx,
+                                "m3-progress-kind",
+                                match self.m3_progress.kind {
+                                    ProgressKind::Linear => "Linear".into(),
+                                    ProgressKind::Circular => "Sirkular".into(),
+                                },
+                                false,
+                                |this, _| {
+                                    this.m3_progress.kind = match this.m3_progress.kind {
+                                        ProgressKind::Linear => ProgressKind::Circular,
+                                        ProgressKind::Circular => ProgressKind::Linear,
+                                    };
+                                },
+                            ),
+                        ]),
+                    ]),
+                ),
+            ],
+        )
+    }
+
     fn modal_overlay(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let pal = self.pal();
         div()
@@ -5750,7 +6778,7 @@ impl Render for ShowcaseView {
             .p(px(18.0))
             .overflow_y_scroll()
             .child(col(vec![
-                bold_label("Katalog 49 Komponen", 22.0, pal.fg),
+                bold_label("Katalog 67 Komponen", 22.0, pal.fg),
                 label(
                     "Bentuk GPUI sungguhan, tema Hutan — klik komponen untuk coba, klik </> untuk lihat contoh kode Rust.",
                     13.0,
@@ -5763,6 +6791,7 @@ impl Render for ShowcaseView {
             .child(self.section_overlay(cx))
             .child(self.section_data(cx))
             .child(self.section_kolab_diag(cx))
+            .child(self.section_material3(cx))
             .child(self.section_editor_comp(cx))
             .into_any_element();
         let editor = self.editor_panel(cx);
@@ -5831,7 +6860,7 @@ impl Render for ShowcaseView {
     }
 }
 
-/// Membuka jendela showcase native (katalog 49 komponen + editor).
+/// Membuka jendela showcase native (katalog 67 komponen + editor).
 ///
 /// Dipakai binary `nyawit-showcase`; aplikasi lain bisa membuat
 /// [`ShowcaseView`] sendiri di jendelanya.

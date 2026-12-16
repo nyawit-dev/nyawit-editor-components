@@ -15,8 +15,8 @@
 | `nyawit-editor-theme` | `Color` (kontras WCAG), `TokenKind`, preset `Theme::hutan_malam()` & `Theme::hutan_siang()` | — |
 | `nyawit-editor-highlight` | Penghasil `Vec<HighlightSpan>` untuk Rust & JSON (`tree-sitter` opsional + tokenizer bawaan) | theme, (opsional `tree-sitter`) |
 | `nyawit-editor` | Facade `EditorState`, `Action`, `Keymap`, dan `EditorEffect` | core, theme, highlight |
-| `nyawit-components` | 49 komponen katalog (`dasar`, `kontrol`, `navigasi`, `overlay`, `general`, `collab`, `editor_advanced`) | theme |
-| `nyawit-editor-gpui` | `ShowcaseView` (49 komponen interaktif + tombol contoh kode `</>` + `CodeEditor`), `GpuiEditorAdapter`, `component_examples` | editor, components, gpui |
+| `nyawit-components` | 67 komponen katalog (`dasar`, `kontrol`, `navigasi`, `overlay`, `general`, `collab`, `editor_advanced`) | theme |
+| `nyawit-editor-gpui` | `ShowcaseView` (67 komponen interaktif + tombol contoh kode `</>` + `CodeEditor`), `GpuiEditorAdapter`, `component_examples` | editor, components, gpui |
 
 ## Aliran Data Editor
 
@@ -35,6 +35,6 @@ Adapter Render: baris terlihat + HighlightSpan + selection + Theme + Gutter + Mi
 
 ## Status Proyek
 
-- **Tersedia & Teruji**: seluruh unit test workspace inti (`nyawit-editor-core`, `nyawit-editor-theme`, `nyawit-editor-highlight`, `nyawit-editor`, `nyawit-components`, `nyawit-editor-demo`), unit test & clippy `nyawit-editor-gpui` + `nyawit-showcase`, serta pemeriksaan compiler seluruh 49 contoh kode (`docs_examples`).
+- **Tersedia & Teruji**: seluruh unit test workspace inti (`nyawit-editor-core`, `nyawit-editor-theme`, `nyawit-editor-highlight`, `nyawit-editor`, `nyawit-components`, `nyawit-editor-demo`), unit test & clippy `nyawit-editor-gpui` + `nyawit-showcase`, serta pemeriksaan compiler seluruh 67 contoh kode (`docs_examples`).
 - **Showcase Interaktif**: jendela native GPUI `nyawit-showcase` lengkap dengan seleksi mouse lintas baris, clipboard, komentar baris, lipat kode, cari/ganti, popup pelengkapan, minimap, dan pemuat contoh kode Rust (`</>`) per komponen.
 - **Gambar Dokumentasi**: seluruh 50 gambar di `docs/previews/*.png` merupakan tangkapan layar asli dari jendela `nyawit-showcase`.

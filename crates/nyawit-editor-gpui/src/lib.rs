@@ -1,6 +1,6 @@
 //! Render GPUI native untuk komponen + editor Nyawit.
 //!
-//! Crate ini menggambar katalog 49 komponen `nyawit-components` dan
+//! Crate ini menggambar katalog 67 komponen `nyawit-components` dan
 //! editor kode sebagai element GPUI sungguhan (gpui 0.3) dengan warna
 //! tema Hutan dari `nyawit-editor-theme`: lihat [`ShowcaseView`] dan
 //! [`run_showcase`] untuk jendela showcase-nya (binary

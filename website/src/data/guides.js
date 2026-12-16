@@ -25,7 +25,7 @@ export const WORKSPACE_CRATES = [
   },
   {
     name: 'nyawit-components',
-    role: 'Model state & perilaku untuk 49 komponen antarmuka framework-agnostic',
+    role: 'Model state & perilaku untuk 67 komponen antarmuka framework-agnostic',
     deps: 'theme',
   },
   {
@@ -103,7 +103,7 @@ assert_eq!(
     Some(Action::SelectAll)
 );`
 
-export const SAMPLE_COMMANDS = `# 1. Showcase GPUI native: 49 komponen interaktif + tombol </> contoh kode
+export const SAMPLE_COMMANDS = `# 1. Showcase GPUI native: 67 komponen interaktif + tombol </> contoh kode
 cargo run -p nyawit-showcase
 
 # 2. Cetak daftar & contoh kode komponen langsung di terminal
@@ -114,5 +114,5 @@ cargo run -p nyawit-showcase -- --contoh Button
 cargo run -p nyawit-editor-demo
 cargo run -p nyawit-editor-demo -- --smoke
 
-# 4. Jalankan seluruh 49 contoh dokumentasi terverifikasi compiler
+# 4. Jalankan seluruh 67 contoh dokumentasi terverifikasi compiler
 cargo run -p nyawit-editor-demo --bin docs_examples`

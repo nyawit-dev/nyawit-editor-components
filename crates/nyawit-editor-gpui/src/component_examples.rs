@@ -1,9 +1,9 @@
-//! Kumpulan contoh kode Rust untuk seluruh 49 komponen Nyawit.
+//! Kumpulan contoh kode Rust untuk seluruh 67 komponen Nyawit.
 //!
 //! Dipakai oleh showcase GPUI (`</>`) dan binary sampel `nyawit-showcase`
 //! agar setiap komponen langsung memiliki contoh penggunaan nyata.
 
-/// Daftar berurutan `(nama_komponen, cuplikan_rust)` untuk 49 komponen.
+/// Daftar berurutan `(nama_komponen, cuplikan_rust)` untuk 67 komponen.
 pub const COMPONENT_EXAMPLES: &[(&str, &str)] = &[
     (
         "Label",
@@ -576,6 +576,177 @@ state.apply(Action::Insert("pesan".into()));
 state.apply(Action::Undo);
 assert_eq!(state.cursor_position(), Position::new(1, 13));"#,
     ),
+    (
+        "Badge",
+        r#"use nyawit_components::material3::Badge;
+
+let titik = Badge::dot();
+let angka = Badge::count(24);
+let penuh = Badge::count(1500);
+assert!(titik.is_dot());
+assert_eq!(angka.label().as_deref(), Some("24"));
+assert_eq!(penuh.label().as_deref(), Some("999+"));"#,
+    ),
+    (
+        "Fab",
+        r#"use nyawit_components::material3::{Fab, FabSize};
+
+let mut fab = Fab::new("+");
+fab.size = FabSize::Large;
+assert_eq!(fab.size.diameter(), 96.0);"#,
+    ),
+    (
+        "ExtendedFab",
+        r#"use nyawit_components::material3::ExtendedFab;
+
+let mut fab = ExtendedFab::new("Tulis").with_icon("✎");
+assert!(fab.expanded);
+assert!(!fab.toggle_expanded());"#,
+    ),
+    (
+        "Card",
+        r#"use nyawit_components::material3::{Card, CardVariant};
+
+let mut kartu = Card::new("Hutan Nyawit", "Ringkasan kondisi hutan hari ini.");
+kartu.variant = CardVariant::Outlined;
+kartu.actions = vec!["Bagikan".into(), "Jelajahi".into()];
+assert_eq!(kartu.actions.len(), 2);"#,
+    ),
+    (
+        "NavigationBar",
+        r#"use nyawit_components::material3::{Badge, NavigationBar, NavigationItem};
+
+let mut bar = NavigationBar::new(vec![
+    NavigationItem::new("⌂", "Beranda"),
+    NavigationItem::new("✉", "Pesan").with_badge(Badge::count(3)),
+]);
+assert!(bar.select(1));
+assert_eq!(bar.selected_item().unwrap().label, "Pesan");"#,
+    ),
+    (
+        "NavigationRail",
+        r#"use nyawit_components::material3::{NavigationItem, NavigationRail};
+
+let mut rail = NavigationRail::new(vec![
+    NavigationItem::new("⌂", "Beranda"),
+    NavigationItem::new("⌕", "Cari"),
+]);
+assert!(rail.select(1));"#,
+    ),
+    (
+        "NavigationDrawer",
+        r#"use nyawit_components::material3::{Badge, NavigationDrawer, NavigationItem};
+
+let mut drawer = NavigationDrawer::new(vec![
+    NavigationItem::new("✉", "Kotak masuk").with_badge(Badge::count(24)),
+    NavigationItem::new("➤", "Terkirim"),
+]);
+drawer.title = Some("Surat".into());
+drawer.open = true;
+assert!(drawer.select(1));"#,
+    ),
+    (
+        "TopAppBar",
+        r#"use nyawit_components::material3::{TopAppBar, TopAppBarVariant};
+
+let mut bar = TopAppBar::new("Hutan Nyawit");
+bar.variant = TopAppBarVariant::Large;
+bar.actions = vec!["⌕".into(), "⋮".into()];
+assert_eq!(bar.variant.height(), 152.0);"#,
+    ),
+    (
+        "BottomAppBar",
+        r#"use nyawit_components::material3::BottomAppBar;
+
+let mut bar = BottomAppBar::new(vec!["☰".into(), "⌕".into(), "★".into()]);
+bar.fab_icon = Some("+".into());
+assert_eq!(bar.height(), 80.0);"#,
+    ),
+    (
+        "SearchBar",
+        r#"use nyawit_components::material3::SearchBar;
+
+let mut cari = SearchBar::new("Cari di Nyawit");
+cari.set_query("sawit");
+assert_eq!(cari.query, "sawit");
+cari.clear();
+assert!(cari.query.is_empty());"#,
+    ),
+    (
+        "SearchView",
+        r#"use nyawit_components::material3::SearchView;
+
+let mut view = SearchView::new("Cari", vec!["sawit".into(), "sagu".into(), "hutan".into()]);
+view.activate();
+view.bar.set_query("sa");
+assert_eq!(view.filtered().len(), 2);"#,
+    ),
+    (
+        "Dialog",
+        r#"use nyawit_components::material3::Dialog;
+
+let mut dialog = Dialog::basic("Hapus berkas?", "Tindakan ini tidak bisa diurungkan.");
+dialog.open = true;
+dialog.confirm();
+assert!(!dialog.open);"#,
+    ),
+    (
+        "BottomSheet",
+        r#"use nyawit_components::material3::BottomSheet;
+
+let mut sheet = BottomSheet::new("Pilihan berbagi");
+sheet.set_fraction(0.5);
+assert!(sheet.open);
+sheet.dismiss();
+assert!(!sheet.open);"#,
+    ),
+    (
+        "Snackbar",
+        r#"use nyawit_components::material3::{Snackbar, SnackbarHost};
+
+let mut host = SnackbarHost::default();
+host.show(Snackbar::new("Berkas dihapus").with_action("Urungkan"));
+assert!(host.current.is_some());
+host.dismiss_current();
+assert!(host.current.is_none());"#,
+    ),
+    (
+        "DatePicker",
+        r#"use nyawit_components::material3::DatePicker;
+
+let mut tanggal = DatePicker::new(2026, 12);
+assert_eq!(tanggal.days_in_month(), 31);
+assert!(tanggal.select_day(16));
+assert_eq!(tanggal.selected_text().as_deref(), Some("16 Desember 2026"));"#,
+    ),
+    (
+        "TimePicker",
+        r#"use nyawit_components::material3::TimePicker;
+
+let mut waktu = TimePicker::new(22, 45);
+waktu.add_minutes(30);
+assert_eq!(waktu.text(), "23:15");"#,
+    ),
+    (
+        "Carousel",
+        r#"use nyawit_components::material3::{Carousel, CarouselItem};
+
+let mut carousel = Carousel::new(vec![
+    CarouselItem::new("Hutan hujan"),
+    CarouselItem::new("Sungai"),
+]);
+assert_eq!(carousel.next_item(), 1);
+assert_eq!(carousel.current().unwrap().title, "Sungai");"#,
+    ),
+    (
+        "ProgressIndicator",
+        r#"use nyawit_components::material3::ProgressIndicator;
+
+let linear = ProgressIndicator::linear(0.7);
+let circular = ProgressIndicator::circular(0.25);
+assert_eq!(linear.fraction(), 0.7);
+assert_eq!(circular.fraction(), 0.25);"#,
+    ),
 ];
 
 /// Mengambil contoh kode Rust untuk komponen tertentu berdasarkan namanya.
@@ -591,7 +762,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn covers_all_49_catalog_components() {
+    fn covers_all_catalog_components() {
         assert_eq!(COMPONENT_EXAMPLES.len(), nyawit_components::CATALOG.len());
         for name in nyawit_components::CATALOG {
             let code = code_example_for(name)

@@ -14,7 +14,7 @@ cargo run -p nyawit-editor-demo -- --file examples/demo/sample/contoh.rs
 # Pemeriksaan headless cepat (untuk CI / smoke test)
 cargo run -p nyawit-editor-demo -- --smoke
 
-# Kompilasi & eksekusi seluruh 49 contoh kode komponen sekaligus
+# Kompilasi & eksekusi seluruh 67 contoh kode komponen sekaligus
 cargo run -p nyawit-editor-demo --bin docs_examples
 ```
 
@@ -22,4 +22,4 @@ cargo run -p nyawit-editor-demo --bin docs_examples
 
 - [src/main.rs](src/main.rs) — loop input/render terminal truecolor untuk `EditorState`.
 - [sample/contoh.rs](sample/contoh.rs) — skrip Rust sampel bawaan.
-- [src/bin/docs_examples.rs](src/bin/docs_examples.rs) — pengujian terintegrasi compiler atas 49 contoh kode komponen (`contoh_label` sampai `contoh_code_editor`).
+- [src/bin/docs_examples.rs](src/bin/docs_examples.rs) — pengujian terintegrasi compiler atas 67 contoh kode komponen (`contoh_label` sampai `contoh_code_editor`).
