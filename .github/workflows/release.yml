@@ -36,12 +36,15 @@ jobs:
           if [ -n "${{ inputs.tag }}" ]; then TAG="${{ inputs.tag }}"; fi
           mkdir -p release-assets
 
-          for crate in nyawit-editor-core nyawit-editor-theme nyawit-editor-highlight nyawit-editor nyawit-components nyawit-editor-gpui; do
+          cargo build --release
+          for crate in nyawit-editor-core nyawit-editor-theme; do
             cargo package --no-verify --allow-dirty -p "$crate"
           done
           cp target/package/*.crate release-assets/
 
           tar -czf "release-assets/nyawit-editor-components-${TAG}-library.tar.gz" \
+            Cargo.toml Cargo.lock LICENSE README.md docs/PROVENANCE.md crates/
+          zip -qr "release-assets/nyawit-editor-components-${TAG}-library.zip" \
             Cargo.toml Cargo.lock LICENSE README.md docs/PROVENANCE.md crates/
 
       - uses: actions/upload-artifact@v4
@@ -109,9 +112,9 @@ jobs:
           Rilis resmi library **49 komponen UI** framework-agnostic & **editor kode Rust clean-room** bertema **Hutan** (`GPL-3.0-or-later`).
 
           ### Paket Library yang Disertakan
-          - Arsip `.crate`: `nyawit-editor-core`, `nyawit-editor-theme`, `nyawit-editor-highlight`, `nyawit-editor`, `nyawit-components`, `nyawit-editor-gpui` (`0.1.0`)
-          - Bundel sumber lengkap library: `nyawit-editor-components-*-library.tar.gz`
-          - Binary sampel Linux (`nyawit-showcase`, `nyawit-editor-demo`, `docs_examples`) & `SHA256SUMS.txt`
+          - Bundel sumber lengkap library (`.tar.gz` & `.zip` berisi semua 6 crate: `nyawit-editor-core`, `nyawit-editor-theme`, `nyawit-editor-highlight`, `nyawit-editor`, `nyawit-components`, `nyawit-editor-gpui`)
+          - Arsip `.crate` mandiri: `nyawit-editor-core` & `nyawit-editor-theme` (`0.1.0`)
+          - Binary sampel (`nyawit-showcase`, `nyawit-editor-demo`, `docs_examples`) & `SHA256SUMS.txt`
 
           ### Dokumentasi Interaktif (Vue.js / GitHub Pages)
           https://nyawit-dev.github.io/nyawit-editor-components/
