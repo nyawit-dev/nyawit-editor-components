@@ -50,10 +50,16 @@ editor. Lihat [arsitektur](arsitektur.md).
 ## Demo
 
 ```sh
-cargo run -p nyawit-editor-demo                 # demo terminal interaktif
-cargo run -p nyawit-editor-demo -- --theme light
-cargo run -p nyawit-editor-demo -- --smoke      # pemeriksaan headless
+cargo run -p nyawit-showcase                    # jendela native GPUI: 49 komponen + editor
+cargo run -p nyawit-editor-demo --bin nyawit-editor-demo                 # demo terminal
+cargo run -p nyawit-editor-demo --bin nyawit-editor-demo -- --smoke      # headless
 cargo run -p nyawit-editor-demo --bin docs_examples  # 49 contoh dokumentasi
 ```
 
-Demo terpisah dari library dan tidak diterbitkan.
+Demo/showcase terpisah dari library dan tidak diterbitkan. Showcase GPUI
+butuh pustaka sistem grafis; di Linux pasang misalnya
+`libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev
+libfontconfig1-dev libx11-dev libxcb1-dev` (sama seperti CI). Di dalam
+jendela: klik komponen untuk mencoba interaksinya, klik editor di kanan
+lalu ketik (Ctrl+Z/A/S bekerja), tombol tema di kanan atas berganti
+Hutan Malam/Siang.

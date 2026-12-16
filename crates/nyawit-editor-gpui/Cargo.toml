@@ -1,6 +1,6 @@
 [package]
 name = "nyawit-editor-gpui"
-description = "Adapter GPUI (stub fase-1) untuk komponen nyawit-editor"
+description = "Render GPUI native untuk katalog komponen + editor nyawit-editor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,10 +13,14 @@ nyawit-editor.workspace = true
 nyawit-editor-core.workspace = true
 nyawit-editor-theme.workspace = true
 nyawit-editor-highlight.workspace = true
+nyawit-components.workspace = true
+gpui = "0.3"
 
-[features]
-default = []
-gpui = []
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+
+[target.'cfg(not(any(target_os = "linux", target_os = "freebsd")))'.dependencies]
+gpui_platform = "0.3"
 
 [lints]
 workspace = true

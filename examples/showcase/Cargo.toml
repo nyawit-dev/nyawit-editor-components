@@ -1,0 +1,20 @@
+[package]
+name = "nyawit-showcase"
+description = "Showcase jendela native GPUI: katalog 49 komponen + editor Nyawit (bukan bagian library)"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "nyawit-showcase"
+path = "src/main.rs"
+
+[dependencies]
+nyawit-editor-gpui.workspace = true
+
+[lints]
+workspace = true

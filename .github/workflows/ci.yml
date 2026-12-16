@@ -25,13 +25,21 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test (default members)
         run: cargo test
-      - name: Clippy (GPUI adapter stub)
-        run: cargo clippy -p nyawit-editor-gpui --all-targets -- -D warnings
-      - name: Test (GPUI adapter stub)
+      # GPUI native (di luar default-members agar build inti ringan):
+      # butuh pustaka sistem grafis Linux untuk link test/showcase.
+      - name: Install GPUI Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libfontconfig1-dev libx11-dev libxcb1-dev
+      - name: Check (GPUI native + showcase)
+        run: cargo check -p nyawit-editor-gpui -p nyawit-showcase --all-targets
+      - name: Clippy (GPUI native + showcase)
+        run: cargo clippy -p nyawit-editor-gpui -p nyawit-showcase --all-targets -- -D warnings
+      - name: Test (GPUI native)
         run: cargo test -p nyawit-editor-gpui
       - name: Test (tree-sitter backend)
         run: cargo test -p nyawit-editor-highlight --features tree-sitter
       - name: Test (demo)
         run: cargo test -p nyawit-editor-demo
       - name: Smoke (demo headless)
-        run: cargo run -p nyawit-editor-demo -- --smoke
+        run: cargo run -p nyawit-editor-demo --bin nyawit-editor-demo -- --smoke

@@ -1,22 +1,26 @@
-//! Adapter GPUI untuk komponen editor Nyawit, fase-1 berupa stub terencana.
+//! Render GPUI native untuk komponen + editor Nyawit.
 //!
-//! Arsitektur yang dituju mengikuti pola element/entity/action: entitas
-//! [`EditorState`] memegang state, action mengubah state, dan element
-//! menggambar state tanpa memilikinya. Crate ini sudah menyediakan model
-//! element-nya, yaitu baris yang terlihat beserta span highlight dan posisi
-//! kursor, supaya lapisan gambar GPUI tinggal menerjemahkannya.
+//! Crate ini menggambar katalog 49 komponen `nyawit-components` dan
+//! editor kode sebagai element GPUI sungguhan (gpui 0.3) dengan warna
+//! tema Hutan dari `nyawit-editor-theme`: lihat [`ShowcaseView`] dan
+//! [`run_showcase`] untuk jendela showcase-nya (binary
+//! `nyawit-showcase` di `examples/showcase/`).
 //!
-//! Dependensi `gpui` dari crates.io (Apache-2.0) belum dihubungkan pada
-//! fase-1: crate itu besar dan membutuhkan pustaka sistem grafis, sehingga
-//! memasukkannya sekarang akan memberatkan build dan CI komponen inti.
-//! Fitur `gpui` adalah penanda tempat penghubungannya; rencana lengkapnya
-//! ada di `docs/PLAN.md`. Tidak ada kode Zed yang disalin ke repo ini.
+//! Lapisan modelnya tetap ada untuk adapter lain: [`GpuiEditorAdapter`]
+//! (baris terlihat + span highlight + kursor) dan [`paint`]
+//! (perintah gambar katalog/editor). Crate ini sengaja di luar
+//! `default-members` workspace agar build crate inti tetap ringan
+//! tanpa pustaka sistem grafis. Tidak ada kode Zed yang disalin ke
+//! repo ini; GPUI dipakai sebagai dependensi crates.io (Apache-2.0).
 
 #![warn(missing_docs)]
 
 use std::ops::Range;
 
 pub mod paint;
+pub mod view;
+
+pub use view::{run_showcase, theme_color, ShowcaseView};
 
 pub use nyawit_editor::{
     Action, EditorEffect, EditorState, HighlightSpan, KeyCode, KeyEvent, Keymap, Language,
@@ -172,15 +176,6 @@ pub fn color_to_rgba_f32(color: Color) -> [f32; 4] {
         f32::from(color.a) / 255.0,
     ]
 }
-
-/// Penanda tempat element GPUI yang sesungguhnya.
-///
-/// Aktif hanya dengan fitur `gpui`. Pada fase-1 tipe ini belum membungkus
-/// element GPUI apa pun; ia menandai titik integrasi yang akan diisi setelah
-/// dependensi `gpui` dihubungkan dan diverifikasi di mesin bergrafis.
-#[cfg(feature = "gpui")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct GpuiElementPlaceholder;
 
 #[cfg(test)]
 mod tests {

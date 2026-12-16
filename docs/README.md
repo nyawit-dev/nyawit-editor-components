@@ -34,6 +34,7 @@ diverifikasi compiler (`examples/demo/src/bin/docs_examples.rs`, jalankan
 `cargo run -p nyawit-editor-demo --bin docs_examples`), dan catatan
 kustomisasi.
 
-> Status jujur: komponen adalah model state/perilaku framework-agnostic +
-> model perintah gambar. Jendela GPUI native belum dihubungkan, jadi preview
-> di dokumentasi adalah mockup SVG bertema Hutan, bukan tangkapan layar.
+> Status jujur: model komponen framework-agnostic, plus render GPUI native
+> sungguhan di crate `nyawit-editor-gpui` — jalankan
+> `cargo run -p nyawit-showcase` untuk jendela katalog 49 komponen + editor.
+> Preview di dokumentasi tetap mockup SVG bertema Hutan, bukan tangkapan layar.

@@ -3,8 +3,9 @@
 Library komponen UI + editor kode Rust **clean-room** Nyawit Dev: katalog
 **49 komponen** dan editor kode (rope, selection, undo/redo, highlight
 tree-sitter, tema Hutan), dibangun sendiri dengan pola editor modern.
-Repo ini hanya berisi komponen library, bukan aplikasi; satu-satunya program
-adalah demo terminal terpisah di `examples/demo/`.
+Repo ini berisi komponen library, bukan aplikasi; program contohnya terpisah:
+demo terminal di `examples/demo/` dan **showcase jendela native GPUI** di
+`examples/showcase/` yang menggambar seluruh katalog + editor kode.
 
 ![Katalog 49 komponen](docs/previews/katalog.svg)
 
@@ -63,20 +64,25 @@ catatan kustomisasi di halaman kelompoknya. Panduan:
 | `nyawit-editor-highlight` | Highlight Rust/JSON, tree-sitter opsional + fallback |
 | `nyawit-editor` | Facade `EditorState`, `Action`, `Keymap` |
 | `nyawit-components` | Katalog 49 komponen UI |
-| `nyawit-editor-gpui` | Model element/perintah gambar; GPUI native belum dihubungkan |
+| `nyawit-editor-gpui` | Render GPUI native (gpui 0.3) katalog 49 komponen + editor; di luar default-members |
 
 ## Demo & pengembangan
 
 ```sh
-cargo run -p nyawit-editor-demo                  # demo terminal
-cargo run -p nyawit-editor-demo -- --smoke       # pemeriksaan headless
+cargo run -p nyawit-showcase                     # jendela native GPUI: 49 komponen + editor
+cargo run -p nyawit-editor-demo --bin nyawit-editor-demo  # demo terminal
+cargo run -p nyawit-editor-demo --bin nyawit-editor-demo -- --smoke  # headless
 cargo run -p nyawit-editor-demo --bin docs_examples
 cargo fmt --all && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
-Status jujur: komponen adalah model state/perilaku framework-agnostic +
-model perintah gambar; jendela GPUI native belum dihubungkan dan preview
-dokumentasi adalah mockup SVG bertema Hutan, bukan tangkapan layar.
+Status jujur: model komponen tetap framework-agnostic, dan kini ada render
+GPUI native sungguhan (`nyawit-editor-gpui` + showcase): bentuk komponen
+digambar element GPUI bertema Hutan, interaktif (klik/ketik), editor dengan
+gutter, highlight, kursor, dan minimap. Preview di dokumentasi tetap mockup
+SVG bertema Hutan, bukan tangkapan layar. Showcase butuh pustaka sistem
+grafis (Linux: libwayland/libxkbcommon-x11/libvulkan/fontconfig, sama seperti
+CI) dan sengaja di luar `default-members` agar build inti tetap ringan.
 
 ## Lisensi
 

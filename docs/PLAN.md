@@ -91,10 +91,12 @@ input native ──> Keymap ──> Action ──> EditorState (entity)
   span-nya, posisi kursor, dan penerapan action. Element menggambar state,
   tidak memilikinya.
 - `GpuiEditorAdapter` menyediakan model itu plus viewport yang mengikuti
-  kursor dan pemetaan tombol. Fase-1 ini stub: dependensi `gpui` belum
-  dihubungkan karena crate-nya besar dan butuh pustaka sistem grafis;
-  menghubungkannya sekarang akan memberatkan build dan CI komponen inti.
-  Crate adapter berada di luar `default-members` workspace.
+  kursor dan pemetaan tombol. Dependensi `gpui` 0.3 kini terhubung:
+  `ShowcaseView` menggambar katalog 49 komponen + editor sebagai element
+  GPUI native interaktif, dijalankan lewat binary `nyawit-showcase`
+  (`examples/showcase/`). Crate adapter tetap di luar `default-members`
+  workspace agar build komponen inti tidak memberat; CI memasang deps
+  grafis Linux dan mengecek crate + showcase secara eksplisit.
 - Demo terminal di `examples/demo/` memakai kontrak yang sama untuk
   menggambar ANSI truecolor. Demo bukan bagian library dan tidak diterbitkan.
 

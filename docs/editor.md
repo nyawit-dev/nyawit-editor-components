@@ -38,7 +38,9 @@ Adapter membaca: teks per baris dari `editor.buffer()`, rentang berwarna
 dari `editor.highlights()` dipetakan `theme.color_for(span.kind)`,
 kursor/selection dari `editor.selection()`, dan menggambar ulang bila
 `EditorEffect::changed()`. Model perintah gambar katalog/editor ada di
-crate `nyawit-editor-gpui` (`paint_showcase`, `paint_editor`); jendela GPUI
-native belum dihubungkan.
+crate `nyawit-editor-gpui` (`paint_showcase`, `paint_editor`), dan render
+GPUI native-nya (`ShowcaseView`: gutter, span highlight per baris, kursor,
+selection, minimap, ketikan keyboard) bisa dilihat lewat
+`cargo run -p nyawit-showcase`.
 
 Kustomisasi tema/keymap/action: [kustomisasi.md](kustomisasi.md).

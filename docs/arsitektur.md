@@ -23,7 +23,7 @@ sendiri:
 | `nyawit-editor-highlight` | Highlight Rust/JSON: tree-sitter opsional + fallback tokenizer | theme, tree-sitter (opsional) |
 | `nyawit-editor` | Facade `EditorState`, `Action`, `Keymap` | core, theme, highlight |
 | `nyawit-components` | Katalog 49 komponen (lihat [katalog](README.md#katalog-komponen-49)) | theme |
-| `nyawit-editor-gpui` | Model element/viewport + perintah gambar katalog/editor; dependensi `gpui` belum dihubungkan, di luar default-members | editor dkk |
+| `nyawit-editor-gpui` | Render GPUI native (gpui 0.3): `ShowcaseView` katalog 49 komponen + panel editor, model element/viewport + perintah gambar; di luar default-members | editor, components, gpui |
 
 ## Aliran data editor
 
@@ -40,6 +40,8 @@ apakah perlu menggambar ulang.
 
 ## Status
 
-Terverifikasi: build, tes workspace, demo terminal, 49 contoh dokumentasi.
-Belum: jendela GPUI native, shaping teks, gulir halus, LSP. Preview
+Terverifikasi: build, tes workspace, demo terminal, 49 contoh dokumentasi,
+check/clippy crate GPUI + showcase di CI (dengan deps grafis Linux).
+Jendela GPUI native ada di `examples/showcase/` (`cargo run -p nyawit-showcase`).
+Belum: shaping teks tingkat lanjut, gulir halus editor, LSP. Preview
 dokumentasi adalah mockup SVG, bukan tangkapan layar.
