@@ -22,7 +22,7 @@ Atau tulis di `Cargo.toml`:
 nyawit-components = "0.2"
 nyawit-editor = "0.2"
 
-# Opsional: aktifkan parser tree-sitter untuk Rust & JSON
+# Opsional: aktifkan parser tree-sitter (Rust + JSON; `tree-sitter-all` untuk semua grammar)
 # nyawit-editor = { version = "0.2", features = ["tree-sitter"] }
 ```
 

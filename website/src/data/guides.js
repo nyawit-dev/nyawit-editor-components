@@ -15,13 +15,13 @@ export const WORKSPACE_CRATES = [
   },
   {
     name: 'nyawit-editor-highlight',
-    role: 'Penghasil Vec<HighlightSpan> untuk Rust & JSON (tree-sitter opsional + fallback tokenizer)',
+    role: 'Registry bahasa + Vec<HighlightSpan> bercapture: Rust, JSON, Kotlin, TypeScript, JavaScript, Python, Markdown, YAML, TOML & bahasa custom (grammar tree-sitter opsional per bahasa + fallback tokenizer)',
     deps: 'theme, tree-sitter (opsional)',
   },
   {
     name: 'nyawit-editor',
-    role: 'Facade EditorState, Action, Keymap, dan EditorEffect',
-    deps: 'core, theme, highlight',
+    role: 'Facade EditorState multi-kursor, find/replace regex, folding, bracket, klien LSP dasar, Action & Keymap',
+    deps: 'core, theme, highlight, regex, serde_json',
   },
   {
     name: 'nyawit-components',
@@ -41,7 +41,7 @@ export const THEME_TOKENS = [
   { name: 'accent', dark: '#57c76e', light: '#1e7a34', desc: 'Aksen aktif hijau rimba Hutan' },
   { name: 'gutter_background', dark: '#09100c', light: '#eef4ea', desc: 'Latar margin nomor baris' },
   { name: 'selection', dark: '#21452e', light: '#cce5cf', desc: 'Sorotan teks terseleksi' },
-  { name: 'syntax.keyword', dark: '#7fdb8a', light: '#156e2c', desc: 'Kata kunci Rust/JSON' },
+  { name: 'syntax.keyword', dark: '#7fdb8a', light: '#156e2c', desc: 'Capture @keyword semua bahasa' },
   { name: 'syntax.string', dark: '#e8c87a', light: '#9a5b00', desc: 'Literal string' },
   { name: 'syntax.function', dark: '#7cc4ff', light: '#0959b5', desc: 'Nama fungsi & method' },
 ]
@@ -51,8 +51,9 @@ export const EDITOR_SHORTCUTS = [
   { keys: 'Shift + Klik / Panah', action: 'Memperluas rentang selection dari jangkar aktif' },
   { keys: 'Ctrl+C / Ctrl+X / Ctrl+V', action: 'Salin, potong, dan tempel teks melalui clipboard sistem' },
   { keys: 'Ctrl+Z / Ctrl+Y', action: 'Undo dan Redo transaksi editor beserta posisi kursor' },
-  { keys: 'Ctrl+/', action: 'Toggle komentar baris (`// `) pada baris atau seleksi aktif' },
-  { keys: 'Ctrl+D', action: 'Pilih kata di bawah kursor secara cepat' },
+  { keys: 'Ctrl+/', action: 'Toggle komentar baris sesuai konfigurasi bahasa aktif' },
+  { keys: 'Ctrl+D', action: 'Tambah kursor pada kemunculan berikutnya (multi-kursor)' },
+  { keys: 'Ctrl+Alt+↑ / ↓', action: 'Tambah kursor di baris atas/bawah; Esc menyisakan kursor primer' },
   { keys: 'Ctrl+Shift+D / Ctrl+Shift+K', action: 'Duplikat baris aktif / hapus baris aktif' },
   { keys: 'Ctrl+F / Ctrl+Space / Ctrl+S', action: 'Buka Find & Replace, popup Completion, atau simpan buffer' },
 ]
@@ -61,7 +62,7 @@ export const CARGO_INSTALL_TOML = `[dependencies]
 nyawit-components = "0.2"
 nyawit-editor = "0.2"
 
-# Opsional: aktifkan backend tree-sitter untuk Rust & JSON
+# Opsional: backend tree-sitter (Rust + JSON; tree-sitter-all untuk semua grammar)
 # nyawit-editor = { version = "0.2", features = ["tree-sitter"] }`
 
 export const FIRST_EXAMPLE_CODE = `use nyawit_components::{Button, Size, Tone};

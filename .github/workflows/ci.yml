@@ -39,6 +39,10 @@ jobs:
         run: cargo test -p nyawit-editor-gpui
       - name: Test (tree-sitter backend)
         run: cargo test -p nyawit-editor-highlight --features tree-sitter
+      - name: Test (tree-sitter semua grammar)
+        run: cargo test -p nyawit-editor-highlight --features tree-sitter-all
+      - name: Contoh dokumentasi terverifikasi compiler
+        run: cargo run -p nyawit-editor-demo --bin docs_examples
       - name: Test (demo)
         run: cargo test -p nyawit-editor-demo
       - name: Smoke (demo headless)

@@ -13,7 +13,7 @@
 | --- | --- | --- |
 | `nyawit-editor-core` | Rope UTF-8, `LineIndex`, `Selection` / `SelectionSet`, `Transaction`, riwayat undo/redo | — |
 | `nyawit-editor-theme` | `Color` (kontras WCAG), `TokenKind`, preset `Theme::hutan_malam()` & `Theme::hutan_siang()` | — |
-| `nyawit-editor-highlight` | Penghasil `Vec<HighlightSpan>` untuk Rust & JSON (`tree-sitter` opsional + tokenizer bawaan) | theme, (opsional `tree-sitter`) |
+| `nyawit-editor-highlight` | Registry bahasa dan penghasil `Vec<HighlightSpan>` bercapture untuk 9 bahasa bawaan + custom (grammar `tree-sitter` opsional per bahasa + tokenizer fallback + injection) | theme, (opsional `tree-sitter`) |
 | `nyawit-editor` | Facade `EditorState`, `Action`, `Keymap`, dan `EditorEffect` | core, theme, highlight |
 | `nyawit-components` | 67 komponen katalog (`dasar`, `kontrol`, `navigasi`, `overlay`, `general`, `collab`, `editor_advanced`) | theme |
 | `nyawit-editor-gpui` | `ShowcaseView` (67 komponen interaktif + tombol contoh kode `</>` + `CodeEditor`), `GpuiEditorAdapter`, `component_examples` | editor, components, gpui |

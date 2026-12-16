@@ -72,7 +72,48 @@ assert_eq!(
 
 ## Pemilihan Bahasa & Highlighter
 
-`Language::Rust`, `Language::Json`, dan `Language::PlainText` dapat dideteksi otomatis lewat `Language::from_path(path)` atau `Language::from_extension("rs")`. Aktifkan fitur `tree-sitter` pada crate `nyawit-editor` bila menginginkan backend tree-sitter penuh.
+Bahasa bawaan: Rust, JSON, Kotlin, TypeScript, JavaScript, Python, Markdown, YAML, TOML, dan Plain Text. Deteksi otomatis lewat `Language::from_path(path)`, `Language::from_extension("kt")`, atau registry (`registry.detect_for_path(path)`), yang juga mengenali bahasa custom. Grammar tree-sitter tersedia per bahasa di balik fitur Cargo pada crate `nyawit-editor`/`nyawit-editor-highlight`: `tree-sitter` (Rust + JSON), `tree-sitter-python`, `tree-sitter-javascript`, `tree-sitter-typescript`, `tree-sitter-yaml`, `tree-sitter-toml`, atau `tree-sitter-all`. Tanpa grammar, tokenizer fallback dari konfigurasi bahasa tetap bekerja penuh. Rincian jalur tiap bahasa ada di [editor.md](editor.md#bahasa-bawaan).
+
+## Bahasa Custom & Override Capture
+
+Bahasa adalah data terdaftar di `LanguageRegistry`: daftarkan definisi sendiri (ekstensi, konfigurasi komentar/bracket/indent, aturan tokenizer, injection, grammar + query tree-sitter opsional) tanpa mengubah kode library, lalu pakai lewat `EditorState::with_registry`. Warna sintaksis bisa ditimpa per capture standar (`@keyword`, `@string`, `@function.call`, …) tanpa mengubah tema; override induk berlaku untuk turunannya.
+
+```rust
+use std::sync::Arc;
+use nyawit_editor::{
+    Color, EditorState, LanguageConfig, LanguageDefinition, LanguageId, LanguageRegistry,
+    TokenRule,
+};
+
+let mut registry = LanguageRegistry::with_builtins();
+let mut config = LanguageConfig::default();
+config.keywords = vec!["tanam".to_owned()];
+config.line_comments = vec!["--".to_owned()];
+registry
+    .register(
+        LanguageDefinition::new("sawit", "Sawit")
+            .with_extensions(["swt"])
+            .with_config(config)
+            .with_rule(TokenRule::words(["hutan"], "tag")),
+    )
+    .unwrap();
+registry.set_capture_override("keyword", Color::rgb(255, 0, 128));
+
+let mut editor = EditorState::with_registry(
+    "tanam hutan -- jaga\n",
+    Arc::new(registry),
+    LanguageId::new("sawit"),
+);
+let keyword = editor
+    .highlights()
+    .iter()
+    .find(|span| span.capture.as_str() == "keyword")
+    .unwrap()
+    .clone();
+assert_eq!(editor.span_color(&keyword), Color::rgb(255, 0, 128));
+```
+
+Contoh lengkap terverifikasi compiler ada di `examples/demo/src/bin/docs_examples.rs` (`contoh_bahasa_custom`, `contoh_override_capture`).
 
 ## Kustomisasi Per-Komponen Dinamis (ala Material 3)
 

@@ -136,7 +136,7 @@ let _posisi = hover.position_px(20.0, 8.5, 48.0, 400.0);
 
 ## FindReplaceBar
 
-Bilah cari dan ganti teks di dalam editor lengkap dengan opsi peka huruf besar/kecil, kecocokan seluruh kata, penghitung hasil (`1/3`), serta ganti satu atau semua.
+Bilah cari dan ganti teks di dalam editor lengkap dengan opsi peka huruf besar/kecil, kecocokan seluruh kata, regex, penghitung hasil (`1/3`), serta ganti satu atau semua. Mesin pencari aslinya adalah `nyawit_editor::FindState` (regex + ekspansi `$1`, satu langkah undo); komponen ini model tampilannya dan menerima hasil lewat `set_matches` seperti di showcase.
 
 ![Pratinjau FindReplaceBar](../previews/find-replace-bar.png)
 
