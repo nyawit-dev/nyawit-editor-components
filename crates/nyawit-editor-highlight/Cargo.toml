@@ -1,0 +1,22 @@
+[package]
+name = "nyawit-editor-highlight"
+description = "Highlight sintaksis tree-sitter dan fallback tokenizer untuk nyawit-editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+nyawit-editor-theme.workspace = true
+tree-sitter = { workspace = true, optional = true }
+tree-sitter-rust = { workspace = true, optional = true }
+tree-sitter-json = { workspace = true, optional = true }
+
+[features]
+default = []
+tree-sitter = ["dep:tree-sitter", "dep:tree-sitter-rust", "dep:tree-sitter-json"]
+
+[lints]
+workspace = true

@@ -1,0 +1,424 @@
+//! Token tema untuk komponen editor Nyawit.
+//!
+//! Tema adalah data murni: warna permukaan editor dan warna sintaksis per
+//! jenis token. Adapter UI menerjemahkannya ke warna native-nya sendiri;
+//! crate ini tidak bergantung pada toolkit grafis apa pun.
+
+#![warn(missing_docs)]
+
+use std::fmt;
+
+/// Warna RGBA 8-bit per kanal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Color {
+    /// Kanal merah.
+    pub r: u8,
+    /// Kanal hijau.
+    pub g: u8,
+    /// Kanal biru.
+    pub b: u8,
+    /// Kanal alfa; 255 berarti buram penuh.
+    pub a: u8,
+}
+
+/// Kesalahan parsing warna heksadesimal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseColorError {
+    /// Masukan yang gagal diurai.
+    pub input: String,
+}
+
+impl fmt::Display for ParseColorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "warna heksadesimal tidak valid: {:?}", self.input)
+    }
+}
+
+impl std::error::Error for ParseColorError {}
+
+impl Color {
+    /// Membuat warna buram dari kanal RGB.
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b, a: 255 }
+    }
+
+    /// Membuat warna dari kanal RGBA.
+    pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self { r, g, b, a }
+    }
+
+    /// Mengurai `#RRGGBB` atau `#RRGGBBAA`.
+    pub fn from_hex(input: &str) -> Result<Self, ParseColorError> {
+        let digits = input.strip_prefix('#').ok_or_else(|| ParseColorError {
+            input: input.to_owned(),
+        })?;
+        if digits.len() != 6 && digits.len() != 8 {
+            return Err(ParseColorError {
+                input: input.to_owned(),
+            });
+        }
+        let channel = |start: usize| -> Result<u8, ParseColorError> {
+            u8::from_str_radix(&digits[start..start + 2], 16).map_err(|_| ParseColorError {
+                input: input.to_owned(),
+            })
+        };
+        Ok(Self {
+            r: channel(0)?,
+            g: channel(2)?,
+            b: channel(4)?,
+            a: if digits.len() == 8 { channel(6)? } else { 255 },
+        })
+    }
+
+    /// Bentuk heksadesimal `#RRGGBB`, atau `#RRGGBBAA` bila tembus pandang.
+    pub fn to_hex(&self) -> String {
+        if self.a == 255 {
+            format!("#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
+        } else {
+            format!("#{:02X}{:02X}{:02X}{:02X}", self.r, self.g, self.b, self.a)
+        }
+    }
+
+    /// Luminansi relatif WCAG dalam rentang 0.0 sampai 1.0.
+    pub fn relative_luminance(&self) -> f64 {
+        fn linear(channel: u8) -> f64 {
+            let value = f64::from(channel) / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        0.2126 * linear(self.r) + 0.7152 * linear(self.g) + 0.0722 * linear(self.b)
+    }
+
+    /// Rasio kontras WCAG terhadap warna lain, dari 1.0 sampai 21.0.
+    pub fn contrast_ratio(&self, other: &Self) -> f64 {
+        let a = self.relative_luminance();
+        let b = other.relative_luminance();
+        let (lighter, darker) = if a >= b { (a, b) } else { (b, a) };
+        (lighter + 0.05) / (darker + 0.05)
+    }
+}
+
+/// Jenis token sintaksis yang dikenali highlighter dan tema.
+///
+/// Daftar ini adalah kosakata bersama antara crate highlight dan adapter UI:
+/// highlighter mengeluarkan jenis token, tema memutuskan warnanya.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum TokenKind {
+    /// Teks biasa.
+    Text,
+    /// Kata kunci bahasa.
+    Keyword,
+    /// Literal string atau karakter.
+    String,
+    /// Literal angka.
+    Number,
+    /// Komentar.
+    Comment,
+    /// Nama fungsi atau pemanggilan fungsi.
+    Function,
+    /// Nama tipe.
+    Type,
+    /// Variabel atau identifier biasa.
+    Variable,
+    /// Properti atau kunci objek.
+    Property,
+    /// Tanda baca.
+    Punctuation,
+    /// Operator.
+    Operator,
+    /// Konstanta, boolean, dan nilai khusus.
+    Constant,
+    /// Atribut atau anotasi.
+    Attribute,
+    /// Tag markup.
+    Tag,
+    /// Kesalahan sintaksis.
+    Error,
+}
+
+impl TokenKind {
+    /// Semua jenis token.
+    pub const ALL: [Self; 15] = [
+        Self::Text,
+        Self::Keyword,
+        Self::String,
+        Self::Number,
+        Self::Comment,
+        Self::Function,
+        Self::Type,
+        Self::Variable,
+        Self::Property,
+        Self::Punctuation,
+        Self::Operator,
+        Self::Constant,
+        Self::Attribute,
+        Self::Tag,
+        Self::Error,
+    ];
+
+    /// Nama stabil jenis token, untuk serialisasi dan debugging.
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Keyword => "keyword",
+            Self::String => "string",
+            Self::Number => "number",
+            Self::Comment => "comment",
+            Self::Function => "function",
+            Self::Type => "type",
+            Self::Variable => "variable",
+            Self::Property => "property",
+            Self::Punctuation => "punctuation",
+            Self::Operator => "operator",
+            Self::Constant => "constant",
+            Self::Attribute => "attribute",
+            Self::Tag => "tag",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// Warna sintaksis untuk setiap jenis token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyntaxTheme {
+    /// Warna teks biasa.
+    pub text: Color,
+    /// Warna kata kunci.
+    pub keyword: Color,
+    /// Warna string.
+    pub string: Color,
+    /// Warna angka.
+    pub number: Color,
+    /// Warna komentar.
+    pub comment: Color,
+    /// Warna fungsi.
+    pub function: Color,
+    /// Warna tipe.
+    pub r#type: Color,
+    /// Warna variabel.
+    pub variable: Color,
+    /// Warna properti.
+    pub property: Color,
+    /// Warna tanda baca.
+    pub punctuation: Color,
+    /// Warna operator.
+    pub operator: Color,
+    /// Warna konstanta.
+    pub constant: Color,
+    /// Warna atribut.
+    pub attribute: Color,
+    /// Warna tag.
+    pub tag: Color,
+    /// Warna kesalahan.
+    pub error: Color,
+}
+
+impl SyntaxTheme {
+    /// Warna untuk satu jenis token.
+    pub const fn color_for(&self, kind: TokenKind) -> Color {
+        match kind {
+            TokenKind::Text => self.text,
+            TokenKind::Keyword => self.keyword,
+            TokenKind::String => self.string,
+            TokenKind::Number => self.number,
+            TokenKind::Comment => self.comment,
+            TokenKind::Function => self.function,
+            TokenKind::Type => self.r#type,
+            TokenKind::Variable => self.variable,
+            TokenKind::Property => self.property,
+            TokenKind::Punctuation => self.punctuation,
+            TokenKind::Operator => self.operator,
+            TokenKind::Constant => self.constant,
+            TokenKind::Attribute => self.attribute,
+            TokenKind::Tag => self.tag,
+            TokenKind::Error => self.error,
+        }
+    }
+}
+
+/// Tema editor lengkap: permukaan, kursor, selection, gutter, dan sintaksis.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Theme {
+    /// Nama tema yang ditampilkan ke pengguna.
+    pub name: String,
+    /// Apakah tema ini tema gelap.
+    pub is_dark: bool,
+    /// Warna latar editor.
+    pub background: Color,
+    /// Warna teks utama.
+    pub foreground: Color,
+    /// Warna latar baris aktif.
+    pub current_line: Color,
+    /// Warna latar selection.
+    pub selection: Color,
+    /// Warna kursor.
+    pub cursor: Color,
+    /// Warna latar gutter nomor baris.
+    pub gutter_background: Color,
+    /// Warna nomor baris.
+    pub line_number: Color,
+    /// Warna nomor baris aktif.
+    pub line_number_active: Color,
+    /// Warna garis pemisah dan bingkai.
+    pub border: Color,
+    /// Warna aksen utama.
+    pub accent: Color,
+    /// Warna sintaksis.
+    pub syntax: SyntaxTheme,
+}
+
+impl Theme {
+    /// Warna sintaksis untuk satu jenis token.
+    pub const fn color_for(&self, kind: TokenKind) -> Color {
+        self.syntax.color_for(kind)
+    }
+
+    /// Tema gelap bawaan Nyawit: hijau hutan di atas malam yang dalam.
+    pub fn hutan_malam() -> Self {
+        Self {
+            name: "Hutan Malam".to_owned(),
+            is_dark: true,
+            background: Color::rgb(0x0B, 0x14, 0x10),
+            foreground: Color::rgb(0xD8, 0xE6, 0xD9),
+            current_line: Color::rgb(0x13, 0x21, 0x18),
+            selection: Color::rgba(0x2E, 0x5C, 0x3E, 0xB3),
+            cursor: Color::rgb(0x8F, 0xE3, 0x9B),
+            gutter_background: Color::rgb(0x09, 0x10, 0x0C),
+            line_number: Color::rgb(0x5C, 0x72, 0x62),
+            line_number_active: Color::rgb(0xB9, 0xD6, 0xBC),
+            border: Color::rgb(0x1E, 0x33, 0x26),
+            accent: Color::rgb(0x57, 0xC7, 0x6E),
+            syntax: SyntaxTheme {
+                text: Color::rgb(0xD8, 0xE6, 0xD9),
+                keyword: Color::rgb(0x7F, 0xDB, 0x8A),
+                string: Color::rgb(0xE8, 0xC8, 0x7A),
+                number: Color::rgb(0xF2, 0x9E, 0x6B),
+                comment: Color::rgb(0x6E, 0x87, 0x74),
+                function: Color::rgb(0x8F, 0xD6, 0xE8),
+                r#type: Color::rgb(0xC3, 0xE8, 0x8F),
+                variable: Color::rgb(0xD8, 0xE6, 0xD9),
+                property: Color::rgb(0xA8, 0xD8, 0xB9),
+                punctuation: Color::rgb(0x9A, 0xB3, 0x9E),
+                operator: Color::rgb(0xE8, 0x9E, 0xB8),
+                constant: Color::rgb(0xF2, 0x9E, 0x6B),
+                attribute: Color::rgb(0xD8, 0xB4, 0xE8),
+                tag: Color::rgb(0x7F, 0xDB, 0x8A),
+                error: Color::rgb(0xFF, 0x6B, 0x6B),
+            },
+        }
+    }
+
+    /// Tema terang pendamping Hutan Malam.
+    pub fn hutan_siang() -> Self {
+        Self {
+            name: "Hutan Siang".to_owned(),
+            is_dark: false,
+            background: Color::rgb(0xF7, 0xFA, 0xF5),
+            foreground: Color::rgb(0x1C, 0x2B, 0x20),
+            current_line: Color::rgb(0xEA, 0xF2, 0xE6),
+            selection: Color::rgba(0xA8, 0xD8, 0xB0, 0x99),
+            cursor: Color::rgb(0x1E, 0x7A, 0x34),
+            gutter_background: Color::rgb(0xEE, 0xF4, 0xEA),
+            line_number: Color::rgb(0x7A, 0x8C, 0x7E),
+            line_number_active: Color::rgb(0x2E, 0x4A, 0x34),
+            border: Color::rgb(0xD5, 0xE2, 0xD2),
+            accent: Color::rgb(0x1E, 0x7A, 0x34),
+            syntax: SyntaxTheme {
+                text: Color::rgb(0x1C, 0x2B, 0x20),
+                keyword: Color::rgb(0x0F, 0x6B, 0x2E),
+                string: Color::rgb(0x8A, 0x5A, 0x00),
+                number: Color::rgb(0xB3, 0x4A, 0x00),
+                comment: Color::rgb(0x5F, 0x72, 0x63),
+                function: Color::rgb(0x0B, 0x5E, 0x8A),
+                r#type: Color::rgb(0x3E, 0x6B, 0x0F),
+                variable: Color::rgb(0x1C, 0x2B, 0x20),
+                property: Color::rgb(0x0F, 0x6B, 0x4A),
+                punctuation: Color::rgb(0x4A, 0x5C, 0x4E),
+                operator: Color::rgb(0x9C, 0x2B, 0x5E),
+                constant: Color::rgb(0xB3, 0x4A, 0x00),
+                attribute: Color::rgb(0x6B, 0x2B, 0x9C),
+                tag: Color::rgb(0x0F, 0x6B, 0x2E),
+                error: Color::rgb(0xB3, 0x00, 0x1B),
+            },
+        }
+    }
+
+    /// Tema bawaan.
+    pub fn default_theme() -> Self {
+        Self::hutan_malam()
+    }
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self::default_theme()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_round_trip() {
+        let color = Color::from_hex("#57C76E").unwrap();
+        assert_eq!(color, Color::rgb(0x57, 0xC7, 0x6E));
+        assert_eq!(color.to_hex(), "#57C76E");
+        let translucent = Color::from_hex("#2E5C3EB3").unwrap();
+        assert_eq!(translucent.a, 0xB3);
+        assert_eq!(translucent.to_hex(), "#2E5C3EB3");
+    }
+
+    #[test]
+    fn hex_rejects_garbage() {
+        assert!(Color::from_hex("57C76E").is_err());
+        assert!(Color::from_hex("#12345").is_err());
+        assert!(Color::from_hex("#ZZZZZZ").is_err());
+    }
+
+    #[test]
+    fn hutan_malam_is_dark_and_readable() {
+        let theme = Theme::hutan_malam();
+        assert!(theme.is_dark);
+        assert_eq!(theme.name, "Hutan Malam");
+        assert!(theme.foreground.contrast_ratio(&theme.background) > 7.0);
+        assert!(theme.background.relative_luminance() < 0.05);
+    }
+
+    #[test]
+    fn hutan_siang_is_light_and_readable() {
+        let theme = Theme::hutan_siang();
+        assert!(!theme.is_dark);
+        assert!(theme.foreground.contrast_ratio(&theme.background) > 7.0);
+        assert!(theme.background.relative_luminance() > 0.8);
+    }
+
+    #[test]
+    fn every_token_kind_has_a_color_in_both_themes() {
+        for theme in [Theme::hutan_malam(), Theme::hutan_siang()] {
+            for kind in TokenKind::ALL {
+                assert_ne!(theme.color_for(kind).a, 0, "{} transparan", kind.name());
+            }
+        }
+    }
+
+    #[test]
+    fn token_names_are_stable_and_unique() {
+        let mut names: Vec<&str> = TokenKind::ALL.iter().map(TokenKind::name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), TokenKind::ALL.len());
+        assert_eq!(TokenKind::Keyword.name(), "keyword");
+    }
+
+    #[test]
+    fn contrast_ratio_bounds() {
+        let black = Color::rgb(0, 0, 0);
+        let white = Color::rgb(255, 255, 255);
+        assert!((black.contrast_ratio(&white) - 21.0).abs() < 0.01);
+        assert!((black.contrast_ratio(&black) - 1.0).abs() < 0.001);
+    }
+}

@@ -1,0 +1,27 @@
+[package]
+name = "nyawit-editor-demo"
+description = "Demo terminal terpisah untuk komponen library nyawit-editor (bukan bagian library)"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "nyawit-editor-demo"
+path = "src/main.rs"
+
+[dependencies]
+nyawit-editor.workspace = true
+nyawit-editor-core.workspace = true
+nyawit-editor-theme.workspace = true
+nyawit-editor-highlight.workspace = true
+
+[features]
+default = []
+tree-sitter = ["nyawit-editor/tree-sitter"]
+
+[lints]
+workspace = true

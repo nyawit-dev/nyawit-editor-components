@@ -1,0 +1,21 @@
+[package]
+name = "nyawit-editor"
+description = "Facade EditorState, actions, dan keymap untuk komponen nyawit-editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+nyawit-editor-core.workspace = true
+nyawit-editor-theme.workspace = true
+nyawit-editor-highlight.workspace = true
+
+[features]
+default = []
+tree-sitter = ["nyawit-editor-highlight/tree-sitter"]
+
+[lints]
+workspace = true
