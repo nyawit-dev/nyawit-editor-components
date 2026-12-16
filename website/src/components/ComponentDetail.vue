@@ -24,7 +24,7 @@ const siblings = computed(() =>
 
 <template>
   <div>
-    <div style="margin-bottom: 14px; display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--muted)">
+    <div class="breadcrumb">
       <button type="button" class="mini-btn" @click="emit('filter-category', 'all')">
         ← Katalog 67 Komponen
       </button>
@@ -42,13 +42,13 @@ const siblings = computed(() =>
 
     <section class="doc-section">
       <div class="comp-card-head" style="margin-bottom: 8px">
-        <h1 style="margin: 0; font-size: 28px">{{ component.name }}</h1>
+        <h1 class="page-title" style="margin: 0">{{ component.name }}</h1>
         <span class="cat-pill">{{ component.category }}</span>
       </div>
       <p style="margin: 0 0 18px; color: var(--muted)">{{ component.summary }}</p>
 
       <h3>Pratinjau GPUI Asli</h3>
-      <div class="preview-frame large" style="margin-bottom: 20px; cursor: default">
+      <div class="preview-frame large" style="margin-bottom: 20px">
         <img
           :src="`${base}previews/${component.slug}.png`"
           :alt="`Pratinjau ${component.name}`"

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CodeBlock from './components/CodeBlock.vue'
 import ComponentCard from './components/ComponentCard.vue'
 import ComponentDetail from './components/ComponentDetail.vue'
@@ -50,7 +50,12 @@ function onKeyDown(e) {
     e.preventDefault()
     searchInput.value?.focus()
   }
+  if (e.key === 'Escape') sidebarOpen.value = false
 }
+
+watch(sidebarOpen, (open) => {
+  document.body.style.overflow = open ? 'hidden' : ''
+})
 
 onMounted(() => {
   document.documentElement.setAttribute('data-theme', theme.value)
@@ -97,12 +102,21 @@ function onSearchInput() {
   <div>
     <!-- TOP NAVBAR -->
     <header class="topbar">
-      <div style="display: flex; align-items: center; gap: 10px">
-        <button type="button" class="mobile-menu-btn" @click="sidebarOpen = !sidebarOpen">
-          ☰
+      <div class="topbar-left">
+        <button
+          type="button"
+          class="mobile-menu-btn"
+          :aria-expanded="sidebarOpen"
+          aria-label="Buka menu navigasi"
+          @click="sidebarOpen = !sidebarOpen"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10" /></svg>
         </button>
         <button type="button" class="brand" @click="navigate('beranda')">
-          <span>🌿 Nyawit Editor</span>
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20 4C11 4 5 10 5 19c9 0 15-6 15-15Z" /><path d="M5 19c2.5-4 6-7.5 10-9.5" stroke="var(--accent-fg)" stroke-width="1.8" stroke-linecap="round" fill="none" /></svg>
+          </span>
+          <span class="brand-text">Nyawit Editor</span>
           <span class="brand-badge">{{ RELEASE_TAG }}</span>
         </button>
       </div>
@@ -146,7 +160,7 @@ function onSearchInput() {
           :class="{ active: route === 'kustomisasi' }"
           @click="navigate('kustomisasi')"
         >
-          Tema
+          Kustomisasi
         </button>
         <button
           type="button"
@@ -168,27 +182,44 @@ function onSearchInput() {
 
       <div class="topbar-right">
         <div class="search-box">
-          <span class="search-icon">⌕</span>
+          <span class="search-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.8-3.8" /></svg></span>
           <input
             ref="searchInput"
             v-model="query"
             type="search"
             class="search-input"
-            placeholder="Cari komponen atau API..."
+            placeholder="Cari komponen..." aria-label="Cari komponen"
             @input="onSearchInput"
           />
           <span class="search-kbd mono">Ctrl K</span>
         </div>
 
-        <button type="button" class="icon-pill" @click="toggleTheme">
-          {{ theme === 'dark' ? '☀ Siang' : '🌙 Malam' }}
+        <button
+          type="button"
+          class="icon-pill"
+          :aria-label="theme === 'dark' ? 'Ganti ke tema Hutan Siang' : 'Ganti ke tema Hutan Malam'"
+          @click="toggleTheme"
+        >
+          <svg v-if="theme === 'dark'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></svg>
+          <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" /></svg>
+          <span class="pill-text">{{ theme === 'dark' ? 'Siang' : 'Malam' }}</span>
         </button>
 
-        <a :href="REPO_URL" target="_blank" rel="noreferrer" class="icon-pill">
-          GitHub ↗
+        <a :href="REPO_URL" target="_blank" rel="noreferrer" class="icon-pill" aria-label="Repositori GitHub">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55v-2.15c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.19 1.76 1.19 1.03 1.76 2.69 1.25 3.35.96.1-.75.4-1.25.72-1.54-2.55-.29-5.23-1.28-5.23-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.8 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 1.28.41 1.06 1.03v3.04c0 .3.2.67.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" /></svg>
+          <span class="pill-text">GitHub</span>
         </a>
       </div>
     </header>
+
+    <button
+      type="button"
+      class="sidebar-scrim"
+      :class="{ show: sidebarOpen }"
+      aria-label="Tutup menu navigasi"
+      tabindex="-1"
+      @click="sidebarOpen = false"
+    />
 
     <div class="layout">
       <!-- SIDEBAR -->
@@ -225,7 +256,7 @@ function onSearchInput() {
             :class="{ active: route === 'kustomisasi' }"
             @click="navigate('kustomisasi')"
           >
-            <span>Tema Hutan &amp; Keymap</span>
+            <span>Kustomisasi, Scale &amp; Tema</span>
           </button>
           <button
             type="button"
@@ -303,9 +334,9 @@ function onSearchInput() {
 
         <!-- KATALOG 67 KOMPONEN -->
         <div v-else-if="route === 'katalog'">
-          <div style="margin-bottom: 16px">
-            <h1 style="margin: 0 0 6px; font-size: 28px">Katalog 67 Komponen Nyawit</h1>
-            <p style="margin: 0; color: var(--muted)">
+          <div>
+            <h1 class="page-title">Katalog 67 Komponen Nyawit</h1>
+            <p class="page-lead">
               Klik <strong>&lt;/&gt; Contoh Kode</strong> untuk melihat kode Rust langsung, atau klik
               gambar/<strong>Detail &amp; API</strong> untuk dokumentasi penuh tiap komponen.
             </p>
@@ -351,11 +382,12 @@ function onSearchInput() {
           <section class="hero">
             <div>
               <span class="brand-badge">Rust 1.90+ · GPUI Native · GPL-3.0-or-later</span>
-              <h1>67 Komponen UI &amp; Editor Kode Rust Bertema Hutan</h1>
+              <h1>67 Komponen UI &amp; Editor Kode Rust <span class="grad">Bertema Hutan</span></h1>
               <p>
                 Library komponen antarmuka framework-agnostic dan mesin editor kode clean-room dengan
-                <em>Rope</em>, seleksi presisi, undo/redo transaksi, syntax highlighting, tema Hutan
-                Malam/Siang, serta renderer native GPUI 0.3.
+                <em>Rope</em>, seleksi presisi, undo/redo transaksi, syntax highlighting, kustomisasi
+                per-komponen dinamis ala Material 3, scale visual &amp; density ala Compose, tema
+                Hutan Malam/Siang, serta renderer native GPUI 0.3.
               </p>
               <div class="hero-actions">
                 <button type="button" class="btn-primary" @click="openCategory('all')">
@@ -385,12 +417,12 @@ function onSearchInput() {
               <div class="stat-label">Crate Modular Clean-Room</div>
             </div>
             <div class="stat-card">
-              <div class="stat-value">114</div>
+              <div class="stat-value">127</div>
               <div class="stat-label">Unit Test Lulus + 67 Contoh Compiler</div>
             </div>
             <div class="stat-card">
               <div class="stat-value">GPUI</div>
-              <div class="stat-label">Showcase Native Interaktif + Tombol &lt;/&gt;</div>
+              <div class="stat-label">Showcase Native Interaktif Kustomisasi &amp; Scale</div>
             </div>
           </section>
 
@@ -411,19 +443,20 @@ function onSearchInput() {
               </button>
             </div>
             <div class="swatch-grid">
-              <div
+              <button
                 v-for="cat in CATEGORIES"
                 :key="cat.slug"
+                type="button"
                 class="swatch-card"
                 @click="openCategory(cat.slug)"
               >
-                <div>
-                  <div style="font-weight: 700; font-size: 14.5px">{{ cat.title }}</div>
-                  <div style="font-size: 12.5px; color: var(--muted)">
+                <span class="swatch-text">
+                  <span style="display: block; font-weight: 700; font-size: 14.5px">{{ cat.title }}</span>
+                  <span style="display: block; font-size: 12.5px; color: var(--muted)">
                     {{ cat.count }} komponen · klik untuk buka
-                  </div>
-                </div>
-              </div>
+                  </span>
+                </span>
+              </button>
             </div>
           </section>
         </div>

@@ -3,6 +3,8 @@ import { ref } from 'vue'
 import CodeBlock from './CodeBlock.vue'
 import {
   CARGO_INSTALL_TOML,
+  CUSTOM_STYLE_CODE,
+  DENSITY_CODE,
   EDITOR_SHORTCUTS,
   FIRST_EXAMPLE_CODE,
   KEYMAP_CUSTOM_CODE,
@@ -10,6 +12,7 @@ import {
   RELEASE_URL,
   REPO_URL,
   SAMPLE_COMMANDS,
+  SCALE_VISUAL_CODE,
   THEME_CUSTOM_CODE,
   THEME_TOKENS,
   WORKSPACE_CRATES,
@@ -49,6 +52,12 @@ async function copyHex(hex) {
 
       <h3>Instalasi via Cargo.toml</h3>
       <CodeBlock :code="CARGO_INSTALL_TOML" lang="toml" label="Cargo.toml" />
+      <p class="muted">
+        Versi <code>0.1</code> tersedia resmi di crates.io. Fitur terbaru (18 komponen Material
+        Design 3, kustomisasi per-komponen, scale &amp; density) saat ini ada di branch
+        <code>main</code> GitHub dan bisa dipakai lewat git dependency sampai rilis crates.io
+        berikutnya.
+      </p>
 
       <h3>Contoh Pertama</h3>
       <CodeBlock :code="FIRST_EXAMPLE_CODE" lang="rust" label="src/main.rs" />
@@ -73,7 +82,7 @@ async function copyHex(hex) {
         <strong>GPL-3.0-or-later</strong> tanpa menyalin kode pihak lain.
       </p>
 
-      <table class="doc-table">
+      <div class="table-wrap"><table class="doc-table">
         <thead>
           <tr>
             <th>Crate</th>
@@ -88,7 +97,7 @@ async function copyHex(hex) {
             <td style="color: var(--muted)">{{ c.deps }}</td>
           </tr>
         </tbody>
-      </table>
+      </table></div>
 
       <h3>Aliran Data Editor</h3>
       <CodeBlock
@@ -109,23 +118,25 @@ async function copyHex(hex) {
       </p>
 
       <div class="swatch-grid">
-        <div
+        <button
           v-for="tok in THEME_TOKENS"
           :key="tok.name"
+          type="button"
           class="swatch-card"
+          :title="`Salin ${tok.dark}`"
           @click="copyHex(tok.dark)"
         >
           <div
             class="swatch-color"
             :style="{ background: `linear-gradient(135deg, ${tok.dark} 50%, ${tok.light} 50%)` }"
           />
-          <div>
-            <div class="mono" style="font-size: 12.5px; font-weight: 600">{{ tok.name }}</div>
-            <div class="mono" style="font-size: 11.5px; color: var(--muted)">
+          <span class="swatch-text">
+            <span class="mono" style="display: block; font-size: 12.5px; font-weight: 600">{{ tok.name }}</span>
+            <span class="mono" style="display: block; font-size: 11.5px; color: var(--muted)">
               {{ tok.dark }} · {{ tok.light }}
-            </div>
-          </div>
-        </div>
+            </span>
+          </span>
+        </button>
       </div>
 
       <h3>Membuat Tema Turunan</h3>
@@ -133,6 +144,54 @@ async function copyHex(hex) {
 
       <h3>Keymap &amp; Action Editor</h3>
       <CodeBlock :code="KEYMAP_CUSTOM_CODE" lang="rust" label="Keymap" />
+    </section>
+
+    <section class="doc-section">
+      <h2>Kustomisasi Per-Komponen Dinamis (ala Material 3)</h2>
+      <p class="muted">
+        Setiap komponen dari 67 katalog bisa disesuaikan per-instance tanpa mengubah tema global,
+        seperti parameter <code>colors</code>/<code>shape</code>/<code>contentPadding</code>/<code>elevation</code>
+        pada komponen Material 3 di Compose. Bungkus komponen dengan <code>.styled()</code>, lalu
+        rantai builder-nya. Tanpa override, hasil <code>resolve</code> persis perilaku bawaan
+        komponen + tema.
+      </p>
+      <CodeBlock :code="CUSTOM_STYLE_CODE" lang="rust" label="Override per-komponen" />
+      <ul>
+        <li><strong>Warna per keadaan</strong> — <code>background</code>/<code>foreground</code>/<code>border</code>/<code>no_border</code> untuk enabled, plus <code>disabled_*</code>, <code>hover_*</code>, <code>pressed_*</code>, <code>selected_*</code>; bentuk struct <code>StateColors</code> + <code>ComponentColors</code> juga tersedia lewat <code>.colors(...)</code>.</li>
+        <li><strong>Bentuk</strong> — <code>.shape(radius)</code> keempat sudut, atau <code>.corners(CornerRadius::only(tl, tr, br, bl))</code> per sudut.</li>
+        <li><strong>Padding konten</strong> — <code>.padding(nilai)</code>, <code>.content_padding(Padding::symmetric(horizontal, vertikal))</code>, atau <code>Padding::only(kiri, atas, kanan, bawah)</code>.</li>
+        <li><strong>Ukuran</strong> — <code>.width(...)</code>, <code>.height(...)</code>, <code>.size(lebar, tinggi)</code>, <code>.font_size(...)</code>.</li>
+        <li><strong>Elevasi &amp; alpha</strong> — <code>.elevation(dp)</code> (0 = tanpa bayangan), <code>.alpha(0.0..=1.0)</code>.</li>
+      </ul>
+      <div class="callout">
+        Contoh di atas terverifikasi compiler di <code>docs_examples</code>
+        (<code>contoh_kustomisasi_per_komponen</code>). Field komponen asli tetap bisa diakses
+        lewat <code>Deref</code>, dan <code>.into_inner()</code> melepas bungkusnya.
+      </div>
+    </section>
+
+    <section class="doc-section">
+      <h2>Scale Visual (seperti <code>Modifier.scale</code> Compose)</h2>
+      <p class="muted">
+        Scale visual hanya mengubah gambar akhir dari titik pivot; ukuran layout dan komponen
+        tetangga tidak berubah. <code>.scale(faktor)</code> seragam dari tengah,
+        <code>.scale_xy(x, y)</code> terpisah per sumbu, <code>.scale_with_origin(faktor, pivot)</code>
+        dari pivot bebas (<code>TransformOrigin::CENTER</code>, <code>TOP_START</code>, …,
+        <code>BOTTOM_END</code>, atau fraksi 0.0–1.0).
+      </p>
+      <CodeBlock :code="SCALE_VISUAL_CODE" lang="rust" label="Scale visual &amp; pivot" />
+    </section>
+
+    <section class="doc-section">
+      <h2>Density &amp; Font Scale (seperti <code>LocalDensity</code> Compose)</h2>
+      <p class="muted">
+        Density mengubah dp/sp menjadi piksel logis sehingga ukuran layout, padding, radius, dan
+        font benar-benar berubah — beda dari scale visual di atas. Diatur global lewat tema
+        (<code>with_density</code>/<code>with_density_factor</code>/<code>with_font_scale</code>),
+        atau dioverride per komponen. Di showcase GPUI, seksi
+        <strong>Kustomisasi &amp; Scale</strong> mendemokan semuanya secara interaktif.
+      </p>
+      <CodeBlock :code="DENSITY_CODE" lang="rust" label="Density &amp; font scale" />
     </section>
   </div>
 
@@ -151,7 +210,7 @@ async function copyHex(hex) {
       </div>
 
       <h3>Kontrol &amp; Pintasan Interaktif</h3>
-      <table class="doc-table">
+      <div class="table-wrap"><table class="doc-table">
         <thead>
           <tr>
             <th>Pintasan / Aksi</th>
@@ -164,7 +223,7 @@ async function copyHex(hex) {
             <td>{{ sc.action }}</td>
           </tr>
         </tbody>
-      </table>
+      </table></div>
 
       <div style="margin-top: 16px">
         <button type="button" class="btn-primary" @click="emit('navigate', 'komponen/code-editor')">

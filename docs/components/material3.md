@@ -245,4 +245,4 @@ assert_eq!(linear.fraction(), 0.7);
 assert_eq!(circular.fraction(), 0.25);
 ```
 
-> Preview PNG kelompok ini belum ada: gambar di `docs/previews/` adalah tangkapan layar asli jendela showcase, dan lingkungan build saat ini headless sehingga tidak bisa mengambil tangkapan baru. Lihat langsung lewat `cargo run -p nyawit-showcase` seksi "Material Design 3".
+> Preview PNG kelompok ini (`docs/previews/badge.png` s.d. `progress-indicator.png`) adalah mockup bertema Hutan yang digambar sendiri, bukan tangkapan layar, karena lingkungan build headless tidak bisa mengambil tangkapan jendela showcase. Bentuk aslinya lihat langsung lewat `cargo run -p nyawit-showcase` seksi "Material Design 3".

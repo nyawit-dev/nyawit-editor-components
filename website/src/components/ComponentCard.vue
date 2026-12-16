@@ -20,9 +20,11 @@ const base = import.meta.env.BASE_URL
 
     <p class="comp-summary">{{ component.summary }}</p>
 
-    <div
+    <button
+      type="button"
       class="preview-frame"
       :title="`Buka dokumentasi ${component.name}`"
+      :aria-label="`Buka dokumentasi ${component.name}`"
       @click="emit('open', component.slug)"
     >
       <img
@@ -30,7 +32,7 @@ const base = import.meta.env.BASE_URL
         :alt="`Pratinjau ${component.name} GPUI`"
         loading="lazy"
       />
-    </div>
+    </button>
 
     <CodeBlock v-if="showCode" :code="component.code" lang="rust" :label="`${component.name}.rs`" />
 

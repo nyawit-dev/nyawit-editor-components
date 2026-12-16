@@ -67,4 +67,4 @@ nyawit-editor = "0.1"
 
 Repo ini berlisensi **GPL-3.0-or-later** atas pilihan pemilik Nyawit Dev. Seluruh komponen, mesin editor, dan renderer GPUI dibangun **clean-room** oleh Nyawit Dev tanpa menyalin kode proyek GPL pihak lain; lihat [docs/PROVENANCE.md](docs/PROVENANCE.md).
 
-> Catatan: Seluruh gambar pratinjau di `docs/previews/*.png` adalah tangkapan layar asli dari jendela aplikasi `nyawit-showcase` GPUI (bukan mockup SVG).
+> Catatan: gambar pratinjau katalog lama di `docs/previews/*.png` adalah tangkapan layar asli jendela `nyawit-showcase` GPUI; 18 pratinjau kelompok Material Design 3 adalah mockup bertema Hutan yang digambar sendiri (lingkungan build headless).
