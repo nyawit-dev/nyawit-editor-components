@@ -29,7 +29,10 @@ use nyawit_components::{
     Dropdown, Icon, IconButton, Label, List, ListItem, MenuItem, Modal, Notification, Popover,
     Scrollbar, Size, Switch, Tab, TabBar, TextField, Toggle, Tone, Tooltip, TreeNode,
 };
-use nyawit_editor::{Action, EditorState, Language, Position, Selection, Theme};
+use nyawit_editor::{
+    Action, Color, EditorState, FindQuery, Language, LanguageConfig, LanguageDefinition,
+    LanguageId, LanguageRegistry, Position, Selection, Theme, TokenRule,
+};
 
 fn main() {
     // Dasar
@@ -96,6 +99,11 @@ fn main() {
     contoh_hover_popup();
     contoh_find_replace_bar();
     contoh_code_editor();
+    contoh_bahasa_custom();
+    contoh_override_capture();
+    contoh_multi_kursor();
+    contoh_cari_ganti_regex();
+    contoh_folding_bracket();
 
     println!("Semua 67 contoh komponen di dokumentasi terverifikasi!");
     // Material Design 3 (komponen baru)
@@ -965,4 +973,82 @@ fn contoh_density_font_scale() {
         .resolve(&tema_font, ComponentState::Enabled);
     assert_eq!(gaya_font.height, Some(32.0));
     assert_eq!(gaya_font.font_size, 19.5);
+}
+
+fn contoh_bahasa_custom() {
+    let mut registry = LanguageRegistry::with_builtins();
+    let config = LanguageConfig {
+        keywords: vec!["tanam".to_owned(), "jaga".to_owned()],
+        line_comments: vec!["--".to_owned()],
+        ..LanguageConfig::default()
+    };
+    registry
+        .register(
+            LanguageDefinition::new("sawit", "Sawit")
+                .with_extensions(["swt"])
+                .with_config(config)
+                .with_rule(TokenRule::words(["hutan"], "tag")),
+        )
+        .unwrap();
+    let mut editor = EditorState::with_registry(
+        "tanam hutan -- komentar\n",
+        std::sync::Arc::new(registry),
+        LanguageId::new("sawit"),
+    );
+    assert!(editor
+        .highlights()
+        .iter()
+        .any(|span| span.capture.as_str() == "keyword"));
+    assert_eq!(
+        Language::from_path(std::path::Path::new("app.tsx")),
+        Language::TypeScript
+    );
+}
+
+fn contoh_override_capture() {
+    let mut editor = EditorState::with_text("fn main() { if true { return; } }\n", Language::Rust);
+    editor.set_capture_override("keyword", Color::rgb(255, 0, 128));
+    let keyword = editor
+        .highlights()
+        .iter()
+        .find(|span| span.capture.as_str() == "keyword")
+        .unwrap()
+        .clone();
+    assert_eq!(editor.span_color(&keyword), Color::rgb(255, 0, 128));
+}
+
+fn contoh_multi_kursor() {
+    let mut editor = EditorState::with_text("pohon sawit hutan", Language::PlainText);
+    editor.set_selection(Selection::cursor(5));
+    editor.add_cursor(11);
+    editor.add_cursor(17);
+    editor.apply(Action::InsertChar('!'));
+    assert_eq!(editor.text(), "pohon! sawit! hutan!");
+    editor.apply(Action::Undo);
+    assert_eq!(editor.text(), "pohon sawit hutan");
+    assert_eq!(editor.cursor_count(), 3);
+}
+
+fn contoh_cari_ganti_regex() {
+    let mut editor = EditorState::with_text("pohon 12 dan sawit 3", Language::PlainText);
+    assert_eq!(editor.search(FindQuery::regex(r"(\w+) (\d+)")).unwrap(), 2);
+    assert_eq!(editor.find_state().match_ranges().len(), 2);
+    assert!(editor.replace_current("$2-$1").unwrap());
+    assert_eq!(editor.text(), "12-pohon dan sawit 3");
+    assert_eq!(editor.replace_all("$1!").unwrap(), 1);
+    assert_eq!(editor.text(), "12-pohon dan sawit!");
+}
+
+fn contoh_folding_bracket() {
+    let mut editor = EditorState::with_text("fn main() {\n    tanam();\n}\n", Language::Rust);
+    assert_eq!(editor.toggle_fold(0), Some(true));
+    assert_eq!(editor.visible_lines(), vec![0, 2, 3]);
+    editor.set_selection(Selection::cursor(10));
+    let (open, _close) = editor.matching_bracket().unwrap();
+    assert_eq!(open, 10..11);
+    assert!(!editor.indent_guides().is_empty());
+    let mut ketik = EditorState::with_text("", Language::Rust);
+    ketik.apply(Action::InsertChar('('));
+    assert_eq!(ketik.text(), "()");
+    assert_eq!(ketik.selection(), Selection::cursor(1));
 }

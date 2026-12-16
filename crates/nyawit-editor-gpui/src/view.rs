@@ -46,7 +46,7 @@ use nyawit_components::{
 };
 use nyawit_editor_theme::{Color, Theme};
 
-use crate::{Action, EditorElementModel, GpuiEditorAdapter, Language};
+use crate::{Action, EditorElementModel, FindQuery, GpuiEditorAdapter, Language};
 
 /// Mengubah warna tema Nyawit menjadi warna GPUI.
 pub fn theme_color(color: Color) -> Hsla {
@@ -425,7 +425,15 @@ const SAMPLE_MAIN: &str = "// Nyawit Editor — ketik di sini!\nuse std::collect
 
 const SAMPLE_THEME: &str = "use nyawit_editor_theme::{Color, Theme};\n\npub fn pilih_tema(gelap: bool) -> Theme {\n    if gelap {\n        Theme::hutan_malam()\n    } else {\n        Theme::hutan_siang()\n    }\n}\n\npub fn aksen(theme: &Theme) -> Color {\n    theme.accent\n}\n";
 
-const SAMPLE_README: &str = "# nyawit-editor-components\n\nKatalog **67 komponen** UI dan editor kode Rust clean-room.\n\n- Tema Hutan Malam (gelap) & Hutan Siang (terang)\n- Render GPUI native interaktif\n- Rope buffer, selection, undo/redo, highlight sintaksis\n";
+const SAMPLE_README: &str = "# nyawit-editor-components\n\nKatalog **67 komponen** UI dan editor kode clean-room.\n\n- Tema Hutan Malam (gelap) & Hutan Siang (terang)\n- Registry bahasa: Rust, Kotlin, TypeScript, Python, YAML, TOML, JSON\n- Multi-kursor, find/replace regex, folding, LSP dasar\n\n```rust\nfn main() {\n    println!(\"hutan tetap berdiri\");\n}\n```\n\n```python\ndef tanam(n: int) -> str:\n    return f\"{n} pohon\"\n```\n";
+
+const SAMPLE_KOTLIN: &str = "// Kotlin — bahasa adalah data terdaftar\ndata class Pohon(val nama: String, val umur: Int = 3)\n\nfun tanam(pohon: Pohon): String {\n    return \"Menanam ${pohon.nama} umur ${pohon.umur}\"\n}\n\nfun main() {\n    val hutan = listOf(Pohon(\"rimba\"), Pohon(\"sawit\", 5))\n    hutan.forEach { println(tanam(it)) }\n}\n";
+
+const SAMPLE_TYPESCRIPT: &str = "// TypeScript — registry yang sama\ninterface Pohon {\n  nama: string;\n  umur: number;\n}\n\nconst tanam = (pohon: Pohon): string =>\n  `Menanam ${pohon.nama} umur ${pohon.umur}`;\n\nconst hutan: Pohon[] = [{ nama: \"rimba\", umur: 3 }];\nconsole.log(hutan.map(tanam));\n";
+
+const SAMPLE_PYTHON: &str = "# Python — folding indentasi\nfrom dataclasses import dataclass\n\n\n@dataclass\nclass Pohon:\n    nama: str\n    umur: int = 3\n\n    def tanam(self) -> str:\n        return f\"Menanam {self.nama} umur {self.umur}\"\n\n\nif __name__ == \"__main__\":\n    print(Pohon(\"rimba\").tanam())\n";
+
+const SAMPLE_TOML: &str = "# TOML — kunci dan tabel\n[paket]\nnama = \"nyawit-editor\"\nversi = \"0.2.0\"\n\n[dependensi]\nregex = \"1\"\nserde_json = \"1\"\n\n[fitur]\ntree-sitter-all = true\n";
 
 /// View showcase: katalog 67 komponen (kiri, bisa digulir) + editor
 /// kode sungguhan (kanan) dalam satu jendela GPUI.
@@ -487,7 +495,6 @@ pub struct ShowcaseView {
     editor_relative_numbers: bool,
     editor_find_open: bool,
     editor_completion_open: bool,
-    editor_folded_lines: BTreeSet<usize>,
     editor_base_lines: Vec<String>,
     editor_dragging: bool,
     editor_drag_mode: EditorDragMode,
@@ -738,6 +745,26 @@ impl ShowcaseView {
                         dirty: false,
                         closable: true,
                     },
+                    Tab {
+                        title: "main.kt".into(),
+                        dirty: false,
+                        closable: true,
+                    },
+                    Tab {
+                        title: "app.ts".into(),
+                        dirty: false,
+                        closable: true,
+                    },
+                    Tab {
+                        title: "hutan.py".into(),
+                        dirty: false,
+                        closable: true,
+                    },
+                    Tab {
+                        title: "data.toml".into(),
+                        dirty: false,
+                        closable: true,
+                    },
                 ],
                 active: 0,
             },
@@ -752,7 +779,23 @@ impl ShowcaseView {
                 },
                 TabDocument {
                     text: SAMPLE_README.into(),
-                    language: Language::PlainText,
+                    language: Language::Markdown,
+                },
+                TabDocument {
+                    text: SAMPLE_KOTLIN.into(),
+                    language: Language::Kotlin,
+                },
+                TabDocument {
+                    text: SAMPLE_TYPESCRIPT.into(),
+                    language: Language::TypeScript,
+                },
+                TabDocument {
+                    text: SAMPLE_PYTHON.into(),
+                    language: Language::Python,
+                },
+                TabDocument {
+                    text: SAMPLE_TOML.into(),
+                    language: Language::Toml,
                 },
             ],
             list,
@@ -839,7 +882,6 @@ impl ShowcaseView {
             editor_relative_numbers: false,
             editor_find_open: false,
             editor_completion_open: false,
-            editor_folded_lines: BTreeSet::new(),
             editor_base_lines: SAMPLE_MAIN.lines().map(str::to_owned).collect(),
             editor_dragging: false,
             editor_drag_mode: EditorDragMode::Char,
@@ -979,7 +1021,7 @@ impl ShowcaseView {
             state.set_language(doc.language);
             state.set_text(&doc.text);
             self.editor.set_scroll_line(0);
-            self.editor_folded_lines.clear();
+            self.editor.state_mut().unfold_all();
             self.editor_base_lines = doc.text.lines().map(str::to_owned).collect();
             self.refresh_find();
         }
@@ -1059,28 +1101,98 @@ impl ShowcaseView {
             .into_any_element()
     }
 
+    fn find_query(&self) -> FindQuery {
+        FindQuery {
+            pattern: self.find_replace.query.clone(),
+            use_regex: self.find_replace.use_regex,
+            case_sensitive: self.find_replace.case_sensitive,
+            whole_word: self.find_replace.whole_word,
+        }
+    }
+
+    fn sync_find_bar(&mut self) {
+        let state = self.editor.state().find_state();
+        let matches: Vec<nyawit_components::editor_advanced::FindMatch> = state
+            .matches()
+            .iter()
+            .map(|found| nyawit_components::editor_advanced::FindMatch {
+                start: found.range.start,
+                end: found.range.end,
+            })
+            .collect();
+        let current = state.current_index();
+        self.find_replace.set_matches(matches, current);
+    }
+
     fn refresh_find(&mut self) {
-        let text = self.editor.state().text();
-        self.find_replace.search(&text);
+        let query = self.find_query();
+        match self.editor.state_mut().refresh_search(query) {
+            Ok(_) => {
+                self.find_replace.last_error = None;
+                self.sync_find_bar();
+            }
+            Err(error) => {
+                self.find_replace.last_error = Some(error.to_string());
+                self.find_replace.set_matches(Vec::new(), None);
+            }
+        }
     }
 
     fn jump_to_current_match(&mut self) {
-        if let Some(found) = self.find_replace.current_match() {
-            self.editor
-                .state_mut()
-                .set_selection(nyawit_editor::Selection::new(found.start, found.end));
-            let line = self.editor.cursor_position().line;
+        if let Some(found) = self.editor.state().find_state().current_match().cloned() {
+            let line = self
+                .editor
+                .state()
+                .buffer()
+                .byte_to_position(found.range.start)
+                .line;
             self.editor.set_scroll_line(line.saturating_sub(4));
         }
     }
 
-    fn replace_editor_text(&mut self, next_text: String) {
-        self.editor.handle_action(Action::SelectAll);
-        self.editor.handle_action(Action::Insert(next_text));
-        if let Some(tab) = self.tab_bar.tabs.get_mut(self.tab_bar.active) {
-            tab.dirty = true;
+    fn find_step(&mut self, forward: bool) {
+        if forward {
+            self.editor.state_mut().find_next();
+        } else {
+            self.editor.state_mut().find_previous();
         }
-        self.save_active_tab_doc();
+        self.sync_find_bar();
+        self.jump_to_current_match();
+        self.status = format!("Find: {}", self.find_replace.counter_label());
+    }
+
+    fn replace_one(&mut self) {
+        self.refresh_find();
+        let replacement = self.find_replace.replacement.clone();
+        match self.editor.state_mut().replace_current(&replacement) {
+            Ok(true) => {
+                self.mark_editor_dirty();
+                self.jump_to_current_match();
+                self.status = "Diganti 1 kecocokan".into();
+            }
+            Ok(false) => {
+                self.status = "Tidak ada kecocokan aktif".into();
+            }
+            Err(error) => {
+                self.status = error.to_string();
+            }
+        }
+    }
+
+    fn replace_all_matches(&mut self) {
+        self.refresh_find();
+        let replacement = self.find_replace.replacement.clone();
+        match self.editor.state_mut().replace_all(&replacement) {
+            Ok(count) => {
+                if count > 0 {
+                    self.mark_editor_dirty();
+                }
+                self.status = format!("Diganti semua: {count}");
+            }
+            Err(error) => {
+                self.status = error.to_string();
+            }
+        }
     }
 
     fn submit_agent_prompt(&mut self) {
@@ -1117,55 +1229,17 @@ impl ShowcaseView {
     }
 
     fn cycle_editor_language(&mut self) {
-        let next = match self.editor.state().language() {
-            Language::Rust => Language::Json,
-            Language::Json => Language::PlainText,
-            Language::PlainText => Language::Rust,
-        };
+        let current = self.editor.state().language();
+        let index = Language::ALL
+            .iter()
+            .position(|language| *language == current)
+            .unwrap_or(0);
+        let next = Language::ALL[(index + 1) % Language::ALL.len()];
         self.editor.state_mut().set_language(next);
         if let Some(doc) = self.tab_docs.get_mut(self.tab_bar.active) {
             doc.language = next;
         }
         self.status = format!("Bahasa editor: {}", next.name());
-    }
-
-    fn fold_end_for_line(&self, start_line: usize) -> Option<usize> {
-        let buffer = self.editor.state().buffer();
-        let line_text = buffer.line_text(start_line)?;
-        if !line_text.trim_end().ends_with('{') {
-            return None;
-        }
-        let mut depth = 0i32;
-        let total = buffer.line_count();
-        for line in start_line..total {
-            let text = buffer.line_text(line)?;
-            for ch in text.chars() {
-                match ch {
-                    '{' => depth += 1,
-                    '}' => {
-                        depth -= 1;
-                        if depth == 0 && line > start_line {
-                            return Some(line);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        None
-    }
-
-    fn is_line_folded_hidden(&self, line: usize) -> bool {
-        for &fold_start in &self.editor_folded_lines {
-            if line > fold_start {
-                if let Some(fold_end) = self.fold_end_for_line(fold_start) {
-                    if line <= fold_end {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
     }
 
     fn jump_to_next_diagnostic(&mut self) {
@@ -1240,52 +1314,7 @@ impl ShowcaseView {
     }
 
     fn toggle_line_comment(&mut self) {
-        let prefix = match self.editor.state().language() {
-            Language::PlainText => "# ",
-            Language::Rust | Language::Json => "// ",
-        };
-        let (start_line, end_line) = self.selected_line_bounds();
-        let lines_text: Vec<String> = (start_line..=end_line)
-            .filter_map(|l| self.editor.state().buffer().line_text(l))
-            .collect();
-        if lines_text.is_empty() {
-            return;
-        }
-        let all_commented = lines_text
-            .iter()
-            .all(|t| t.trim().is_empty() || t.trim_start().starts_with(prefix.trim_end()));
-        let mut replacement = Vec::with_capacity(lines_text.len());
-        for text in &lines_text {
-            if text.trim().is_empty() {
-                replacement.push(text.clone());
-                continue;
-            }
-            let indent_len = text.len() - text.trim_start().len();
-            let (indent, rest) = text.split_at(indent_len);
-            if all_commented {
-                let stripped = rest
-                    .strip_prefix(prefix)
-                    .or_else(|| rest.strip_prefix(prefix.trim_end()))
-                    .unwrap_or(rest);
-                replacement.push(format!("{indent}{stripped}"));
-            } else {
-                replacement.push(format!("{indent}{prefix}{rest}"));
-            }
-        }
-        let Some(start_range) = self.editor.state().buffer().line_range(start_line) else {
-            return;
-        };
-        let Some(end_range) = self.editor.state().buffer().line_range(end_line) else {
-            return;
-        };
-        self.editor
-            .state_mut()
-            .set_selection(nyawit_editor::Selection::new(
-                start_range.start,
-                end_range.end,
-            ));
-        self.editor
-            .handle_action(Action::Insert(replacement.join("\n")));
+        self.editor.handle_action(Action::ToggleLineComment);
         self.mark_editor_dirty();
     }
 
@@ -1367,60 +1396,24 @@ impl ShowcaseView {
     }
 
     fn smart_enter(&mut self) {
-        let pos = self.editor.cursor_position();
-        let mut indent = String::new();
-        let mut extra = false;
-        if let Some(line_text) = self.editor.state().buffer().line_text(pos.line) {
-            let leading = &line_text[..line_text.len() - line_text.trim_start().len()];
-            indent.push_str(leading);
-            let before_cursor_len = pos.column.min(line_text.chars().count());
-            let before: String = line_text.chars().take(before_cursor_len).collect();
-            let trimmed = before.trim_end();
-            extra = trimmed.ends_with('{')
-                || trimmed.ends_with('(')
-                || trimmed.ends_with('[')
-                || trimmed.ends_with(':');
-        }
-        if extra {
-            indent.push_str("    ");
-        }
-        self.editor
-            .handle_action(Action::Insert(format!("\n{indent}")));
+        self.editor.handle_action(Action::Insert(
+            "
+"
+            .into(),
+        ));
         self.mark_editor_dirty();
     }
 
     fn insert_editor_text_smart(&mut self, text: &str) {
-        let selection = self.editor.state().selection();
-        if matches!(text, ")" | "]" | "}" | "\"") && selection.is_empty() {
-            let head = selection.head;
-            let next_end = self.editor.state().buffer().next_char_boundary(head);
-            if next_end > head {
-                if let Ok(next_ch) = self.editor.state().buffer().slice(head..next_end) {
-                    if next_ch == text {
-                        self.editor
-                            .handle_action(Action::MoveRight { extend: false });
-                        return;
-                    }
-                }
+        let mut chars = text.chars();
+        match (chars.next(), chars.next()) {
+            (Some(ch), None) => {
+                self.editor.handle_action(Action::InsertChar(ch));
+            }
+            _ => {
+                self.editor.handle_action(Action::Insert(text.to_owned()));
             }
         }
-        let pairs = [("(", ")"), ("[", "]"), ("{", "}"), ("\"", "\"")];
-        if let Some((open, close)) = pairs.iter().find(|(o, _)| *o == text).copied() {
-            if !selection.is_empty() {
-                let selected = self.editor.state().selected_text();
-                self.editor
-                    .handle_action(Action::Insert(format!("{open}{selected}{close}")));
-                self.mark_editor_dirty();
-                return;
-            }
-            self.editor
-                .handle_action(Action::Insert(format!("{open}{close}")));
-            self.editor
-                .handle_action(Action::MoveLeft { extend: false });
-            self.mark_editor_dirty();
-            return;
-        }
-        self.editor.handle_action(Action::Insert(text.to_owned()));
         self.mark_editor_dirty();
     }
 
@@ -1667,7 +1660,25 @@ impl ShowcaseView {
                     }
                 }
                 let extend = modifiers.shift;
-                if modifiers.control || modifiers.platform {
+                if modifiers.alt && (modifiers.control || modifiers.platform) {
+                    match key {
+                        "up" => {
+                            self.editor.handle_action(Action::AddCursorAbove);
+                            self.status = format!(
+                                "Multi-kursor: {} kursor",
+                                self.editor.state().cursor_count()
+                            );
+                        }
+                        "down" => {
+                            self.editor.handle_action(Action::AddCursorBelow);
+                            self.status = format!(
+                                "Multi-kursor: {} kursor",
+                                self.editor.state().cursor_count()
+                            );
+                        }
+                        _ => {}
+                    }
+                } else if modifiers.control || modifiers.platform {
                     match key {
                         "z" if modifiers.shift => {
                             self.editor.handle_action(Action::Redo);
@@ -1690,15 +1701,11 @@ impl ShowcaseView {
                         "s" => self.save_active_editor(),
                         "d" if modifiers.shift => self.duplicate_current_line(),
                         "d" => {
-                            if self.editor.state().selection().is_empty() {
-                                self.editor.handle_action(Action::SelectWord);
-                            } else {
-                                let word = self.editor.state().selected_text();
-                                self.find_replace.set_query(word);
-                                self.refresh_find();
-                                self.find_replace.next_match();
-                                self.jump_to_current_match();
-                            }
+                            self.editor.handle_action(Action::AddNextOccurrence);
+                            self.status = format!(
+                                "Multi-kursor: {} kursor",
+                                self.editor.state().cursor_count()
+                            );
                         }
                         "k" if modifiers.shift => self.delete_current_line(),
                         "/" => self.toggle_line_comment(),
@@ -1791,9 +1798,13 @@ impl ShowcaseView {
                         "enter" => self.smart_enter(),
                         "tab" => self.indent_or_outdent(modifiers.shift),
                         "escape" => {
-                            self.editor_find_open = false;
-                            self.editor_completion_open = false;
-                            self.target = FocusTarget::None;
+                            if self.editor.state().cursor_count() > 1 {
+                                self.editor.handle_action(Action::RemoveSecondaryCursors);
+                            } else {
+                                self.editor_find_open = false;
+                                self.editor_completion_open = false;
+                                self.target = FocusTarget::None;
+                            }
                         }
                         _ => {
                             if let Some(text) =
@@ -1845,8 +1856,7 @@ impl ShowcaseView {
                     self.refresh_find();
                 }
                 "enter" => {
-                    self.find_replace.next_match();
-                    self.jump_to_current_match();
+                    self.find_step(true);
                 }
                 "escape" => self.target = FocusTarget::None,
                 _ => {
@@ -5090,16 +5100,10 @@ impl ShowcaseView {
                                 .into_any_element(),
                             label(self.find_replace.counter_label(), 11.5, pal.faint),
                             self.small_btn(cx, "find-prev", "↑".into(), false, |this, _| {
-                                this.find_replace.previous_match();
-                                this.jump_to_current_match();
-                                this.status =
-                                    format!("Find: {}", this.find_replace.counter_label());
+                                this.find_step(false);
                             }),
                             self.small_btn(cx, "find-next", "↓".into(), false, |this, _| {
-                                this.find_replace.next_match();
-                                this.jump_to_current_match();
-                                this.status =
-                                    format!("Find: {}", this.find_replace.counter_label());
+                                this.find_step(true);
                             }),
                         ]),
                         row(vec![
@@ -5136,22 +5140,10 @@ impl ShowcaseView {
                                 })
                                 .into_any_element(),
                             self.small_btn(cx, "replace-one", "Ganti".into(), false, |this, _| {
-                                let text = this.editor.state().text();
-                                if let Some((next_text, count)) =
-                                    this.find_replace.replace_current(&text)
-                                {
-                                    this.replace_editor_text(next_text);
-                                    this.jump_to_current_match();
-                                    this.status = format!("Diganti {count} kecocokan");
-                                }
+                                this.replace_one();
                             }),
                             self.small_btn(cx, "replace-all", "Semua".into(), false, |this, _| {
-                                let text = this.editor.state().text();
-                                let (next_text, count) = this.find_replace.replace_all(&text);
-                                if count > 0 {
-                                    this.replace_editor_text(next_text);
-                                }
-                                this.status = format!("Replace all: {count} diganti");
+                                this.replace_all_matches();
                             }),
                         ]),
                         row(vec![
@@ -5172,6 +5164,16 @@ impl ShowcaseView {
                                 self.find_replace.whole_word,
                                 |this, _| {
                                     this.find_replace.toggle_whole_word();
+                                    this.refresh_find();
+                                },
+                            ),
+                            self.small_btn(
+                                cx,
+                                "find-regex",
+                                ".*".into(),
+                                self.find_replace.use_regex,
+                                |this, _| {
+                                    this.find_replace.toggle_regex();
                                     this.refresh_find();
                                 },
                             ),
@@ -5214,6 +5216,18 @@ impl ShowcaseView {
         let line_h = (font_sz * 1.55).round();
         let cursor = self.editor.state().selection().head;
         let selection = self.editor.state().selection().range();
+        let all_selections: Vec<_> = self.editor.state().selections().to_vec();
+        let cursor_heads: Vec<usize> = all_selections
+            .iter()
+            .map(|selection| selection.head)
+            .collect();
+        let fold_ranges = self.editor.state_mut().fold_state().ranges().to_vec();
+        let folded_lines: BTreeSet<usize> = self
+            .editor
+            .state_mut()
+            .fold_state()
+            .folded_lines()
+            .collect();
         let cursor_pos = self.editor.cursor_position();
         let lines = self.editor.visible_lines();
         let total_lines = self.editor.state().buffer().line_count();
@@ -5238,7 +5252,11 @@ impl ShowcaseView {
 
         let visible_lines: Vec<_> = lines
             .into_iter()
-            .filter(|line| !self.is_line_folded_hidden(line.number))
+            .filter(|line| {
+                !fold_ranges.iter().any(|range| {
+                    folded_lines.contains(&range.start_line) && range.hides(line.number)
+                })
+            })
             .collect();
         self.editor_visible_line_numbers = visible_lines.iter().map(|line| line.number).collect();
 
@@ -5256,17 +5274,26 @@ impl ShowcaseView {
                         points.push(found.end.clamp(line.range.start, line.range.end));
                     }
                 }
-                if cursor >= line.range.start && cursor <= line.range.end {
-                    points.push(cursor);
+                for head in &cursor_heads {
+                    if *head >= line.range.start && *head <= line.range.end {
+                        points.push(*head);
+                    }
                 }
-                points.push(selection.start.clamp(line.range.start, line.range.end));
-                points.push(selection.end.clamp(line.range.start, line.range.end));
+                for each in &all_selections {
+                    let range = each.range();
+                    points.push(range.start.clamp(line.range.start, line.range.end));
+                    points.push(range.end.clamp(line.range.start, line.range.end));
+                }
+                let _ = (cursor, &selection);
                 points.sort_unstable();
                 points.dedup();
                 let mut segments: Vec<AnyElement> = Vec::new();
                 for window in points.windows(2) {
                     let (start, end) = (window[0], window[1]);
-                    if start == cursor && line.is_cursor_line {
+                    if cursor_heads.contains(&start)
+                        && start >= line.range.start
+                        && start <= line.range.end
+                    {
                         segments.push(
                             div()
                                 .flex_none()
@@ -5287,8 +5314,10 @@ impl ShowcaseView {
                         .iter()
                         .find(|span| span.range.start <= start && start < span.range.end)
                         .map_or(pal.fg, |span| theme_color(theme.color_for(span.kind)));
-                    let in_selection =
-                        selection.start < end && start < selection.end && !selection.is_empty();
+                    let in_selection = all_selections.iter().any(|each| {
+                        let range = each.range();
+                        range.start < end && start < range.end && !range.is_empty()
+                    });
                     let is_current_find =
                         current_match.is_some_and(|found| found.start < end && start < found.end);
                     let in_find = find_matches
@@ -5313,7 +5342,7 @@ impl ShowcaseView {
                             .into_any_element(),
                     );
                 }
-                if line.is_cursor_line && cursor == line.range.end {
+                if cursor_heads.contains(&line.range.end) {
                     segments.push(
                         div()
                             .flex_none()
@@ -5323,10 +5352,10 @@ impl ShowcaseView {
                             .into_any_element(),
                     );
                 }
-                if !selection.is_empty()
-                    && selection.start <= line.range.end
-                    && selection.end > line.range.end
-                {
+                if all_selections.iter().any(|each| {
+                    let range = each.range();
+                    !range.is_empty() && range.start <= line.range.end && range.end > line.range.end
+                }) {
                     segments.push(
                         div()
                             .flex_none()
@@ -5341,8 +5370,10 @@ impl ShowcaseView {
                 }
 
                 let line_number = line.number;
-                let foldable = self.fold_end_for_line(line_number).is_some();
-                let is_folded = self.editor_folded_lines.contains(&line_number);
+                let foldable = fold_ranges
+                    .iter()
+                    .any(|range| range.start_line == line_number);
+                let is_folded = folded_lines.contains(&line_number);
                 if is_folded {
                     segments.push(
                         div()
@@ -5456,9 +5487,7 @@ impl ShowcaseView {
                                             )
                                             .on_click(cx.listener(move |this, _e, _w, cx| {
                                                 cx.stop_propagation();
-                                                if !this.editor_folded_lines.remove(&line_number) {
-                                                    this.editor_folded_lines.insert(line_number);
-                                                }
+                                                this.editor.state_mut().toggle_fold(line_number);
                                                 cx.notify();
                                             }))
                                     })
@@ -5820,13 +5849,21 @@ impl ShowcaseView {
                                     this.refresh_find();
                                 },
                             ),
+                            self.small_btn(
+                                cx,
+                                "ed-find-regex",
+                                ".*".into(),
+                                self.find_replace.use_regex,
+                                |this, _| {
+                                    this.find_replace.toggle_regex();
+                                    this.refresh_find();
+                                },
+                            ),
                             self.small_btn(cx, "ed-find-prev", "↑".into(), false, |this, _| {
-                                this.find_replace.previous_match();
-                                this.jump_to_current_match();
+                                this.find_step(false);
                             }),
                             self.small_btn(cx, "ed-find-next", "↓".into(), false, |this, _| {
-                                this.find_replace.next_match();
-                                this.jump_to_current_match();
+                                this.find_step(true);
                             }),
                             self.small_btn(cx, "ed-find-close", "×".into(), false, |this, _| {
                                 this.editor_find_open = false;
@@ -5867,22 +5904,10 @@ impl ShowcaseView {
                                 })
                                 .into_any_element(),
                             self.small_btn(cx, "ed-rep-one", "Ganti".into(), false, |this, _| {
-                                let text = this.editor.state().text();
-                                if let Some((next_text, count)) =
-                                    this.find_replace.replace_current(&text)
-                                {
-                                    this.replace_editor_text(next_text);
-                                    this.jump_to_current_match();
-                                    this.status = format!("Diganti {count} kecocokan");
-                                }
+                                this.replace_one();
                             }),
                             self.small_btn(cx, "ed-rep-all", "Semua".into(), false, |this, _| {
-                                let text = this.editor.state().text();
-                                let (next_text, count) = this.find_replace.replace_all(&text);
-                                if count > 0 {
-                                    this.replace_editor_text(next_text);
-                                }
-                                this.status = format!("Diganti semua: {count}");
+                                this.replace_all_matches();
                             }),
                         ]))
                         .into_any_element(),

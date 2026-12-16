@@ -10,7 +10,9 @@ use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use nyawit_editor::{Action, EditorState, KeyCode, KeyEvent, Keymap, Language, Modifiers};
+use nyawit_editor::{
+    Action, EditorState, FindQuery, KeyCode, KeyEvent, Keymap, Language, Modifiers, Selection,
+};
 use nyawit_editor_theme::{Color, Theme, TokenKind};
 
 const SAMPLE: &str = "fn jaga_hutan(pohon: u32) -> u32 {\n    let pesan = \"hutan tetap berdiri\";\n    println!(\"{pesan}: {pohon} pohon\");\n    pohon + 1\n}\n\nfn main() {\n    let jumlah = jaga_hutan(42);\n    assert!(jumlah > 42);\n}\n";
@@ -55,7 +57,7 @@ fn print_help() {
     println!("  --smoke           jalankan pemeriksaan headless lalu keluar");
     println!("  --theme <nama>    dark | light | hutan-malam | hutan-siang");
     println!("  --file <path>     buka berkas contoh");
-    println!("  --language <nama> rust | json | plain");
+    println!("  --language <nama> rust | json | kotlin | typescript | javascript | python | markdown | yaml | toml | plain");
     println!("  -h, --help        tampilkan bantuan ini");
     println!();
     println!("Tombol interaktif: panah, Shift+panah memilih, Ctrl+A/Z/Y,");
@@ -260,6 +262,38 @@ fn run_smoke(editor: &mut EditorState) -> Result<(), String> {
     editor.apply(Action::Undo);
     if editor.text().contains("pesan_demo") {
         return Err("smoke gagal: undo tidak membatalkan insert".to_owned());
+    }
+    for language in Language::ALL {
+        let sample = match language {
+            Language::Rust => "fn main() { let x = 1; }",
+            Language::Json => "{\"nama\": \"sawit\"}",
+            Language::Kotlin => "fun main() { val x = 1 }",
+            Language::TypeScript => "const x: number = 1;",
+            Language::JavaScript => "const x = 1;",
+            Language::Python => "def f():\n    return 1",
+            Language::Markdown => "# Judul\n\n```rust\nfn main() {}\n```",
+            Language::Yaml => "nama: sawit",
+            Language::Toml => "nama = \"sawit\"",
+            Language::PlainText => "halo",
+        };
+        let mut probe = EditorState::with_text(sample, language);
+        if language != Language::PlainText && probe.highlights().is_empty() {
+            return Err(format!("smoke gagal: highlight {} kosong", language.name()));
+        }
+    }
+    let mut multi = EditorState::with_text("pohon sawit", Language::PlainText);
+    multi.set_selection(Selection::cursor(5));
+    multi.add_cursor(11);
+    multi.apply(Action::InsertChar('!'));
+    if multi.text() != "pohon! sawit!" {
+        return Err("smoke gagal: multi-kursor".to_owned());
+    }
+    let mut finder = EditorState::with_text("pohon 12 sawit 3", Language::PlainText);
+    if finder.search(FindQuery::regex(r"(\w+) (\d+)")).unwrap_or(0) != 2
+        || finder.replace_all("$1!").unwrap_or(0) != 2
+        || finder.text() != "pohon! sawit!"
+    {
+        return Err("smoke gagal: find/replace regex".to_owned());
     }
     print!("{}", render_frame(editor));
     let dark_name = editor.theme().name.clone();

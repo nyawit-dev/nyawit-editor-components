@@ -25,8 +25,9 @@ pub use view::{run_showcase, theme_color, ShowcaseView};
 
 use nyawit_components::style::{ComponentState, ComponentStyle, Padding, ResolvedStyle};
 pub use nyawit_editor::{
-    Action, EditorEffect, EditorState, HighlightSpan, KeyCode, KeyEvent, Keymap, Language,
-    Position, Selection, Theme, TokenKind,
+    Action, EditorEffect, EditorSettings, EditorState, FindQuery, FindState, FoldRange, FoldState,
+    HighlightSpan, KeyCode, KeyEvent, Keymap, Language, LanguageId, LanguageRegistry, Position,
+    Selection, Theme, TokenKind,
 };
 use nyawit_editor_theme::Color;
 
@@ -43,6 +44,12 @@ pub struct VisibleLine {
     pub spans: Vec<HighlightSpan>,
     /// Apakah kursor berada di baris ini.
     pub is_cursor_line: bool,
+    /// Offset byte semua kursor (multi-kursor) di baris ini.
+    pub cursor_offsets: Vec<usize>,
+    /// Apakah baris ini kepala wilayah yang sedang dilipat.
+    pub is_folded: bool,
+    /// Apakah baris ini bisa dilipat.
+    pub is_foldable: bool,
 }
 
 /// Model element editor: yang dibutuhkan lapisan gambar dari state.
@@ -154,9 +161,17 @@ impl EditorElementModel for GpuiEditorAdapter {
     fn visible_lines(&mut self) -> Vec<VisibleLine> {
         let highlights = self.state.highlights().to_vec();
         let cursor_line = self.state.cursor_position().line;
+        let selections: Vec<Selection> = self.state.selections().to_vec();
+        let fold_ranges = self.state.fold_state().ranges().to_vec();
+        let folded: Vec<usize> = self.state.fold_state().folded_lines().collect();
         let last =
             (self.scroll_line + self.visible_line_count).min(self.state.buffer().line_count());
         (self.scroll_line..last)
+            .filter(|number| {
+                !fold_ranges
+                    .iter()
+                    .any(|range| folded.contains(&range.start_line) && range.hides(*number))
+            })
             .filter_map(|number| {
                 let range = self.state.buffer().line_range(number)?;
                 let text = self.state.buffer().line_text(number)?;
@@ -165,12 +180,20 @@ impl EditorElementModel for GpuiEditorAdapter {
                     .filter(|span| span.range.start < range.end && span.range.end > range.start)
                     .cloned()
                     .collect();
+                let cursor_offsets: Vec<usize> = selections
+                    .iter()
+                    .map(|selection| selection.head)
+                    .filter(|head| *head >= range.start && *head <= range.end)
+                    .collect();
                 Some(VisibleLine {
                     number,
+                    is_cursor_line: number == cursor_line || !cursor_offsets.is_empty(),
+                    cursor_offsets,
+                    is_folded: folded.contains(&number),
+                    is_foldable: fold_ranges.iter().any(|range| range.start_line == number),
                     range,
                     text,
                     spans,
-                    is_cursor_line: number == cursor_line,
                 })
             })
             .collect()
@@ -242,6 +265,25 @@ mod tests {
         assert!(adapter
             .handle_key(KeyEvent::plain(KeyCode::Escape))
             .is_none());
+    }
+
+    #[test]
+    fn visible_lines_carry_multi_cursor_and_folds() {
+        let mut adapter =
+            GpuiEditorAdapter::with_text("fn main() {\n    tanam();\n}\n", Language::Rust);
+        adapter.set_visible_line_count(10);
+        adapter.state_mut().add_cursor(15);
+        let lines = adapter.visible_lines();
+        assert_eq!(lines.len(), 4);
+        assert!(lines[0].is_foldable);
+        assert_eq!(lines[1].cursor_offsets, vec![15]);
+        adapter.state_mut().toggle_fold(0);
+        let lines = adapter.visible_lines();
+        assert_eq!(
+            lines.iter().map(|line| line.number).collect::<Vec<_>>(),
+            vec![0, 2, 3]
+        );
+        assert!(lines[0].is_folded);
     }
 
     #[test]
