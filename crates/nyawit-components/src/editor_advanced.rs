@@ -1,0 +1,1886 @@
+//! Model komponen editor lanjutan Nyawit, implementasi clean-room sendiri.
+//!
+//! Berisi state dan logika murni untuk gutter, minimap, diagnostik inline,
+//! popup penyelesaian (completion), popup hover, dan bilah cari-ganti
+//! (find/replace). Tidak ada rendering di sini: adapter GPUI/terminal
+//! menerjemahkan model ini ke tampilan native-nya masing-masing, sehingga
+//! perilaku yang sama bisa dipakai di terminal maupun jendela native.
+//!
+//! Semua nomor baris dan kolom di modul ini berbasis nol (0-based),
+//! kecuali label nomor baris gutter yang memang untuk ditampilkan ke
+//! pengguna sehingga berbasis satu.
+
+use crate::Tone;
+
+/// Tingkat keparahan diagnostik, dari paling ringan ke paling berat.
+///
+/// Urutan deklarasi varian sengaja menaik agar perbandingan `Ord`
+/// langsung mencerminkan keparahan: `Hint < Info < Warning < Error`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Severity {
+    Hint,
+    Info,
+    Warning,
+    Error,
+}
+
+impl Severity {
+    /// Label Bahasa Indonesia untuk ditampilkan ke pengguna.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Severity::Hint => "Petunjuk",
+            Severity::Info => "Info",
+            Severity::Warning => "Peringatan",
+            Severity::Error => "Galat",
+        }
+    }
+
+    /// Nada semantik katalog untuk mewarnai penanda tingkat ini.
+    pub const fn tone(self) -> Tone {
+        match self {
+            Severity::Hint => Tone::Neutral,
+            Severity::Info => Tone::Accent,
+            Severity::Warning => Tone::Warning,
+            Severity::Error => Tone::Danger,
+        }
+    }
+
+    /// Tingkat terberat di antara dua tingkat.
+    pub fn worst(self, other: Severity) -> Severity {
+        self.max(other)
+    }
+}
+
+/// Penanda lipatan (fold) pada satu baris gutter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FoldMarker {
+    /// Blok terbuka; baris-baris di dalamnya terlihat.
+    Expanded,
+    /// Blok terlipat; baris-baris di dalamnya tersembunyi.
+    Collapsed,
+}
+
+impl FoldMarker {
+    /// Keadaan sebaliknya, untuk aksi klik/ketuk pada penanda.
+    pub const fn toggled(self) -> FoldMarker {
+        match self {
+            FoldMarker::Expanded => FoldMarker::Collapsed,
+            FoldMarker::Collapsed => FoldMarker::Expanded,
+        }
+    }
+
+    /// Simbol teks penanda, untuk adapter terminal.
+    pub const fn symbol(self) -> &'static str {
+        match self {
+            FoldMarker::Expanded => "▾",
+            FoldMarker::Collapsed => "▸",
+        }
+    }
+}
+
+/// Penanda perubahan Git pada satu baris gutter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GitMarker {
+    Added,
+    Modified,
+    /// Baris terhapus tepat di atas baris ini.
+    Deleted,
+}
+
+impl GitMarker {
+    /// Simbol teks penanda, untuk adapter terminal.
+    pub const fn symbol(self) -> &'static str {
+        match self {
+            GitMarker::Added => "+",
+            GitMarker::Modified => "~",
+            GitMarker::Deleted => "-",
+        }
+    }
+
+    /// Nada semantik katalog untuk mewarnai penanda ini.
+    pub const fn tone(self) -> Tone {
+        match self {
+            GitMarker::Added => Tone::Success,
+            GitMarker::Modified => Tone::Warning,
+            GitMarker::Deleted => Tone::Danger,
+        }
+    }
+}
+
+/// Penanda-penanda pada satu baris gutter.
+///
+/// Satu entri hanya dibuat untuk baris yang punya penanda; baris tanpa
+/// penanda apa pun tidak disimpan (lihat [`Gutter`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GutterLine {
+    /// Nomor baris berbasis nol.
+    pub line: usize,
+    pub fold: Option<FoldMarker>,
+    /// Tingkat diagnostik terberat pada baris ini, untuk titik penanda.
+    pub diagnostic: Option<Severity>,
+    pub git: Option<GitMarker>,
+}
+
+impl GutterLine {
+    /// Entri kosong untuk baris `line`.
+    pub const fn new(line: usize) -> Self {
+        Self {
+            line,
+            fold: None,
+            diagnostic: None,
+            git: None,
+        }
+    }
+
+    /// Nomor baris untuk ditampilkan, berbasis satu.
+    pub const fn display_number(&self) -> usize {
+        self.line + 1
+    }
+
+    /// Benar bila baris ini tidak punya penanda apa pun.
+    pub const fn is_empty(&self) -> bool {
+        self.fold.is_none() && self.diagnostic.is_none() && self.git.is_none()
+    }
+}
+
+/// Gutter editor: nomor baris, penanda lipatan, titik diagnostik, dan
+/// penanda Git.
+///
+/// Urutan kolom dari kiri ke kanan yang diasumsikan perhitungan lebar:
+/// Git (1 karakter), diagnostik (1), nomor baris (selebar digit terbesar),
+/// lalu lipatan (1). Jarak antar-kolom adalah urusan adapter lewat
+/// padding pada [`Gutter::width_px`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gutter {
+    pub total_lines: usize,
+    /// Baris kursor saat ini, berbasis nol.
+    pub current_line: Option<usize>,
+    pub show_line_numbers: bool,
+    /// Nomor baris relatif terhadap baris kursor; baris kursor sendiri
+    /// tetap menampilkan nomor absolutnya.
+    pub relative_line_numbers: bool,
+    markers: Vec<GutterLine>,
+}
+
+impl Default for Gutter {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
+impl Gutter {
+    /// Gutter untuk dokumen dengan `total_lines` baris.
+    pub fn new(total_lines: usize) -> Self {
+        Self {
+            total_lines,
+            current_line: None,
+            show_line_numbers: true,
+            relative_line_numbers: false,
+            markers: Vec::new(),
+        }
+    }
+
+    /// Ubah jumlah baris dokumen.
+    ///
+    /// Penanda di luar rentang baru dibuang dan baris kursor dijepit
+    /// (clamp) ke baris terakhir, atau dikosongkan bila dokumen kosong.
+    pub fn set_total_lines(&mut self, total_lines: usize) {
+        self.total_lines = total_lines;
+        self.markers.retain(|marker| marker.line < total_lines);
+        self.current_line = match (self.current_line, total_lines) {
+            (Some(line), total) if total > 0 => Some(line.min(total - 1)),
+            _ => None,
+        };
+    }
+
+    /// Tetapkan baris kursor; baris di luar dokumen diabaikan.
+    pub fn set_current_line(&mut self, line: Option<usize>) {
+        self.current_line = line.filter(|line| *line < self.total_lines);
+    }
+
+    /// Jumlah digit nomor baris terbesar, minimal satu.
+    pub fn digits(&self) -> usize {
+        let mut value = self.total_lines.max(1);
+        let mut digits = 0;
+        while value > 0 {
+            digits += 1;
+            value /= 10;
+        }
+        digits
+    }
+
+    /// Lebar gutter dalam karakter, termasuk kolom penanda.
+    pub fn width_chars(&self) -> usize {
+        let numbers = if self.show_line_numbers {
+            self.digits()
+        } else {
+            0
+        };
+        numbers + 3
+    }
+
+    /// Lebar gutter dalam piksel logis untuk lebar karakter dan padding
+    /// horizontal (di kedua sisi) yang diberikan adapter.
+    pub fn width_px(&self, char_width: f32, padding_x: f32) -> f32 {
+        self.width_chars() as f32 * char_width.max(0.0) + 2.0 * padding_x.max(0.0)
+    }
+
+    /// Label nomor baris untuk `line`, tanpa padding.
+    ///
+    /// Mengembalikan `None` bila nomor baris disembunyikan atau baris di
+    /// luar dokumen. Pada mode relatif, baris selain baris kursor
+    /// menampilkan jaraknya dari kursor.
+    pub fn line_number_label(&self, line: usize) -> Option<String> {
+        if !self.show_line_numbers || line >= self.total_lines {
+            return None;
+        }
+        if self.relative_line_numbers {
+            if let Some(current) = self.current_line {
+                if line != current {
+                    return Some(line.abs_diff(current).to_string());
+                }
+            }
+        }
+        Some((line + 1).to_string())
+    }
+
+    /// Label nomor baris rata kanan selebar [`Gutter::digits`].
+    pub fn padded_line_number_label(&self, line: usize) -> Option<String> {
+        let label = self.line_number_label(line)?;
+        Some(format!("{:>width$}", label, width = self.digits()))
+    }
+
+    /// Entri penanda untuk `line`, bila ada.
+    pub fn marker_for(&self, line: usize) -> Option<&GutterLine> {
+        self.markers
+            .binary_search_by_key(&line, |marker| marker.line)
+            .ok()
+            .map(|index| &self.markers[index])
+    }
+
+    /// Semua entri penanda, terurut menaik menurut baris.
+    pub fn markers(&self) -> &[GutterLine] {
+        &self.markers
+    }
+
+    /// Penanda lipatan pada `line`, bila baris itu bisa dilipat.
+    pub fn fold_marker(&self, line: usize) -> Option<FoldMarker> {
+        self.marker_for(line).and_then(|marker| marker.fold)
+    }
+
+    /// Tingkat diagnostik terberat pada `line`, untuk titik penanda.
+    pub fn diagnostic(&self, line: usize) -> Option<Severity> {
+        self.marker_for(line).and_then(|marker| marker.diagnostic)
+    }
+
+    /// Penanda Git pada `line`, bila ada.
+    pub fn git_marker(&self, line: usize) -> Option<GitMarker> {
+        self.marker_for(line).and_then(|marker| marker.git)
+    }
+
+    /// Tetapkan atau hapus penanda lipatan pada `line`.
+    ///
+    /// Baris di luar dokumen diabaikan.
+    pub fn set_fold(&mut self, line: usize, fold: Option<FoldMarker>) {
+        if line < self.total_lines {
+            self.entry_mut(line).fold = fold;
+            self.prune_entry(line);
+        }
+    }
+
+    /// Balik keadaan lipatan pada `line` dan kembalikan keadaan barunya.
+    ///
+    /// Mengembalikan `None` bila baris itu tidak bisa dilipat.
+    pub fn toggle_fold(&mut self, line: usize) -> Option<FoldMarker> {
+        let toggled = self.fold_marker(line)?.toggled();
+        self.set_fold(line, Some(toggled));
+        Some(toggled)
+    }
+
+    /// Tetapkan atau hapus titik diagnostik pada `line` secara persis.
+    pub fn set_diagnostic(&mut self, line: usize, diagnostic: Option<Severity>) {
+        if line < self.total_lines {
+            self.entry_mut(line).diagnostic = diagnostic;
+            self.prune_entry(line);
+        }
+    }
+
+    /// Catat diagnostik pada `line`, mempertahankan tingkat terberat.
+    ///
+    /// Cocok saat banyak diagnostik menumpuk di baris yang sama: titik
+    /// penanda selalu menunjukkan yang paling parah.
+    pub fn raise_diagnostic(&mut self, line: usize, severity: Severity) {
+        if line < self.total_lines {
+            let entry = self.entry_mut(line);
+            entry.diagnostic = Some(match entry.diagnostic {
+                Some(existing) => existing.worst(severity),
+                None => severity,
+            });
+        }
+    }
+
+    /// Tetapkan atau hapus penanda Git pada `line`.
+    pub fn set_git(&mut self, line: usize, git: Option<GitMarker>) {
+        if line < self.total_lines {
+            self.entry_mut(line).git = git;
+            self.prune_entry(line);
+        }
+    }
+
+    /// Hapus semua penanda.
+    pub fn clear_markers(&mut self) {
+        self.markers.clear();
+    }
+
+    /// Jumlah blok yang sedang terlipat.
+    pub fn collapsed_count(&self) -> usize {
+        self.markers
+            .iter()
+            .filter(|marker| marker.fold == Some(FoldMarker::Collapsed))
+            .count()
+    }
+
+    /// Jumlah baris berpenanda Git menurut jenisnya: (ditambah, diubah,
+    /// terhapus).
+    pub fn git_counts(&self) -> (usize, usize, usize) {
+        let mut counts = (0, 0, 0);
+        for marker in &self.markers {
+            match marker.git {
+                Some(GitMarker::Added) => counts.0 += 1,
+                Some(GitMarker::Modified) => counts.1 += 1,
+                Some(GitMarker::Deleted) => counts.2 += 1,
+                None => {}
+            }
+        }
+        counts
+    }
+
+    fn entry_mut(&mut self, line: usize) -> &mut GutterLine {
+        match self
+            .markers
+            .binary_search_by_key(&line, |marker| marker.line)
+        {
+            Ok(index) => &mut self.markers[index],
+            Err(index) => {
+                self.markers.insert(index, GutterLine::new(line));
+                &mut self.markers[index]
+            }
+        }
+    }
+
+    fn prune_entry(&mut self, line: usize) {
+        if let Ok(index) = self
+            .markers
+            .binary_search_by_key(&line, |marker| marker.line)
+        {
+            if self.markers[index].is_empty() {
+                self.markers.remove(index);
+            }
+        }
+    }
+}
+
+/// Persegi viewport pada minimap, dalam satuan baris minimap dan baris
+/// dokumen. Ujung (`end_*`) bersifat eksklusif.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MinimapViewport {
+    pub start_row: usize,
+    pub end_row: usize,
+    pub start_line: usize,
+    pub end_line: usize,
+}
+
+impl MinimapViewport {
+    /// Tinggi persegi dalam baris minimap, minimal satu bila ada isi.
+    pub const fn height_rows(&self) -> usize {
+        self.end_row.saturating_sub(self.start_row)
+    }
+}
+
+/// Minimap: peta kecil seluruh dokumen yang diskalakan ke baris-baris
+/// ringkas, lengkap dengan persegi viewport dan pemetaan klik ke baris.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Minimap {
+    pub total_lines: usize,
+    /// Jumlah baris minimap yang tersedia untuk menggambar.
+    pub height_rows: usize,
+    /// Baris dokumen pertama yang terlihat di editor.
+    pub viewport_start: usize,
+    /// Jumlah baris dokumen yang terlihat di editor.
+    pub viewport_lines: usize,
+}
+
+impl Minimap {
+    /// Minimap untuk dokumen `total_lines` baris pada area setinggi
+    /// `height_rows` baris minimap.
+    pub fn new(total_lines: usize, height_rows: usize) -> Self {
+        Self {
+            total_lines,
+            height_rows,
+            viewport_start: 0,
+            viewport_lines: 1,
+        }
+    }
+
+    /// Baris minimap yang benar-benar terpakai.
+    ///
+    /// Dokumen pendek tidak diregangkan: satu baris dokumen menjadi satu
+    /// baris minimap.
+    pub fn rows(&self) -> usize {
+        self.total_lines.min(self.height_rows)
+    }
+
+    /// Skala pemampatan: berapa baris dokumen diwakili satu baris minimap.
+    pub fn lines_per_row(&self) -> f32 {
+        if self.rows() == 0 {
+            0.0
+        } else {
+            self.total_lines as f32 / self.rows() as f32
+        }
+    }
+
+    /// Baris minimap yang mewakili baris dokumen `line`.
+    pub fn row_for_line(&self, line: usize) -> Option<usize> {
+        let rows = self.rows();
+        if rows == 0 || line >= self.total_lines {
+            return None;
+        }
+        if self.total_lines <= self.height_rows {
+            return Some(line);
+        }
+        Some((line * rows / self.total_lines).min(rows - 1))
+    }
+
+    /// Rentang baris dokumen (awal inklusif, akhir eksklusif) yang
+    /// diwakili baris minimap `row`.
+    pub fn line_range_for_row(&self, row: usize) -> Option<(usize, usize)> {
+        let rows = self.rows();
+        if row >= rows {
+            return None;
+        }
+        if self.total_lines <= self.height_rows {
+            return Some((row, row + 1));
+        }
+        let start = row * self.total_lines / rows;
+        let end = ((row + 1) * self.total_lines / rows)
+            .max(start + 1)
+            .min(self.total_lines);
+        Some((start, end))
+    }
+
+    /// Baris dokumen tujuan klik pada baris minimap `row`.
+    ///
+    /// Klik di luar area dijepit ke baris minimap terdekat.
+    pub fn line_for_row(&self, row: usize) -> Option<usize> {
+        let rows = self.rows();
+        if rows == 0 {
+            return None;
+        }
+        let row = row.min(rows - 1);
+        self.line_range_for_row(row).map(|(start, _)| start)
+    }
+
+    /// Baris dokumen tujuan klik pada posisi vertikal `y_px` dengan
+    /// tinggi tiap baris minimap `row_height_px`.
+    pub fn line_for_y(&self, y_px: f32, row_height_px: f32) -> Option<usize> {
+        if row_height_px <= 0.0 {
+            return None;
+        }
+        let row = (y_px.max(0.0) / row_height_px).floor();
+        self.line_for_row(row as usize)
+    }
+
+    /// Tetapkan viewport editor, dijepit ke dalam dokumen.
+    pub fn set_viewport(&mut self, start_line: usize, visible_lines: usize) {
+        self.viewport_lines = visible_lines.max(1);
+        self.viewport_start = if self.total_lines == 0 {
+            0
+        } else {
+            start_line.min(self.total_lines - 1)
+        };
+    }
+
+    /// Baris dokumen terakhir yang terlihat (eksklusif).
+    pub fn viewport_end(&self) -> usize {
+        (self.viewport_start + self.viewport_lines.max(1)).min(self.total_lines)
+    }
+
+    /// Benar bila `line` sedang terlihat di editor.
+    pub fn is_line_in_viewport(&self, line: usize) -> bool {
+        line >= self.viewport_start && line < self.viewport_end()
+    }
+
+    /// Persegi viewport dalam satuan baris minimap dan baris dokumen.
+    ///
+    /// Mengembalikan `None` untuk dokumen kosong atau area minimap
+    /// setinggi nol.
+    pub fn viewport_rect(&self) -> Option<MinimapViewport> {
+        let rows = self.rows();
+        if rows == 0 {
+            return None;
+        }
+        let start_line = self.viewport_start.min(self.total_lines - 1);
+        let end_line = self.viewport_end().max(start_line + 1);
+        let start_row = self.row_for_line(start_line)?;
+        let end_row = (self.row_for_line(end_line - 1)? + 1).min(rows);
+        Some(MinimapViewport {
+            start_row,
+            end_row: end_row.max(start_row + 1).min(rows),
+            start_line,
+            end_line,
+        })
+    }
+
+    /// Posisi viewport sebagai pecahan dokumen: (awal, akhir), masing-
+    /// masing dalam rentang 0.0..=1.0, untuk adapter berbasis piksel.
+    pub fn viewport_fraction(&self) -> (f32, f32) {
+        if self.total_lines == 0 {
+            return (0.0, 0.0);
+        }
+        let total = self.total_lines as f32;
+        (
+            self.viewport_start.min(self.total_lines) as f32 / total,
+            self.viewport_end() as f32 / total,
+        )
+    }
+
+    /// Pusatkan viewport pada `line` dan kembalikan awal viewport baru.
+    pub fn center_on_line(&mut self, line: usize) -> usize {
+        if self.total_lines == 0 {
+            self.viewport_start = 0;
+            return 0;
+        }
+        let line = line.min(self.total_lines - 1);
+        let half = self.viewport_lines.max(1) / 2;
+        let max_start = self.total_lines.saturating_sub(self.viewport_lines.max(1));
+        self.viewport_start = line.saturating_sub(half).min(max_start);
+        self.viewport_start
+    }
+
+    /// Tangani klik pada baris minimap `row`: pusatkan viewport pada
+    /// baris dokumen tujuan dan kembalikan baris tujuan itu.
+    pub fn click_row(&mut self, row: usize) -> Option<usize> {
+        let line = self.line_for_row(row)?;
+        self.center_on_line(line);
+        Some(line)
+    }
+}
+
+/// Potong `text` menjadi paling banyak `max_chars` karakter.
+///
+/// Pemotongan aman terhadap Unicode (menghitung karakter, bukan byte)
+/// dan menandai hasil potongan dengan elipsis `…` yang ikut terhitung
+/// dalam batas. `max_chars` nol menghasilkan string kosong; satu
+/// menghasilkan elipsis saja.
+pub fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    if max_chars == 1 {
+        return "…".to_string();
+    }
+    let mut truncated: String = text.chars().take(max_chars - 1).collect();
+    while truncated.ends_with(char::is_whitespace) {
+        truncated.pop();
+    }
+    truncated.push('…');
+    truncated
+}
+
+/// Satu diagnostik (galat/peringatan/dll.) pada posisi tertentu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    /// Baris berbasis nol.
+    pub line: usize,
+    /// Kolom berbasis nol, bila diketahui.
+    pub column: Option<usize>,
+    pub severity: Severity,
+    pub message: String,
+    /// Sumber diagnostik, mis. nama pemeriksa/linter.
+    pub source: Option<String>,
+}
+
+impl Diagnostic {
+    /// Diagnostik pada `line` dengan tingkat dan pesan yang diberikan.
+    pub fn new(line: usize, severity: Severity, message: impl Into<String>) -> Self {
+        Self {
+            line,
+            column: None,
+            severity,
+            message: message.into(),
+            source: None,
+        }
+    }
+
+    /// Tetapkan kolom diagnostik.
+    pub fn with_column(mut self, column: usize) -> Self {
+        self.column = Some(column);
+        self
+    }
+
+    /// Tetapkan sumber diagnostik.
+    pub fn with_source(mut self, source: impl Into<String>) -> Self {
+        self.source = Some(source.into());
+        self
+    }
+
+    /// Pesan yang dipotong menjadi paling banyak `max_chars` karakter.
+    pub fn truncated_message(&self, max_chars: usize) -> String {
+        truncate_chars(&self.message, max_chars)
+    }
+
+    /// Teks tampilan satu baris: `Tingkat: pesan (sumber)`, dipotong
+    /// menjadi paling banyak `max_chars` karakter.
+    pub fn display_text(&self, max_chars: usize) -> String {
+        let mut text = format!("{}: {}", self.severity.label(), self.message);
+        if let Some(source) = &self.source {
+            text.push_str(&format!(" ({source})"));
+        }
+        truncate_chars(&text, max_chars)
+    }
+}
+
+/// Ringkasan jumlah diagnostik per tingkat keparahan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DiagnosticSummary {
+    pub errors: usize,
+    pub warnings: usize,
+    pub infos: usize,
+    pub hints: usize,
+}
+
+impl DiagnosticSummary {
+    /// Jumlah seluruh diagnostik.
+    pub const fn total(&self) -> usize {
+        self.errors + self.warnings + self.infos + self.hints
+    }
+
+    /// Benar bila ada minimal satu galat.
+    pub const fn has_errors(&self) -> bool {
+        self.errors > 0
+    }
+}
+
+/// Kumpulan diagnostik inline untuk satu dokumen.
+///
+/// Entri selalu terurut menurut baris menaik, lalu tingkat terberat
+/// lebih dulu, lalu kolom menaik, sehingga diagnostik pertama pada satu
+/// baris adalah yang paling penting ditampilkan.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InlineDiagnostics {
+    items: Vec<Diagnostic>,
+}
+
+impl InlineDiagnostics {
+    /// Kumpulan kosong.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Tambahkan satu diagnostik, menjaga urutan terurut.
+    pub fn add(&mut self, diagnostic: Diagnostic) {
+        self.items.push(diagnostic);
+        self.sort_items();
+    }
+
+    /// Tambahkan banyak diagnostik sekaligus.
+    pub fn add_all(&mut self, diagnostics: impl IntoIterator<Item = Diagnostic>) {
+        self.items.extend(diagnostics);
+        self.sort_items();
+    }
+
+    /// Ganti seluruh isi dengan diagnostik baru.
+    pub fn replace_all(&mut self, diagnostics: impl IntoIterator<Item = Diagnostic>) {
+        self.items = diagnostics.into_iter().collect();
+        self.sort_items();
+    }
+
+    /// Kosongkan kumpulan.
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
+
+    /// Buang diagnostik pada baris di luar dokumen `total_lines` baris.
+    pub fn prune(&mut self, total_lines: usize) {
+        self.items.retain(|item| item.line < total_lines);
+    }
+
+    /// Buang semua diagnostik pada `line`; kembalikan jumlah terbuang.
+    pub fn remove_for_line(&mut self, line: usize) -> usize {
+        let before = self.items.len();
+        self.items.retain(|item| item.line != line);
+        before - self.items.len()
+    }
+
+    /// Seluruh diagnostik, terurut.
+    pub fn items(&self) -> &[Diagnostic] {
+        &self.items
+    }
+
+    /// Jumlah seluruh diagnostik.
+    pub fn count(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Benar bila tidak ada diagnostik.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Diagnostik pada `line`, tingkat terberat lebih dulu.
+    pub fn for_line(&self, line: usize) -> Vec<&Diagnostic> {
+        self.items.iter().filter(|item| item.line == line).collect()
+    }
+
+    /// Tingkat terberat pada `line`, untuk titik gutter dan pewarnaan.
+    pub fn severity_for_line(&self, line: usize) -> Option<Severity> {
+        self.items
+            .iter()
+            .filter(|item| item.line == line)
+            .map(|item| item.severity)
+            .max()
+    }
+
+    /// Tingkat terberat di seluruh dokumen.
+    pub fn worst_severity(&self) -> Option<Severity> {
+        self.items.iter().map(|item| item.severity).max()
+    }
+
+    /// Jumlah diagnostik bertingkat `severity`.
+    pub fn count_by_severity(&self, severity: Severity) -> usize {
+        self.items
+            .iter()
+            .filter(|item| item.severity == severity)
+            .count()
+    }
+
+    /// Ringkasan jumlah per tingkat.
+    pub fn summary(&self) -> DiagnosticSummary {
+        let mut summary = DiagnosticSummary::default();
+        for item in &self.items {
+            match item.severity {
+                Severity::Error => summary.errors += 1,
+                Severity::Warning => summary.warnings += 1,
+                Severity::Info => summary.infos += 1,
+                Severity::Hint => summary.hints += 1,
+            }
+        }
+        summary
+    }
+
+    /// Baris-baris yang punya diagnostik, terurut dan tanpa duplikat.
+    pub fn affected_lines(&self) -> Vec<usize> {
+        let mut lines: Vec<usize> = self.items.iter().map(|item| item.line).collect();
+        lines.dedup();
+        lines
+    }
+
+    /// Teks inline untuk `line`: diagnostik terberatnya, dipotong
+    /// menjadi paling banyak `max_chars` karakter.
+    pub fn display_for_line(&self, line: usize, max_chars: usize) -> Option<String> {
+        self.for_line(line)
+            .first()
+            .map(|diagnostic| diagnostic.display_text(max_chars))
+    }
+
+    fn sort_items(&mut self) {
+        self.items.sort_by(|a, b| {
+            a.line
+                .cmp(&b.line)
+                .then_with(|| b.severity.cmp(&a.severity))
+                .then_with(|| a.column.cmp(&b.column))
+        });
+    }
+}
+
+/// Jenis butir penyelesaian (completion), untuk ikon dan pengelompokan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CompletionKind {
+    Function,
+    Method,
+    Variable,
+    Field,
+    Keyword,
+    Snippet,
+    Module,
+    Type,
+    Text,
+}
+
+impl CompletionKind {
+    /// Label Bahasa Indonesia untuk ditampilkan ke pengguna.
+    pub const fn label(self) -> &'static str {
+        match self {
+            CompletionKind::Function => "Fungsi",
+            CompletionKind::Method => "Metode",
+            CompletionKind::Variable => "Variabel",
+            CompletionKind::Field => "Bidang",
+            CompletionKind::Keyword => "Kata kunci",
+            CompletionKind::Snippet => "Cuplikan",
+            CompletionKind::Module => "Modul",
+            CompletionKind::Type => "Tipe",
+            CompletionKind::Text => "Teks",
+        }
+    }
+}
+
+/// Satu butir pada popup penyelesaian.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletionItem {
+    pub label: String,
+    pub kind: CompletionKind,
+    /// Keterangan singkat, mis. tanda tangan fungsi atau tipe.
+    pub detail: Option<String>,
+    /// Teks yang disisipkan saat butir diterima; bawaan sama dengan label.
+    pub insert_text: String,
+    /// Teks yang dicocokkan dengan kueri filter; bawaan sama dengan label.
+    pub filter_text: Option<String>,
+    /// Butir usang; adapter menampilkannya tercoret, tetap bisa dipilih.
+    pub deprecated: bool,
+}
+
+impl CompletionItem {
+    /// Butir berlabel `label` dengan jenis `kind`.
+    pub fn new(label: impl Into<String>, kind: CompletionKind) -> Self {
+        let label = label.into();
+        Self {
+            insert_text: label.clone(),
+            label,
+            kind,
+            detail: None,
+            filter_text: None,
+            deprecated: false,
+        }
+    }
+
+    /// Tetapkan keterangan singkat butir.
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    /// Tetapkan teks sisipan yang berbeda dari label.
+    pub fn with_insert_text(mut self, insert_text: impl Into<String>) -> Self {
+        self.insert_text = insert_text.into();
+        self
+    }
+
+    /// Tetapkan teks filter yang berbeda dari label.
+    pub fn with_filter_text(mut self, filter_text: impl Into<String>) -> Self {
+        self.filter_text = Some(filter_text.into());
+        self
+    }
+
+    /// Tandai butir sebagai usang.
+    pub fn deprecated(mut self) -> Self {
+        self.deprecated = true;
+        self
+    }
+
+    fn haystack(&self) -> &str {
+        self.filter_text.as_deref().unwrap_or(&self.label)
+    }
+}
+
+/// Popup penyelesaian: daftar butir, filter kueri, dan pilihan aktif.
+///
+/// Filter bersifat tidak peka huruf besar/kecil; butir yang teks
+/// filternya diawali kueri diurutkan sebelum butir yang hanya
+/// mengandung kueri di tengah, urutan asli dipertahankan di dalam tiap
+/// kelompok. Indeks pilihan selalu mengacu ke daftar hasil filter.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CompletionPopup {
+    pub items: Vec<CompletionItem>,
+    pub query: String,
+    pub open: bool,
+    selected: usize,
+}
+
+impl CompletionPopup {
+    /// Popup tertutup berisi `items`.
+    pub fn new(items: Vec<CompletionItem>) -> Self {
+        Self {
+            items,
+            query: String::new(),
+            open: false,
+            selected: 0,
+        }
+    }
+
+    /// Buka popup dengan kueri awal; pilihan kembali ke butir pertama.
+    pub fn open_with(&mut self, query: impl Into<String>) {
+        self.query = query.into();
+        self.selected = 0;
+        self.open = true;
+    }
+
+    /// Tutup popup tanpa menerima butir apa pun.
+    pub fn close(&mut self) {
+        self.open = false;
+    }
+
+    /// Benar bila popup sedang terbuka.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Ganti daftar butir; pilihan dijepit ke hasil filter yang baru.
+    pub fn set_items(&mut self, items: Vec<CompletionItem>) {
+        self.items = items;
+        self.clamp_selected();
+    }
+
+    /// Ubah kueri filter; pilihan kembali ke butir pertama yang cocok.
+    pub fn set_query(&mut self, query: impl Into<String>) {
+        self.query = query.into();
+        self.selected = 0;
+    }
+
+    /// Indeks butir yang lolos filter, terurut menurut peringkat cocok.
+    pub fn filtered_indices(&self) -> Vec<usize> {
+        let query = self.query.to_lowercase();
+        if query.is_empty() {
+            return (0..self.items.len()).collect();
+        }
+        let mut ranked: Vec<(usize, usize)> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| {
+                let haystack = item.haystack().to_lowercase();
+                if haystack.starts_with(&query) {
+                    Some((0, index))
+                } else if haystack.contains(&query) {
+                    Some((1, index))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        ranked.sort_by_key(|(rank, _)| *rank);
+        ranked.into_iter().map(|(_, index)| index).collect()
+    }
+
+    /// Butir yang lolos filter, terurut menurut peringkat cocok.
+    pub fn filtered_items(&self) -> Vec<&CompletionItem> {
+        self.filtered_indices()
+            .into_iter()
+            .map(|index| &self.items[index])
+            .collect()
+    }
+
+    /// Jumlah butir yang lolos filter.
+    pub fn visible_count(&self) -> usize {
+        self.filtered_indices().len()
+    }
+
+    /// Benar bila tidak ada butir yang lolos filter.
+    pub fn is_empty(&self) -> bool {
+        self.visible_count() == 0
+    }
+
+    /// Posisi pilihan aktif di dalam daftar hasil filter.
+    pub fn selected_index(&self) -> Option<usize> {
+        let count = self.visible_count();
+        if count == 0 {
+            None
+        } else {
+            Some(self.selected.min(count - 1))
+        }
+    }
+
+    /// Butir yang sedang dipilih, bila ada.
+    pub fn selected_item(&self) -> Option<&CompletionItem> {
+        let position = self.selected_index()?;
+        let index = self.filtered_indices()[position];
+        Some(&self.items[index])
+    }
+
+    /// Pindah ke butir berikutnya, melingkar ke awal setelah butir
+    /// terakhir. Mengembalikan posisi pilihan baru.
+    pub fn select_next(&mut self) -> Option<usize> {
+        let count = self.visible_count();
+        if count == 0 {
+            return None;
+        }
+        self.selected = (self.selected.min(count - 1) + 1) % count;
+        Some(self.selected)
+    }
+
+    /// Pindah ke butir sebelumnya, melingkar ke akhir sebelum butir
+    /// pertama. Mengembalikan posisi pilihan baru.
+    pub fn select_previous(&mut self) -> Option<usize> {
+        let count = self.visible_count();
+        if count == 0 {
+            return None;
+        }
+        let current = self.selected.min(count - 1);
+        self.selected = if current == 0 { count - 1 } else { current - 1 };
+        Some(self.selected)
+    }
+
+    /// Pilih posisi tertentu di daftar hasil filter, mis. dari klik.
+    ///
+    /// Mengembalikan `false` bila posisi di luar daftar.
+    pub fn select_index(&mut self, position: usize) -> bool {
+        if position < self.visible_count() {
+            self.selected = position;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Terima butir terpilih: popup ditutup dan butirnya dikembalikan
+    /// untuk disisipkan adapter ke dokumen.
+    pub fn accept(&mut self) -> Option<CompletionItem> {
+        let item = self.selected_item().cloned()?;
+        self.open = false;
+        Some(item)
+    }
+
+    /// Terima butir terpilih dan kembalikan teks sisipannya saja.
+    pub fn accept_insert_text(&mut self) -> Option<String> {
+        self.accept().map(|item| item.insert_text)
+    }
+
+    fn clamp_selected(&mut self) {
+        let count = self.visible_count();
+        self.selected = if count == 0 {
+            0
+        } else {
+            self.selected.min(count - 1)
+        };
+    }
+}
+
+/// Sisi penempatan popup terhadap jangkarnya.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PopupPlacement {
+    Above,
+    Below,
+}
+
+/// Hasil perhitungan penempatan popup dalam piksel logis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PopupPosition {
+    pub placement: PopupPlacement,
+    /// Posisi vertikal tepi atas popup.
+    pub y_px: f32,
+}
+
+/// Popup hover: isi keterangan untuk simbol di bawah kursor/penunjuk,
+/// beserta perhitungan penempatan yang membalik sisi bila ruang di
+/// bawah jangkar tidak cukup.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HoverPopup {
+    pub title: Option<String>,
+    pub body: String,
+    pub open: bool,
+    /// Baris jangkar berbasis nol.
+    pub anchor_line: usize,
+    /// Kolom jangkar berbasis nol.
+    pub anchor_column: usize,
+}
+
+impl HoverPopup {
+    /// Popup tertutup berisi `body`.
+    pub fn new(body: impl Into<String>) -> Self {
+        Self {
+            title: None,
+            body: body.into(),
+            open: false,
+            anchor_line: 0,
+            anchor_column: 0,
+        }
+    }
+
+    /// Tetapkan judul popup.
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Tampilkan popup berjangkar pada baris dan kolom yang diberikan.
+    pub fn show(&mut self, line: usize, column: usize) {
+        self.anchor_line = line;
+        self.anchor_column = column;
+        self.open = true;
+    }
+
+    /// Sembunyikan popup.
+    pub fn hide(&mut self) {
+        self.open = false;
+    }
+
+    /// Benar bila popup sedang tampil.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Benar bila popup tidak punya isi untuk ditampilkan.
+    pub fn is_empty(&self) -> bool {
+        self.title.as_deref().is_none_or(str::is_empty) && self.body.trim().is_empty()
+    }
+
+    /// Baris-baris isi popup.
+    pub fn lines(&self) -> Vec<&str> {
+        self.body.lines().collect()
+    }
+
+    /// Baris isi untuk ditampilkan: paling banyak `max_lines` baris,
+    /// tiap baris dipotong menjadi paling banyak `max_chars` karakter.
+    pub fn display_lines(&self, max_lines: usize, max_chars: usize) -> Vec<String> {
+        self.body
+            .lines()
+            .take(max_lines)
+            .map(|line| truncate_chars(line, max_chars))
+            .collect()
+    }
+
+    /// Tentukan sisi penempatan berdasarkan ruang baris yang tersedia.
+    ///
+    /// Popup diutamakan di bawah jangkar; dibalik ke atas hanya bila
+    /// ruang di bawah tidak cukup sedangkan di atas cukup. Bila kedua
+    /// sisi tidak cukup, dipilih sisi beruang lebih besar (seri berarti
+    /// di bawah).
+    pub fn placement_for_lines(
+        &self,
+        first_visible_line: usize,
+        visible_lines: usize,
+        popup_lines: usize,
+    ) -> PopupPlacement {
+        let anchor_row = self.anchor_line.saturating_sub(first_visible_line);
+        let space_below = visible_lines.saturating_sub(anchor_row + 1);
+        let space_above = anchor_row;
+        if popup_lines <= space_below || space_above <= space_below {
+            PopupPlacement::Below
+        } else {
+            PopupPlacement::Above
+        }
+    }
+
+    /// Hitung penempatan dan posisi vertikal popup dalam piksel logis.
+    ///
+    /// `anchor_top_px` dan `anchor_height_px` menggambarkan baris
+    /// jangkar di dalam viewport setinggi `viewport_height_px`. Aturan
+    /// pembalikan sama dengan [`HoverPopup::placement_for_lines`];
+    /// posisi hasil selalu dijepit ke dalam viewport.
+    pub fn position_px(
+        &self,
+        anchor_top_px: f32,
+        anchor_height_px: f32,
+        popup_height_px: f32,
+        viewport_height_px: f32,
+    ) -> PopupPosition {
+        let anchor_top = anchor_top_px.max(0.0);
+        let anchor_bottom = anchor_top + anchor_height_px.max(0.0);
+        let popup_height = popup_height_px.max(0.0);
+        let viewport_height = viewport_height_px.max(0.0);
+        let space_below = (viewport_height - anchor_bottom).max(0.0);
+        let space_above = anchor_top;
+        let placement = if popup_height <= space_below || space_above <= space_below {
+            PopupPlacement::Below
+        } else {
+            PopupPlacement::Above
+        };
+        let max_y = (viewport_height - popup_height).max(0.0);
+        let y_px = match placement {
+            PopupPlacement::Below => anchor_bottom.min(max_y),
+            PopupPlacement::Above => (anchor_top - popup_height).clamp(0.0, max_y),
+        };
+        PopupPosition { placement, y_px }
+    }
+}
+
+/// Satu kecocokan pencarian, sebagai rentang byte di dalam teks yang
+/// dicari (ujung eksklusif, selalu pada batas karakter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FindMatch {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl FindMatch {
+    /// Panjang kecocokan dalam byte.
+    pub const fn len(&self) -> usize {
+        self.end.saturating_sub(self.start)
+    }
+
+    /// Benar bila rentang ini kosong.
+    pub const fn is_empty(&self) -> bool {
+        self.end <= self.start
+    }
+}
+
+/// Bilah cari-ganti (find/replace): kueri, daftar kecocokan, navigasi
+/// melingkar, penggantian, dan saklar peka huruf/regex/kata utuh.
+///
+/// Pencarian harfiah (literal) dilakukan sendiri oleh model ini. Mode
+/// regex hanya disimpan sebagai state: mesin regex adalah urusan
+/// adapter, yang menyerahkan hasilnya lewat [`FindReplaceBar::set_matches`];
+/// navigasi dan penghitungan penggantian tetap bekerja di atas daftar
+/// kecocokan itu, dengan teks pengganti diperlakukan harfiah (tanpa
+/// ekspansi grup tangkapan seperti `$1`).
+///
+/// Mengubah kueri atau saklar membatalkan daftar kecocokan lama, karena
+/// daftar itu tidak lagi mencerminkan pengaturan baru; adapter memanggil
+/// [`FindReplaceBar::search`] lagi sesudahnya.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FindReplaceBar {
+    pub query: String,
+    pub replacement: String,
+    pub case_sensitive: bool,
+    pub use_regex: bool,
+    pub whole_word: bool,
+    pub open: bool,
+    /// Benar bila bagian ganti (replace) sedang ditampilkan.
+    pub show_replace: bool,
+    /// Pesan kesalahan terakhir, mis. pencarian regex tanpa mesin regex.
+    pub last_error: Option<String>,
+    matches: Vec<FindMatch>,
+    current: Option<usize>,
+}
+
+impl FindReplaceBar {
+    /// Bilah tertutup dengan pengaturan bawaan.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Buka bilah; `with_replace` menampilkan bagian ganti sekalian.
+    pub fn open(&mut self, with_replace: bool) {
+        self.open = true;
+        self.show_replace = with_replace;
+    }
+
+    /// Tutup bilah. Kueri dan kecocokan dipertahankan untuk dibuka lagi.
+    pub fn close(&mut self) {
+        self.open = false;
+    }
+
+    /// Benar bila bilah sedang terbuka.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Ubah kueri; kecocokan lama dibatalkan bila kueri berubah.
+    pub fn set_query(&mut self, query: impl Into<String>) {
+        let query = query.into();
+        if query != self.query {
+            self.query = query;
+            self.invalidate_matches();
+        }
+    }
+
+    /// Ubah teks pengganti. Tidak membatalkan kecocokan.
+    pub fn set_replacement(&mut self, replacement: impl Into<String>) {
+        self.replacement = replacement.into();
+    }
+
+    /// Balik saklar peka huruf besar/kecil; kembalikan nilai barunya.
+    pub fn toggle_case_sensitive(&mut self) -> bool {
+        self.case_sensitive = !self.case_sensitive;
+        self.invalidate_matches();
+        self.case_sensitive
+    }
+
+    /// Balik saklar mode regex; kembalikan nilai barunya.
+    pub fn toggle_regex(&mut self) -> bool {
+        self.use_regex = !self.use_regex;
+        self.invalidate_matches();
+        self.use_regex
+    }
+
+    /// Balik saklar kata utuh; kembalikan nilai barunya.
+    pub fn toggle_whole_word(&mut self) -> bool {
+        self.whole_word = !self.whole_word;
+        self.invalidate_matches();
+        self.whole_word
+    }
+
+    /// Cari kueri harfiah di dalam `text` dan kembalikan jumlah
+    /// kecocokan. Kecocokan tidak tumpang tindih dan pilihan aktif
+    /// pindah ke kecocokan pertama.
+    ///
+    /// Pada mode regex pencarian tidak dilakukan: daftar dikosongkan,
+    /// [`FindReplaceBar::last_error`] diisi, dan nol dikembalikan,
+    /// karena hasil regex harus diserahkan adapter lewat
+    /// [`FindReplaceBar::set_matches`].
+    pub fn search(&mut self, text: &str) -> usize {
+        self.search_from(text, 0)
+    }
+
+    /// Seperti [`FindReplaceBar::search`], tetapi pilihan aktif pindah
+    /// ke kecocokan pertama pada atau sesudah offset byte `from_byte`,
+    /// melingkar ke kecocokan pertama bila tidak ada.
+    pub fn search_from(&mut self, text: &str, from_byte: usize) -> usize {
+        if self.use_regex {
+            self.matches.clear();
+            self.current = None;
+            self.last_error = Some(
+                "Mode regex memerlukan mesin regex adapter; serahkan hasil lewat set_matches."
+                    .to_string(),
+            );
+            return 0;
+        }
+        self.last_error = None;
+        self.matches =
+            find_literal_matches(text, &self.query, self.case_sensitive, self.whole_word);
+        self.current = if self.matches.is_empty() {
+            None
+        } else {
+            Some(
+                self.matches
+                    .iter()
+                    .position(|found| found.start >= from_byte)
+                    .unwrap_or(0),
+            )
+        };
+        self.matches.len()
+    }
+
+    /// Serahkan daftar kecocokan dari mesin pencari adapter, mis. hasil
+    /// regex. Daftar diurutkan, rentang terbalik dibuang, duplikat
+    /// persis disatukan, dan `current` dijepit ke dalam daftar.
+    pub fn set_matches(&mut self, matches: Vec<FindMatch>, current: Option<usize>) {
+        let mut matches: Vec<FindMatch> = matches
+            .into_iter()
+            .filter(|found| found.end >= found.start)
+            .collect();
+        matches.sort_by_key(|found| (found.start, found.end));
+        matches.dedup();
+        self.matches = matches;
+        self.current = if self.matches.is_empty() {
+            None
+        } else {
+            Some(current.unwrap_or(0).min(self.matches.len() - 1))
+        };
+        self.last_error = None;
+    }
+
+    /// Seluruh kecocokan saat ini, terurut menurut posisi.
+    pub fn matches(&self) -> &[FindMatch] {
+        &self.matches
+    }
+
+    /// Jumlah kecocokan saat ini.
+    pub fn match_count(&self) -> usize {
+        self.matches.len()
+    }
+
+    /// Posisi kecocokan aktif di dalam daftar, berbasis nol.
+    pub fn current_index(&self) -> Option<usize> {
+        self.current
+    }
+
+    /// Kecocokan aktif saat ini, bila ada.
+    pub fn current_match(&self) -> Option<FindMatch> {
+        self.current
+            .and_then(|index| self.matches.get(index).copied())
+    }
+
+    /// Label penghitung untuk ditampilkan, mis. `3/10` atau `0/0`.
+    pub fn counter_label(&self) -> String {
+        match self.current {
+            Some(index) => format!("{}/{}", index + 1, self.matches.len()),
+            None => format!("0/{}", self.matches.len()),
+        }
+    }
+
+    /// Pindah ke kecocokan berikutnya, melingkar ke awal setelah yang
+    /// terakhir. Mengembalikan kecocokan aktif baru.
+    pub fn next_match(&mut self) -> Option<FindMatch> {
+        let count = self.matches.len();
+        if count == 0 {
+            self.current = None;
+            return None;
+        }
+        self.current = Some(match self.current {
+            Some(index) => (index + 1) % count,
+            None => 0,
+        });
+        self.current_match()
+    }
+
+    /// Pindah ke kecocokan sebelumnya, melingkar ke akhir sebelum yang
+    /// pertama. Mengembalikan kecocokan aktif baru.
+    pub fn previous_match(&mut self) -> Option<FindMatch> {
+        let count = self.matches.len();
+        if count == 0 {
+            self.current = None;
+            return None;
+        }
+        self.current = Some(match self.current {
+            Some(0) | None => count - 1,
+            Some(index) => index - 1,
+        });
+        self.current_match()
+    }
+
+    /// Jadikan kecocokan ke-`index` aktif, mis. dari klik penanda.
+    ///
+    /// Mengembalikan `false` bila indeks di luar daftar.
+    pub fn go_to(&mut self, index: usize) -> bool {
+        if index < self.matches.len() {
+            self.current = Some(index);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Ganti kecocokan aktif di dalam `text` dengan teks pengganti.
+    ///
+    /// Mengembalikan teks baru beserta jumlah penggantian (selalu satu)
+    /// atau `None` bila tidak ada kecocokan aktif yang sah di dalam
+    /// `text`. Sesudah penggantian, pencarian harfiah dijalankan ulang
+    /// pada teks baru dan pilihan aktif pindah ke kecocokan berikutnya
+    /// sesudah teks sisipan; pada mode regex daftar kecocokan
+    /// dikosongkan menunggu hasil baru dari adapter.
+    pub fn replace_current(&mut self, text: &str) -> Option<(String, usize)> {
+        let found = self.current_match()?;
+        if !is_valid_range(text, found) {
+            return None;
+        }
+        let mut new_text = String::with_capacity(text.len() + self.replacement.len());
+        new_text.push_str(&text[..found.start]);
+        new_text.push_str(&self.replacement);
+        new_text.push_str(&text[found.end..]);
+        let after_insert = found.start + self.replacement.len();
+        if self.use_regex {
+            self.matches.clear();
+            self.current = None;
+        } else {
+            self.search_from(&new_text, after_insert);
+        }
+        Some((new_text, 1))
+    }
+
+    /// Ganti semua kecocokan di dalam `text` dengan teks pengganti.
+    ///
+    /// Mengembalikan teks baru beserta jumlah penggantian yang benar-
+    /// benar dilakukan. Pada mode harfiah pencarian dijalankan lebih
+    /// dulu pada `text` agar daftar kecocokan selalu segar, dan sekali
+    /// lagi pada teks hasil agar kecocokan baru (mis. bila teks
+    /// pengganti mengandung kueri) ikut terhitung untuk navigasi
+    /// berikutnya, tanpa ikut diganti pada putaran ini. Pada mode regex
+    /// dipakai daftar dari [`FindReplaceBar::set_matches`], lalu daftar
+    /// dikosongkan. Rentang yang tidak sah atau tumpang tindih dengan
+    /// penggantian sebelumnya dilewati dan tidak terhitung.
+    pub fn replace_all(&mut self, text: &str) -> (String, usize) {
+        if !self.use_regex {
+            self.search(text);
+        }
+        if self.matches.is_empty() {
+            return (text.to_string(), 0);
+        }
+        let mut new_text = String::with_capacity(text.len());
+        let mut cursor = 0;
+        let mut replaced = 0;
+        for found in self.matches.clone() {
+            if found.start < cursor || !is_valid_range(text, found) {
+                continue;
+            }
+            new_text.push_str(&text[cursor..found.start]);
+            new_text.push_str(&self.replacement);
+            cursor = found.end;
+            replaced += 1;
+        }
+        new_text.push_str(&text[cursor..]);
+        if self.use_regex {
+            self.matches.clear();
+            self.current = None;
+        } else {
+            self.search(&new_text);
+        }
+        (new_text, replaced)
+    }
+
+    fn invalidate_matches(&mut self) {
+        self.matches.clear();
+        self.current = None;
+        self.last_error = None;
+    }
+}
+
+fn is_valid_range(text: &str, found: FindMatch) -> bool {
+    found.start <= found.end
+        && found.end <= text.len()
+        && text.is_char_boundary(found.start)
+        && text.is_char_boundary(found.end)
+}
+
+fn chars_equal(a: char, b: char, case_sensitive: bool) -> bool {
+    if case_sensitive {
+        a == b
+    } else {
+        a.to_lowercase().eq(b.to_lowercase())
+    }
+}
+
+fn is_word_char(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
+}
+
+fn find_literal_matches(
+    text: &str,
+    query: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Vec<FindMatch> {
+    let query_chars: Vec<char> = query.chars().collect();
+    if query_chars.is_empty() {
+        return Vec::new();
+    }
+    let text_chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut matches = Vec::new();
+    let mut index = 0;
+    while index + query_chars.len() <= text_chars.len() {
+        let matched = query_chars.iter().enumerate().all(|(offset, expected)| {
+            chars_equal(text_chars[index + offset].1, *expected, case_sensitive)
+        });
+        if matched {
+            let before_ok = !whole_word || index == 0 || !is_word_char(text_chars[index - 1].1);
+            let after_index = index + query_chars.len();
+            let after_ok = !whole_word
+                || after_index >= text_chars.len()
+                || !is_word_char(text_chars[after_index].1);
+            if before_ok && after_ok {
+                let start = text_chars[index].0;
+                let end = if after_index < text_chars.len() {
+                    text_chars[after_index].0
+                } else {
+                    text.len()
+                };
+                matches.push(FindMatch { start, end });
+                index = after_index;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    matches
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn severity_ordering_and_labels() {
+        assert!(Severity::Error > Severity::Warning);
+        assert!(Severity::Warning > Severity::Info);
+        assert_eq!(Severity::Error.worst(Severity::Hint), Severity::Error);
+        assert_eq!(Severity::Warning.label(), "Peringatan");
+        assert_eq!(Severity::Error.tone(), Tone::Danger);
+    }
+
+    #[test]
+    fn gutter_width_grows_with_digits() {
+        assert_eq!(Gutter::new(0).digits(), 1);
+        assert_eq!(Gutter::new(9).digits(), 1);
+        assert_eq!(Gutter::new(10).digits(), 2);
+        assert_eq!(Gutter::new(1000).digits(), 4);
+        assert_eq!(Gutter::new(1000).width_chars(), 7);
+        let mut gutter = Gutter::new(1000);
+        gutter.show_line_numbers = false;
+        assert_eq!(gutter.width_chars(), 3);
+        assert_eq!(Gutter::new(99).width_px(8.0, 4.0), 5.0 * 8.0 + 8.0);
+    }
+
+    #[test]
+    fn gutter_labels_absolute_relative_and_padded() {
+        let mut gutter = Gutter::new(120);
+        gutter.set_current_line(Some(9));
+        assert_eq!(gutter.line_number_label(9).as_deref(), Some("10"));
+        assert_eq!(gutter.padded_line_number_label(9).as_deref(), Some(" 10"));
+        assert_eq!(gutter.line_number_label(120), None);
+        gutter.relative_line_numbers = true;
+        assert_eq!(gutter.line_number_label(9).as_deref(), Some("10"));
+        assert_eq!(gutter.line_number_label(12).as_deref(), Some("3"));
+        assert_eq!(gutter.line_number_label(0).as_deref(), Some("9"));
+        gutter.show_line_numbers = false;
+        assert_eq!(gutter.line_number_label(9), None);
+    }
+
+    #[test]
+    fn gutter_markers_fold_diagnostic_git() {
+        let mut gutter = Gutter::new(50);
+        gutter.set_fold(4, Some(FoldMarker::Expanded));
+        gutter.set_fold(9, Some(FoldMarker::Collapsed));
+        assert_eq!(gutter.toggle_fold(4), Some(FoldMarker::Collapsed));
+        assert_eq!(gutter.toggle_fold(5), None);
+        assert_eq!(gutter.collapsed_count(), 2);
+
+        gutter.raise_diagnostic(4, Severity::Warning);
+        gutter.raise_diagnostic(4, Severity::Error);
+        gutter.raise_diagnostic(4, Severity::Hint);
+        assert_eq!(gutter.diagnostic(4), Some(Severity::Error));
+
+        gutter.set_git(4, Some(GitMarker::Modified));
+        gutter.set_git(6, Some(GitMarker::Added));
+        gutter.set_git(7, Some(GitMarker::Deleted));
+        assert_eq!(gutter.git_counts(), (1, 1, 1));
+        assert_eq!(gutter.markers().len(), 4);
+
+        gutter.set_git(6, None);
+        assert_eq!(gutter.marker_for(6), None);
+        gutter.set_total_lines(5);
+        assert_eq!(gutter.markers().len(), 1);
+        assert_eq!(
+            gutter.marker_for(4).map(|marker| marker.display_number()),
+            Some(5)
+        );
+    }
+
+    #[test]
+    fn minimap_scales_lines_to_rows() {
+        let minimap = Minimap::new(1000, 50);
+        assert_eq!(minimap.rows(), 50);
+        assert_eq!(minimap.lines_per_row(), 20.0);
+        assert_eq!(minimap.row_for_line(0), Some(0));
+        assert_eq!(minimap.row_for_line(999), Some(49));
+        assert_eq!(minimap.row_for_line(1000), None);
+        assert_eq!(minimap.line_range_for_row(1), Some((20, 40)));
+        assert_eq!(minimap.line_for_row(49), Some(980));
+        assert_eq!(minimap.line_for_row(500), Some(980));
+
+        let short = Minimap::new(10, 50);
+        assert_eq!(short.rows(), 10);
+        assert_eq!(short.row_for_line(9), Some(9));
+        assert_eq!(short.line_for_row(9), Some(9));
+        assert_eq!(Minimap::new(0, 50).line_for_row(0), None);
+    }
+
+    #[test]
+    fn minimap_viewport_rect_and_click() {
+        let mut minimap = Minimap::new(1000, 50);
+        minimap.set_viewport(200, 100);
+        let rect = minimap.viewport_rect().expect("viewport ada");
+        assert_eq!((rect.start_row, rect.end_row), (10, 15));
+        assert_eq!((rect.start_line, rect.end_line), (200, 300));
+        assert_eq!(rect.height_rows(), 5);
+        assert!(minimap.is_line_in_viewport(299));
+        assert!(!minimap.is_line_in_viewport(300));
+        assert_eq!(minimap.viewport_fraction(), (0.2, 0.3));
+
+        assert_eq!(minimap.click_row(25), Some(500));
+        assert_eq!(minimap.viewport_start, 450);
+        assert_eq!(minimap.line_for_y(26.0 * 4.0, 4.0), Some(520));
+        assert_eq!(minimap.line_for_y(10.0, 0.0), None);
+
+        minimap.set_viewport(990, 100);
+        assert_eq!(minimap.viewport_end(), 1000);
+        assert_eq!(minimap.center_on_line(999), 900);
+    }
+
+    #[test]
+    fn diagnostics_per_line_severity_and_truncation() {
+        let mut diagnostics = InlineDiagnostics::new();
+        diagnostics.add(Diagnostic::new(
+            3,
+            Severity::Warning,
+            "variabel tak terpakai",
+        ));
+        diagnostics.add(
+            Diagnostic::new(3, Severity::Error, "tipe tidak cocok sama sekali di sini")
+                .with_source("pemeriksa")
+                .with_column(8),
+        );
+        diagnostics.add(Diagnostic::new(
+            7,
+            Severity::Hint,
+            "pertimbangkan konstanta",
+        ));
+        assert_eq!(diagnostics.severity_for_line(3), Some(Severity::Error));
+        assert_eq!(diagnostics.severity_for_line(4), None);
+        assert_eq!(diagnostics.for_line(3)[0].severity, Severity::Error);
+        assert_eq!(diagnostics.affected_lines(), vec![3, 7]);
+        let summary = diagnostics.summary();
+        assert_eq!((summary.errors, summary.warnings, summary.hints), (1, 1, 1));
+        assert!(summary.has_errors());
+        assert_eq!(diagnostics.worst_severity(), Some(Severity::Error));
+
+        let display = diagnostics.display_for_line(3, 20).expect("ada tampilan");
+        assert_eq!(display.chars().count(), 20);
+        assert!(display.ends_with('…'));
+        assert_eq!(truncate_chars("héllo wörld", 5), "héll…");
+        assert_eq!(truncate_chars("abc", 0), "");
+        assert_eq!(truncate_chars("abc", 1), "…");
+        assert_eq!(truncate_chars("abc", 3), "abc");
+
+        diagnostics.prune(7);
+        assert_eq!(diagnostics.count(), 2);
+        assert_eq!(diagnostics.remove_for_line(3), 2);
+        assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn completion_filter_ranking_and_navigation() {
+        let mut popup = CompletionPopup::new(vec![
+            CompletionItem::new("println!", CompletionKind::Function),
+            CompletionItem::new("print", CompletionKind::Function),
+            CompletionItem::new("sprint", CompletionKind::Variable),
+            CompletionItem::new("push", CompletionKind::Method),
+        ]);
+        popup.open_with("pri");
+        assert!(popup.is_open());
+        let labels: Vec<&str> = popup
+            .filtered_items()
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect();
+        assert_eq!(labels, vec!["println!", "print", "sprint"]);
+        assert_eq!(
+            popup.selected_item().map(|item| item.label.as_str()),
+            Some("println!")
+        );
+        assert_eq!(popup.select_next(), Some(1));
+        assert_eq!(popup.select_next(), Some(2));
+        assert_eq!(popup.select_next(), Some(0));
+        assert_eq!(popup.select_previous(), Some(2));
+        assert!(popup.select_index(1));
+        assert!(!popup.select_index(3));
+
+        popup.set_query("PRINT");
+        assert_eq!(popup.visible_count(), 3);
+        popup.set_query("tidakada");
+        assert!(popup.is_empty());
+        assert_eq!(popup.select_next(), None);
+        assert_eq!(popup.accept(), None);
+        assert!(popup.is_open());
+    }
+
+    #[test]
+    fn completion_accept_closes_and_returns_insert_text() {
+        let mut popup = CompletionPopup::new(vec![
+            CompletionItem::new("fn", CompletionKind::Snippet)
+                .with_insert_text("fn nama() {\n}")
+                .with_detail("kerangka fungsi"),
+            CompletionItem::new("for", CompletionKind::Keyword).deprecated(),
+        ]);
+        popup.open_with("f");
+        popup.select_next();
+        assert!(popup.selected_item().expect("terpilih").deprecated);
+        popup.select_previous();
+        assert_eq!(
+            popup.accept_insert_text().as_deref(),
+            Some("fn nama() {\n}")
+        );
+        assert!(!popup.is_open());
+    }
+
+    #[test]
+    fn hover_placement_flips_when_space_runs_out() {
+        let mut hover =
+            HoverPopup::new("baris satu\nbaris dua yang cukup panjang").with_title("fungsi contoh");
+        hover.show(5, 2);
+        assert!(hover.is_open());
+        assert_eq!(hover.placement_for_lines(0, 40, 6), PopupPlacement::Below);
+        hover.show(38, 2);
+        assert_eq!(hover.placement_for_lines(0, 40, 6), PopupPlacement::Above);
+        hover.show(10, 2);
+        assert_eq!(hover.placement_for_lines(0, 40, 30), PopupPlacement::Below);
+
+        let below = hover.position_px(100.0, 16.0, 80.0, 400.0);
+        assert_eq!(below.placement, PopupPlacement::Below);
+        assert_eq!(below.y_px, 116.0);
+        let above = hover.position_px(360.0, 16.0, 80.0, 400.0);
+        assert_eq!(above.placement, PopupPlacement::Above);
+        assert_eq!(above.y_px, 280.0);
+
+        assert_eq!(hover.display_lines(1, 10), vec!["baris satu".to_string()]);
+        assert!(!hover.is_empty());
+        hover.hide();
+        assert!(!hover.is_open());
+    }
+
+    #[test]
+    fn find_counts_and_wraps_navigation() {
+        let mut bar = FindReplaceBar::new();
+        bar.open(false);
+        assert!(bar.is_open());
+        bar.set_query("sawit");
+        assert_eq!(bar.search("Sawit dan sawit dan SAWIT"), 3);
+        assert_eq!(bar.counter_label(), "1/3");
+        assert_eq!(bar.current_match(), Some(FindMatch { start: 0, end: 5 }));
+        assert_eq!(bar.next_match().map(|found| found.start), Some(10));
+        assert_eq!(bar.next_match().map(|found| found.start), Some(20));
+        assert_eq!(bar.next_match().map(|found| found.start), Some(0));
+        assert_eq!(bar.previous_match().map(|found| found.start), Some(20));
+        assert_eq!(bar.counter_label(), "3/3");
+        assert!(bar.go_to(1));
+        assert!(!bar.go_to(3));
+
+        assert!(bar.toggle_case_sensitive());
+        assert_eq!(bar.match_count(), 0);
+        assert_eq!(bar.search("Sawit dan sawit dan SAWIT"), 1);
+        bar.set_query("");
+        assert_eq!(bar.search("apa pun"), 0);
+        assert_eq!(bar.counter_label(), "0/0");
+        assert_eq!(bar.next_match(), None);
+    }
+
+    #[test]
+    fn find_whole_word_and_non_overlapping() {
+        let mut bar = FindReplaceBar::new();
+        bar.set_query("aa");
+        assert_eq!(bar.search("aaaa"), 2);
+        bar.set_query("sawit");
+        bar.toggle_whole_word();
+        assert_eq!(bar.search("sawit sawitan bersawit sawit."), 2);
+    }
+
+    #[test]
+    fn replace_current_and_all_counting() {
+        let mut bar = FindReplaceBar::new();
+        bar.open(true);
+        bar.set_query("sawit");
+        bar.set_replacement("hutan");
+        assert_eq!(bar.search("sawit sawit sawit"), 3);
+        let (text, replaced) = bar.replace_current("sawit sawit sawit").expect("terganti");
+        assert_eq!((text.as_str(), replaced), ("hutan sawit sawit", 1));
+        assert_eq!(bar.match_count(), 2);
+        assert_eq!(bar.current_index(), Some(0));
+
+        let (text, replaced) = bar.replace_all(&text);
+        assert_eq!((text.as_str(), replaced), ("hutan hutan hutan", 2));
+        assert_eq!(bar.match_count(), 0);
+
+        bar.set_query("hutan");
+        bar.set_replacement("hutan rimba");
+        let (text, replaced) = bar.replace_all(&text);
+        assert_eq!(replaced, 3);
+        assert_eq!(text, "hutan rimba hutan rimba hutan rimba");
+        assert_eq!(bar.match_count(), 3);
+    }
+
+    #[test]
+    fn regex_mode_is_state_for_adapter_matches() {
+        let mut bar = FindReplaceBar::new();
+        bar.set_query(r"\d+");
+        assert!(bar.toggle_regex());
+        assert_eq!(bar.search("a1 b22"), 0);
+        assert!(bar.last_error.is_some());
+
+        bar.set_replacement("#");
+        bar.set_matches(
+            vec![
+                FindMatch { start: 4, end: 6 },
+                FindMatch { start: 1, end: 2 },
+                FindMatch { start: 1, end: 2 },
+            ],
+            Some(9),
+        );
+        assert_eq!(bar.match_count(), 2);
+        assert_eq!(bar.counter_label(), "2/2");
+        assert!(bar.last_error.is_none());
+        let (text, replaced) = bar.replace_all("a1 b22");
+        assert_eq!((text.as_str(), replaced), ("a# b#", 2));
+        assert_eq!(bar.match_count(), 0);
+    }
+}

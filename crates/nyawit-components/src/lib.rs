@@ -12,6 +12,10 @@
 
 use nyawit_editor_theme::{Color, Theme};
 
+pub mod collab;
+pub mod editor_advanced;
+pub mod general;
+
 /// Ukuran standar komponen interaktif.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Size {
@@ -831,6 +835,30 @@ pub const CATALOG: &[&str] = &[
     "Callout",
     "DataTable",
     "TextField",
+    "ProgressBar",
+    "Spinner",
+    "Slider",
+    "RadioGroup",
+    "SegmentedControl",
+    "Breadcrumb",
+    "Pagination",
+    "Accordion",
+    "Splitter",
+    "Thumbnail",
+    "MarkdownPreview",
+    "Facepile",
+    "ParticipantAvatar",
+    "AgentPanel",
+    "KeybindingDisplay",
+    "DiagnosticIndicator",
+    "GitStatusIndicator",
+    "Gutter",
+    "Minimap",
+    "InlineDiagnostics",
+    "CompletionPopup",
+    "HoverPopup",
+    "FindReplaceBar",
+    "CodeEditor",
 ];
 
 #[cfg(test)]
@@ -924,6 +952,6 @@ mod tests {
 
     #[test]
     fn catalog_complete() {
-        assert_eq!(CATALOG.len(), 25);
+        assert_eq!(CATALOG.len(), 49);
     }
 }

@@ -18,7 +18,7 @@ menunjukkan cara memakai komponennya.
 | `nyawit-editor-theme` | Token tema, `TokenKind`, tema gelap **Hutan Malam** dan tema terang **Hutan Siang**. Tanpa dependensi. |
 | `nyawit-editor-highlight` | Highlight Rust dan JSON. Backend tree-sitter di balik fitur `tree-sitter`; tokenizer fallback buatan sendiri bila fitur mati. |
 | `nyawit-editor` | Facade `EditorState` yang menggabungkan buffer, selection, undo, highlight, dan tema, plus `Action` dan `Keymap`. |
-| `nyawit-components` | Katalog 25 komponen UI clean-room: Label, Icon, Button, Tab, List, Tree, Menu, Modal, DataTable, TextField, dll. |
+| `nyawit-components` | Katalog 49 komponen UI clean-room: komponen umum, kolaborasi/agen, diagnostik/Git, dan editor lanjutan (gutter, minimap, completion, find/replace). |
 | `nyawit-editor-gpui` | Adapter GPUI fase-1 berupa stub terencana: model element, viewport, dan pemetaan tombol. Dependensi `gpui` belum dihubungkan dan crate ini bukan anggota default workspace. |
 
 Dependensi eksternal langsung: tree-sitter (MIT). GPUI Apache-2.0 bila dihubungkan.

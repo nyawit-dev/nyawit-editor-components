@@ -16,6 +16,8 @@
 
 use std::ops::Range;
 
+pub mod paint;
+
 pub use nyawit_editor::{
     Action, EditorEffect, EditorState, HighlightSpan, KeyCode, KeyEvent, Keymap, Language,
     Position, Selection, Theme, TokenKind,
