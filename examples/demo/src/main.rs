@@ -23,7 +23,7 @@ enum DemoCommand {
     Ignored,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Options {
     smoke: bool,
     file: Option<PathBuf>,

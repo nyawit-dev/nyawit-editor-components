@@ -36,6 +36,9 @@ use nyawit_components::material3::{
     ProgressIndicator, ProgressKind, SearchView, Snackbar, SnackbarHost, TimePicker, TopAppBar,
     TopAppBarVariant,
 };
+use nyawit_components::style::{
+    ComponentState, Density, ResolvedStyle, StyleExt, Styled as StyledComponent,
+};
 use nyawit_components::{
     Avatar, Banner, Button, ButtonState, Callout, Checkbox, Chip, ContextMenu, DataTable, Dropdown,
     IconButton, Label, List, ListItem, MenuItem, Modal, Notification, Popover, Scrollbar, Tab,
@@ -505,6 +508,9 @@ pub struct ShowcaseView {
     m3_extended_fab: ExtendedFab,
     m3_card: Card,
     m3_progress: ProgressIndicator,
+    custom_scale: f32,
+    custom_density: f32,
+    custom_font_scale: f32,
 }
 
 impl ShowcaseView {
@@ -907,6 +913,9 @@ impl ShowcaseView {
                 card
             },
             m3_progress: ProgressIndicator::linear(0.65),
+            custom_scale: 1.25,
+            custom_density: 1.0,
+            custom_font_scale: 1.0,
         };
         view.ensure_spinner_loop(cx);
         view
@@ -4442,6 +4451,297 @@ impl ShowcaseView {
 }
 
 impl ShowcaseView {
+    /// Tombol yang digambar dari `ResolvedStyle` hasil override
+    /// per-komponen: warna, radius per sudut, padding, tinggi, font,
+    /// elevasi, dan alpha semuanya dari model gaya.
+    fn styled_btn(
+        &self,
+        cx: &mut Context<Self>,
+        id: &str,
+        button: StyledComponent<Button>,
+        layout_width: f32,
+    ) -> AnyElement {
+        let theme = self.theme.clone();
+        let normal = button.resolve(&theme, ComponentState::Enabled);
+        let hover = button.resolve(&theme, ComponentState::Hover);
+        let pressed = button.resolve(&theme, ComponentState::Pressed);
+        let height = normal.height.unwrap_or(40.0);
+        let visual_w = normal.visual_width(layout_width);
+        let visual_h = normal.visual_height(height);
+        let (offset_x, offset_y) = normal.transform_offset(layout_width, height);
+        let mut el = div()
+            .id(SharedString::from(id.to_owned()))
+            .absolute()
+            .left(px(offset_x))
+            .top(px(offset_y))
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(visual_w))
+            .h(px(visual_h))
+            .px(px(normal.padding.left * normal.scale.scale_x))
+            .rounded_tl(px(normal.shape.top_left * normal.scale.scale_x))
+            .rounded_tr(px(normal.shape.top_right * normal.scale.scale_x))
+            .rounded_br(px(normal.shape.bottom_right * normal.scale.scale_x))
+            .rounded_bl(px(normal.shape.bottom_left * normal.scale.scale_x))
+            .bg(theme_color(normal.background_with_alpha()))
+            .text_size(px(normal.font_size * normal.scale.scale_y))
+            .text_color(theme_color(normal.foreground_with_alpha()))
+            .font_family(UI_FONT)
+            .font_weight(FontWeight::SEMIBOLD)
+            .opacity(normal.alpha)
+            .cursor_pointer()
+            .hover(move |style| style.bg(theme_color(hover.background_with_alpha())))
+            .active(move |style| style.bg(theme_color(pressed.background_with_alpha())))
+            .on_click(cx.listener(|this, _event, _window, cx| {
+                this.clicks += 1;
+                this.status = format!("Tombol kustom diklik {}x", this.clicks);
+                cx.notify();
+            }))
+            .child(button.component.label.clone());
+        if normal.elevation >= 4.0 {
+            el = el.shadow_lg();
+        } else if normal.has_shadow() {
+            el = el.shadow_md();
+        }
+        if let Some(border) = normal.border {
+            el = el.border_1().border_color(theme_color(border));
+        }
+        // Kotak layout tetap: scale visual tidak menggeser tetangga.
+        div()
+            .relative()
+            .flex_none()
+            .w(px(layout_width))
+            .h(px(height))
+            .child(el)
+            .into_any_element()
+    }
+
+    fn section_kustomisasi(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = self.pal();
+        let theme = self.theme.clone();
+        let ungu = Color::rgb(0x7C, 0x3A, 0xED);
+        let oranye = Color::rgb(0xE8, 0x6B, 0x1E);
+
+        let scale = self.custom_scale;
+        let density = self.custom_density;
+        let font_scale = self.custom_font_scale;
+        let density_theme = theme
+            .clone()
+            .with_density(Density::new(density, font_scale));
+        let density_btn = Button::filled("Density")
+            .styled()
+            .resolve(&density_theme, ComponentState::Enabled);
+        let chip_biasa = Chip::new("Chip biasa")
+            .styled()
+            .resolve(&theme, ComponentState::Enabled);
+        let chip_kustom = Chip::new("Chip kustom")
+            .styled()
+            .background(ungu)
+            .foreground(Color::rgb(0xFF, 0xFF, 0xFF))
+            .shape(16.0)
+            .height(40.0)
+            .font_size(15.0)
+            .resolve(&theme, ComponentState::Enabled);
+        let chip_el = |text: &str, gaya: ResolvedStyle| {
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(gaya.height.unwrap_or(32.0)))
+                .px(px(gaya.padding.left))
+                .rounded(px(gaya.shape.top_left))
+                .bg(theme_color(gaya.background_with_alpha()))
+                .text_size(px(gaya.font_size))
+                .text_color(theme_color(gaya.foreground_with_alpha()))
+                .font_family(UI_FONT)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(text.to_owned())
+                .into_any_element()
+        };
+
+        let scale_presets: Vec<AnyElement> = [0.75_f32, 1.0, 1.25, 1.5]
+            .iter()
+            .map(|preset| {
+                let preset = *preset;
+                self.small_btn(
+                    cx,
+                    &format!("custom-scale-{preset}"),
+                    format!("{preset}x"),
+                    (scale - preset).abs() < 0.001,
+                    move |this, _cx| {
+                        this.custom_scale = preset;
+                        this.status = format!("Scale visual {preset}x (layout tetap)");
+                    },
+                )
+            })
+            .collect();
+        let density_presets: Vec<AnyElement> = [0.85_f32, 1.0, 1.3]
+            .iter()
+            .map(|preset| {
+                let preset = *preset;
+                self.small_btn(
+                    cx,
+                    &format!("custom-density-{preset}"),
+                    format!("density {preset}x"),
+                    (density - preset).abs() < 0.001,
+                    move |this, _cx| {
+                        this.custom_density = preset;
+                        this.status = format!("Density {preset}x (layout berubah)");
+                    },
+                )
+            })
+            .collect();
+        let font_presets: Vec<AnyElement> = [1.0_f32, 1.3, 1.6]
+            .iter()
+            .map(|preset| {
+                let preset = *preset;
+                self.small_btn(
+                    cx,
+                    &format!("custom-font-{preset}"),
+                    format!("font {preset}x"),
+                    (font_scale - preset).abs() < 0.001,
+                    move |this, _cx| {
+                        this.custom_font_scale = preset;
+                        this.status = format!("Font scale {preset}x");
+                    },
+                )
+            })
+            .collect();
+
+        section(
+            pal,
+            "Kustomisasi & Scale",
+            vec![
+                card(
+                    pal,
+                    "Override per-komponen",
+                    false,
+                    self.code_btn(cx, pal, "Button"),
+                    col(vec![
+                        label(
+                            "Komponen sama, override beda: warna, radius, padding, elevasi, alpha.",
+                            12.0,
+                            pal.muted,
+                        ),
+                        row(vec![
+                            self.styled_btn(cx, "custom-btn-default", Button::filled("Bawaan").styled(), 110.0),
+                            self.styled_btn(
+                                cx,
+                                "custom-btn-ungu",
+                                Button::filled("Ungu kotak")
+                                    .styled()
+                                    .background(ungu)
+                                    .hover_background(oranye)
+                                    .shape(8.0)
+                                    .height(48.0)
+                                    .font_size(15.0)
+                                    .elevation(4.0),
+                                130.0,
+                            ),
+                        ]),
+                        row(vec![
+                            self.styled_btn(
+                                cx,
+                                "custom-btn-outline",
+                                Button::filled("Outline")
+                                    .styled()
+                                    .background(Color::rgba(0, 0, 0, 0))
+                                    .foreground(oranye)
+                                    .border(oranye)
+                                    .corners(nyawit_components::CornerRadius::only(20.0, 4.0, 20.0, 4.0)),
+                                110.0,
+                            ),
+                            self.styled_btn(
+                                cx,
+                                "custom-btn-alpha",
+                                Button::filled("Alpha 55%").styled().alpha(0.55),
+                                110.0,
+                            ),
+                        ]),
+                        row(vec![
+                            chip_el("Chip biasa", chip_biasa),
+                            chip_el("Chip kustom", chip_kustom),
+                        ]),
+                    ]),
+                ),
+                card(
+                    pal,
+                    "Scale visual (Modifier.scale)",
+                    false,
+                    self.code_btn(cx, pal, "Button"),
+                    col(vec![
+                        label(
+                            "Gambar membesar dari pivot tengah; kotak layout dan tetangga tidak bergeser.",
+                            12.0,
+                            pal.muted,
+                        ),
+                        row(scale_presets),
+                        row(vec![
+                            self.styled_btn(
+                                cx,
+                                "custom-btn-scale",
+                                Button::filled("Scale").styled().scale(scale),
+                                110.0,
+                            ),
+                            self.styled_btn(
+                                cx,
+                                "custom-btn-tetangga",
+                                Button::tonal("Tetangga").styled(),
+                                110.0,
+                            ),
+                        ]),
+                        row(vec![
+                            self.styled_btn(
+                                cx,
+                                "custom-btn-scale-xy",
+                                Button::filled("Scale XY")
+                                    .styled()
+                                    .scale_xy(1.4, 0.75),
+                                110.0,
+                            ),
+                            label("scaleX 1.4 · scaleY 0.75", 12.0, pal.muted),
+                        ]),
+                    ]),
+                ),
+                card(
+                    pal,
+                    "Density & font scale",
+                    false,
+                    self.code_btn(cx, pal, "Button"),
+                    col(vec![
+                        label(
+                            "Density mengubah ukuran layout; font scale hanya teks. Berlaku global lewat tema atau per-komponen.",
+                            12.0,
+                            pal.muted,
+                        ),
+                        row(density_presets),
+                        row(font_presets),
+                        row(vec![
+                            self.styled_btn(
+                                cx,
+                                "custom-btn-density",
+                                Button::filled("Density")
+                                    .styled()
+                                    .density(Density::new(density, font_scale)),
+                                110.0 * density,
+                            ),
+                            label(
+                                format!(
+                                    "tinggi layout {:.0}px · font {:.1}px",
+                                    density_btn.height.unwrap_or(0.0),
+                                    density_btn.font_size
+                                ),
+                                12.0,
+                                pal.muted,
+                            ),
+                        ]),
+                    ]),
+                ),
+            ],
+        )
+    }
+
     fn section_editor_comp(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let pal = self.pal();
         let theme = self.theme.clone();
@@ -6792,6 +7092,7 @@ impl Render for ShowcaseView {
             .child(self.section_data(cx))
             .child(self.section_kolab_diag(cx))
             .child(self.section_material3(cx))
+            .child(self.section_kustomisasi(cx))
             .child(self.section_editor_comp(cx))
             .into_any_element();
         let editor = self.editor_panel(cx);

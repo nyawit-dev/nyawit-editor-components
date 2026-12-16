@@ -8,7 +8,8 @@ Kumpulan **67 komponen UI** framework-agnostic dan **editor kode Rust clean-room
 
 - **67 Komponen Katalog (`nyawit-components`)**: Dasar, Kontrol, Navigasi, Overlay & Pemberitahuan, Data & Input, Kolaborasi & Agen, Diagnostik & Git, serta Komponen Editor Lanjutan.
 - **Mesin Editor (`nyawit-editor` + `nyawit-editor-core`)**: Buffer *Rope*, indeks baris UTF-8, seleksi tunggal/ganda, transaksi undo/redo terstruktur, `Keymap`, dan pewarnaan sintaks (`tree-sitter` opsional atau tokenizer fallback bawaan untuk Rust & JSON).
-- **Tema Hutan (`nyawit-editor-theme`)**: Token warna UI + `SyntaxTheme` untuk **Hutan Malam** (gelap) dan **Hutan Siang** (terang) dengan rasio kontras terjaga.
+- **Tema Hutan (`nyawit-editor-theme`)**: Token warna UI + `SyntaxTheme` untuk **Hutan Malam** (gelap) dan **Hutan Siang** (terang) dengan rasio kontras terjaga, plus `Density` global (density + font scale ala Compose).
+- **Kustomisasi Per-Komponen Dinamis (`nyawit-components::style`)**: seluruh 67 komponen bisa dioverride per-instance ala Material 3 — warna per keadaan, radius per sudut, padding, ukuran, font, elevasi, alpha — lewat `.styled()` builder, lengkap dengan scale visual (`Modifier.scale`: uniform/XY/pivot, layout tidak berubah) dan density/font scale per-komponen. Lihat [docs/kustomisasi.md](docs/kustomisasi.md).
 - **Render Native GPUI (`nyawit-editor-gpui`)**: `ShowcaseView` menggambar seluruh 67 komponen + `CodeEditor` interaktif lengkap (seleksi mouse presisi, gulir minimap & scrollbar, lipat blok, popup pelengkapan, cari/ganti, serta tombol **`</>`** pada tiap komponen untuk melihat contoh kode Rust-nya langsung di editor).
 
 ## Struktur Workspace

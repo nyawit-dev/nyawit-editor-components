@@ -23,6 +23,7 @@ pub mod view;
 
 pub use view::{run_showcase, theme_color, ShowcaseView};
 
+use nyawit_components::style::{ComponentState, ComponentStyle, Padding, ResolvedStyle};
 pub use nyawit_editor::{
     Action, EditorEffect, EditorState, HighlightSpan, KeyCode, KeyEvent, Keymap, Language,
     Position, Selection, Theme, TokenKind,
@@ -134,6 +135,18 @@ impl GpuiEditorAdapter {
         } else if line >= self.scroll_line + self.visible_line_count {
             self.scroll_line = line + 1 - self.visible_line_count;
         }
+    }
+}
+
+/// CodeEditor ikut jalur kustomisasi per-komponen yang sama dengan
+/// katalog: override warna/bentuk/padding/font/scale/density lewat
+/// `adapter.styled()` dari `nyawit_components::StyleExt`.
+impl ComponentStyle for GpuiEditorAdapter {
+    fn base_style(&self, theme: &Theme, _state: ComponentState) -> ResolvedStyle {
+        ResolvedStyle::background(theme)
+            .with_padding(Padding::all(12.0))
+            .with_font_size(13.0)
+            .with_border(Some(theme.border))
     }
 }
 

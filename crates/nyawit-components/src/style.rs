@@ -1,0 +1,1883 @@
+//! Kustomisasi per-komponen dinamis ala Material 3 + scale ala Compose.
+//!
+//! Setiap komponen katalog bisa dibungkus [`Styled`] lewat
+//! [`StyleExt::styled`], lalu disesuaikan per-instance tanpa mengubah
+//! tema global, mirip parameter `colors`/`shape`/`contentPadding`/
+//! `elevation` pada komponen Material 3 di Compose:
+//!
+//! ```rust
+//! use nyawit_components::{Button, ComponentState, StyleExt};
+//! use nyawit_editor_theme::{Color, Theme};
+//!
+//! let theme = Theme::hutan_malam();
+//! let tombol = Button::filled("Simpan")
+//!     .styled()
+//!     .background(Color::rgb(0x7C, 0x3A, 0xED))
+//!     .shape(8.0)
+//!     .height(48.0)
+//!     .scale(1.2);
+//! let gaya = tombol.resolve(&theme, ComponentState::Enabled);
+//! assert_eq!(gaya.background, Color::rgb(0x7C, 0x3A, 0xED));
+//! assert_eq!(gaya.shape.top_left, 8.0);
+//! assert_eq!(gaya.height, Some(48.0));
+//! assert_eq!(gaya.visual_height(48.0), 48.0 * 1.2);
+//! ```
+//!
+//! Dua jenis scale dibedakan tegas seperti di Compose:
+//!
+//! - **Scale visual** ([`Scale`], seperti `Modifier.scale` /
+//!   `graphicsLayer`): hanya gambar akhir yang membesar/mengecil dari
+//!   titik pivot ([`TransformOrigin`]); ukuran layout dan tetangga
+//!   tidak berubah. Hasilnya terbaca lewat
+//!   [`ResolvedStyle::visual_width`]/[`ResolvedStyle::visual_height`]
+//!   dan [`ResolvedStyle::transform_offset`].
+//! - **Density scale** ([`Density`], seperti `LocalDensity`): mengubah
+//!   dp/sp menjadi piksel logis sehingga ukuran layout, padding,
+//!   radius, dan font benar-benar berubah. Diatur global lewat
+//!   `Theme::with_density`/`with_font_scale`, dan bisa dioverride
+//!   per-komponen lewat [`Styled::density`]/[`Styled::font_scale`].
+
+use std::ops::{Deref, DerefMut};
+
+use nyawit_editor_theme::{Color, Theme};
+
+pub use nyawit_editor_theme::Density;
+
+use crate::collab::{
+    AgentMessage, AgentPanel, DiagnosticIndicator, Facepile, GitStatusIndicator, GitStatusSummary,
+    KeybindingDisplay, ParticipantAvatar, PromptInput, ToolCallCard,
+};
+use crate::editor_advanced::{
+    CompletionItem, CompletionPopup, FindReplaceBar, Gutter, HoverPopup, InlineDiagnostics, Minimap,
+};
+use crate::general::{
+    Accordion, Breadcrumb, Image, MarkdownPreview, Pagination, ProgressBar, RadioButton,
+    RadioGroup, SegmentedControl, Slider, Spinner, Splitter, Thumbnail,
+};
+use crate::material3::{
+    geometry, Badge, BottomAppBar, BottomSheet, Card, Carousel, DatePicker, Dialog, ExtendedFab,
+    Fab, NavigationBar, NavigationDrawer, NavigationRail, ProgressIndicator, SearchBar, SearchView,
+    Snackbar, SnackbarHost, TimePicker, TopAppBar,
+};
+use crate::{
+    Avatar, Banner, Button, ButtonState, Callout, Checkbox, Chip, DataTable, Divider, Icon,
+    IconButton, Label, List, Menu, Modal, Notification, Popover, Scrollbar, Tab, TabBar, TextField,
+    Toggle, Tooltip, TreeNode,
+};
+
+/// Keadaan interaksi untuk resolusi warna per-keadaan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ComponentState {
+    #[default]
+    Enabled,
+    Disabled,
+    Hover,
+    Pressed,
+    Selected,
+    Focused,
+}
+
+impl From<ButtonState> for ComponentState {
+    fn from(state: ButtonState) -> Self {
+        match state {
+            ButtonState::Normal => Self::Enabled,
+            ButtonState::Hover => Self::Hover,
+            ButtonState::Pressed => Self::Pressed,
+            ButtonState::Disabled => Self::Disabled,
+        }
+    }
+}
+
+impl From<crate::material3::InteractionState> for ComponentState {
+    fn from(state: crate::material3::InteractionState) -> Self {
+        use crate::material3::InteractionState as S;
+        match state {
+            S::Enabled => Self::Enabled,
+            S::Hover => Self::Hover,
+            S::Focus => Self::Focused,
+            S::Pressed | S::Dragged => Self::Pressed,
+            S::Disabled => Self::Disabled,
+        }
+    }
+}
+
+/// Radius sudut per sudut, dalam dp (sebelum density).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CornerRadius {
+    pub top_left: f32,
+    pub top_right: f32,
+    pub bottom_right: f32,
+    pub bottom_left: f32,
+}
+
+impl CornerRadius {
+    pub const ZERO: Self = Self {
+        top_left: 0.0,
+        top_right: 0.0,
+        bottom_right: 0.0,
+        bottom_left: 0.0,
+    };
+
+    /// Radius sama di keempat sudut.
+    pub const fn all(radius: f32) -> Self {
+        Self {
+            top_left: radius,
+            top_right: radius,
+            bottom_right: radius,
+            bottom_left: radius,
+        }
+    }
+
+    /// Radius per sudut: kiri-atas, kanan-atas, kanan-bawah, kiri-bawah.
+    pub const fn only(top_left: f32, top_right: f32, bottom_right: f32, bottom_left: f32) -> Self {
+        Self {
+            top_left,
+            top_right,
+            bottom_right,
+            bottom_left,
+        }
+    }
+
+    /// Radius hanya sudut atas (mis. bottom sheet).
+    pub const fn top(radius: f32) -> Self {
+        Self::only(radius, radius, 0.0, 0.0)
+    }
+
+    /// Radius hanya sudut bawah.
+    pub const fn bottom(radius: f32) -> Self {
+        Self::only(0.0, 0.0, radius, radius)
+    }
+
+    fn scaled(self, factor: f32) -> Self {
+        Self::only(
+            self.top_left * factor,
+            self.top_right * factor,
+            self.bottom_right * factor,
+            self.bottom_left * factor,
+        )
+    }
+}
+
+/// Padding konten per sisi, dalam dp (sebelum density).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Padding {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl Padding {
+    pub const ZERO: Self = Self {
+        left: 0.0,
+        top: 0.0,
+        right: 0.0,
+        bottom: 0.0,
+    };
+
+    /// Padding sama di keempat sisi.
+    pub const fn all(value: f32) -> Self {
+        Self {
+            left: value,
+            top: value,
+            right: value,
+            bottom: value,
+        }
+    }
+
+    /// Padding horizontal dan vertikal terpisah.
+    pub const fn symmetric(horizontal: f32, vertical: f32) -> Self {
+        Self {
+            left: horizontal,
+            top: vertical,
+            right: horizontal,
+            bottom: vertical,
+        }
+    }
+
+    /// Padding per sisi: kiri, atas, kanan, bawah.
+    pub const fn only(left: f32, top: f32, right: f32, bottom: f32) -> Self {
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    fn scaled(self, factor: f32) -> Self {
+        Self::only(
+            self.left * factor,
+            self.top * factor,
+            self.right * factor,
+            self.bottom * factor,
+        )
+    }
+}
+
+/// Titik pivot scale visual, fraksi 0.0..=1.0 dari ukuran layout,
+/// seperti `TransformOrigin` di Compose.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TransformOrigin {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl TransformOrigin {
+    pub const CENTER: Self = Self { x: 0.5, y: 0.5 };
+    pub const TOP_START: Self = Self { x: 0.0, y: 0.0 };
+    pub const TOP_CENTER: Self = Self { x: 0.5, y: 0.0 };
+    pub const TOP_END: Self = Self { x: 1.0, y: 0.0 };
+    pub const CENTER_START: Self = Self { x: 0.0, y: 0.5 };
+    pub const CENTER_END: Self = Self { x: 1.0, y: 0.5 };
+    pub const BOTTOM_START: Self = Self { x: 0.0, y: 1.0 };
+    pub const BOTTOM_CENTER: Self = Self { x: 0.5, y: 1.0 };
+    pub const BOTTOM_END: Self = Self { x: 1.0, y: 1.0 };
+
+    /// Pivot bebas; nilai dijepit ke 0.0..=1.0.
+    pub fn new(x: f32, y: f32) -> Self {
+        Self {
+            x: x.clamp(0.0, 1.0),
+            y: y.clamp(0.0, 1.0),
+        }
+    }
+}
+
+impl Default for TransformOrigin {
+    fn default() -> Self {
+        Self::CENTER
+    }
+}
+
+/// Scale visual seperti `Modifier.scale`/`graphicsLayer` di Compose:
+/// gambar akhir diskalakan dari pivot, layout tidak berubah.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Scale {
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub origin: TransformOrigin,
+}
+
+impl Scale {
+    pub const IDENTITY: Self = Self {
+        scale_x: 1.0,
+        scale_y: 1.0,
+        origin: TransformOrigin::CENTER,
+    };
+
+    /// Scale seragam kedua sumbu dari tengah.
+    pub fn uniform(scale: f32) -> Self {
+        Self::xy(scale, scale)
+    }
+
+    /// Scale X dan Y terpisah dari tengah.
+    pub fn xy(scale_x: f32, scale_y: f32) -> Self {
+        Self {
+            scale_x: scale_x.max(0.0),
+            scale_y: scale_y.max(0.0),
+            origin: TransformOrigin::CENTER,
+        }
+    }
+
+    /// Scale seragam dari pivot tertentu.
+    pub fn with_origin(scale: f32, origin: TransformOrigin) -> Self {
+        Self {
+            origin,
+            ..Self::uniform(scale)
+        }
+    }
+
+    /// Scale X/Y terpisah dari pivot tertentu.
+    pub fn xy_with_origin(scale_x: f32, scale_y: f32, origin: TransformOrigin) -> Self {
+        Self {
+            origin,
+            ..Self::xy(scale_x, scale_y)
+        }
+    }
+
+    pub fn is_identity(self) -> bool {
+        self.scale_x == 1.0 && self.scale_y == 1.0
+    }
+
+    /// Lebar visual dari lebar layout.
+    pub fn visual_width(self, layout_width: f32) -> f32 {
+        layout_width * self.scale_x
+    }
+
+    /// Tinggi visual dari tinggi layout.
+    pub fn visual_height(self, layout_height: f32) -> f32 {
+        layout_height * self.scale_y
+    }
+
+    /// Geser gambar visual agar pivot tetap di tempatnya:
+    /// `origin * (layout - visual)` per sumbu.
+    pub fn transform_offset(self, layout_width: f32, layout_height: f32) -> (f32, f32) {
+        (
+            self.origin.x * (layout_width - self.visual_width(layout_width)),
+            self.origin.y * (layout_height - self.visual_height(layout_height)),
+        )
+    }
+}
+
+impl Default for Scale {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+/// Override warna satu keadaan; `None` berarti ikut tema/keadaan dasar.
+/// `border: Some(None)` berarti border dihilangkan secara eksplisit.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ComponentColors {
+    pub background: Option<Color>,
+    pub foreground: Option<Color>,
+    pub border: Option<Option<Color>>,
+}
+
+impl ComponentColors {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn background(mut self, color: Color) -> Self {
+        self.background = Some(color);
+        self
+    }
+
+    pub fn foreground(mut self, color: Color) -> Self {
+        self.foreground = Some(color);
+        self
+    }
+
+    pub fn border(mut self, color: Color) -> Self {
+        self.border = Some(Some(color));
+        self
+    }
+
+    pub fn no_border(mut self) -> Self {
+        self.border = Some(None);
+        self
+    }
+
+    fn apply_to(self, style: &mut ResolvedStyle) {
+        if let Some(background) = self.background {
+            style.background = background;
+        }
+        if let Some(foreground) = self.foreground {
+            style.foreground = foreground;
+        }
+        if let Some(border) = self.border {
+            style.border = border;
+        }
+    }
+}
+
+/// Override warna per keadaan, seperti `ButtonColors` di Material 3:
+/// keadaan khusus menimpa `enabled`, yang tidak diisi ikut tema.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct StateColors {
+    pub enabled: ComponentColors,
+    pub disabled: ComponentColors,
+    pub hover: ComponentColors,
+    pub pressed: ComponentColors,
+    pub selected: ComponentColors,
+    pub focused: ComponentColors,
+}
+
+impl StateColors {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn for_state(self, state: ComponentState) -> ComponentColors {
+        match state {
+            ComponentState::Enabled => self.enabled,
+            ComponentState::Disabled => self.disabled,
+            ComponentState::Hover => self.hover,
+            ComponentState::Pressed => self.pressed,
+            ComponentState::Selected => self.selected,
+            ComponentState::Focused => self.focused,
+        }
+    }
+}
+
+/// Override gaya per-instance. Semua field opsional; yang kosong
+/// berarti perilaku bawaan komponen + tema persis seperti semula.
+/// Nilai geometri dalam dp/sp, dikonversi density saat resolusi.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct StyleOverride {
+    pub colors: StateColors,
+    pub shape: Option<CornerRadius>,
+    pub padding: Option<Padding>,
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub font_size: Option<f32>,
+    pub elevation: Option<f32>,
+    pub alpha: Option<f32>,
+    pub scale: Scale,
+    pub density: Option<Density>,
+}
+
+impl StyleOverride {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Apakah override ini kosong (perilaku bawaan persis).
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn colors(mut self, colors: StateColors) -> Self {
+        self.colors = colors;
+        self
+    }
+
+    /// Warna latar keadaan enabled.
+    pub fn background(mut self, color: Color) -> Self {
+        self.colors.enabled.background = Some(color);
+        self
+    }
+
+    /// Warna teks/ikon keadaan enabled.
+    pub fn foreground(mut self, color: Color) -> Self {
+        self.colors.enabled.foreground = Some(color);
+        self
+    }
+
+    /// Warna border keadaan enabled.
+    pub fn border(mut self, color: Color) -> Self {
+        self.colors.enabled.border = Some(Some(color));
+        self
+    }
+
+    /// Hilangkan border secara eksplisit.
+    pub fn no_border(mut self) -> Self {
+        self.colors.enabled.border = Some(None);
+        self
+    }
+
+    pub fn disabled_background(mut self, color: Color) -> Self {
+        self.colors.disabled.background = Some(color);
+        self
+    }
+
+    pub fn disabled_foreground(mut self, color: Color) -> Self {
+        self.colors.disabled.foreground = Some(color);
+        self
+    }
+
+    pub fn hover_background(mut self, color: Color) -> Self {
+        self.colors.hover.background = Some(color);
+        self
+    }
+
+    pub fn hover_foreground(mut self, color: Color) -> Self {
+        self.colors.hover.foreground = Some(color);
+        self
+    }
+
+    pub fn pressed_background(mut self, color: Color) -> Self {
+        self.colors.pressed.background = Some(color);
+        self
+    }
+
+    pub fn pressed_foreground(mut self, color: Color) -> Self {
+        self.colors.pressed.foreground = Some(color);
+        self
+    }
+
+    pub fn selected_background(mut self, color: Color) -> Self {
+        self.colors.selected.background = Some(color);
+        self
+    }
+
+    pub fn selected_foreground(mut self, color: Color) -> Self {
+        self.colors.selected.foreground = Some(color);
+        self
+    }
+
+    /// Radius sudut sama di keempat sudut (dp).
+    pub fn shape(mut self, radius: f32) -> Self {
+        self.shape = Some(CornerRadius::all(radius));
+        self
+    }
+
+    /// Radius per sudut (dp).
+    pub fn corners(mut self, corners: CornerRadius) -> Self {
+        self.shape = Some(corners);
+        self
+    }
+
+    /// Padding konten sama di keempat sisi (dp).
+    pub fn padding(mut self, value: f32) -> Self {
+        self.padding = Some(Padding::all(value));
+        self
+    }
+
+    /// Padding konten per sisi (dp).
+    pub fn content_padding(mut self, padding: Padding) -> Self {
+        self.padding = Some(padding);
+        self
+    }
+
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = Some(height);
+        self
+    }
+
+    /// Lebar dan tinggi sekaligus (dp).
+    pub fn size(mut self, width: f32, height: f32) -> Self {
+        self.width = Some(width);
+        self.height = Some(height);
+        self
+    }
+
+    pub fn font_size(mut self, font_size: f32) -> Self {
+        self.font_size = Some(font_size);
+        self
+    }
+
+    /// Elevasi/bayangan (dp); 0 berarti tanpa bayangan.
+    pub fn elevation(mut self, elevation: f32) -> Self {
+        self.elevation = Some(elevation);
+        self
+    }
+
+    /// Opasitas keseluruhan 0.0..=1.0.
+    pub fn alpha(mut self, alpha: f32) -> Self {
+        self.alpha = Some(alpha.clamp(0.0, 1.0));
+        self
+    }
+
+    /// Scale visual seragam dari tengah (layout tidak berubah).
+    pub fn scale(mut self, scale: f32) -> Self {
+        self.scale = Scale::uniform(scale);
+        self
+    }
+
+    /// Scale visual X/Y terpisah dari tengah.
+    pub fn scale_xy(mut self, scale_x: f32, scale_y: f32) -> Self {
+        self.scale = Scale::xy(scale_x, scale_y);
+        self
+    }
+
+    /// Scale visual seragam dari pivot tertentu.
+    pub fn scale_with_origin(mut self, scale: f32, origin: TransformOrigin) -> Self {
+        self.scale = Scale::with_origin(scale, origin);
+        self
+    }
+
+    /// Scale visual lengkap.
+    pub fn scale_transform(mut self, scale: Scale) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    /// Override density layout per-komponen (mengubah ukuran layout).
+    pub fn density(mut self, density: Density) -> Self {
+        self.density = Some(density);
+        self
+    }
+
+    /// Override faktor density saja; font scale ikut tema.
+    pub fn density_factor(mut self, factor: f32) -> Self {
+        let base = self.density.unwrap_or_default();
+        self.density = Some(base.with_density(factor));
+        self
+    }
+
+    /// Override font scale saja; density ikut tema saat resolusi
+    /// bila belum diatur per-komponen.
+    pub fn font_scale(mut self, font_scale: f32) -> Self {
+        let base = self.density.unwrap_or_default();
+        self.density = Some(base.with_font_scale(font_scale));
+        self
+    }
+
+    /// Gabungkan override ini di atas gaya dasar komponen untuk satu
+    /// keadaan, dengan density tema sebagai cadangan. Nilai geometri
+    /// hasil akhir dalam piksel logis (sudah dikali density).
+    pub fn apply(
+        &self,
+        base: ResolvedStyle,
+        state: ComponentState,
+        theme_density: Density,
+    ) -> ResolvedStyle {
+        let density = self.density.unwrap_or(theme_density);
+        let mut style = base;
+        self.colors.enabled.apply_to(&mut style);
+        if state != ComponentState::Enabled {
+            self.colors.for_state(state).apply_to(&mut style);
+        }
+        if let Some(shape) = self.shape {
+            style.shape = shape;
+        }
+        if let Some(padding) = self.padding {
+            style.padding = padding;
+        }
+        if let Some(width) = self.width {
+            style.width = Some(width);
+        }
+        if let Some(height) = self.height {
+            style.height = Some(height);
+        }
+        if let Some(font_size) = self.font_size {
+            style.font_size = font_size;
+        }
+        if let Some(elevation) = self.elevation {
+            style.elevation = elevation;
+        }
+        if let Some(alpha) = self.alpha {
+            style.alpha = alpha.clamp(0.0, 1.0);
+        }
+        style.scale = self.scale;
+        style.density = density;
+        style.shape = style.shape.scaled(density.density);
+        style.padding = style.padding.scaled(density.density);
+        style.width = style.width.map(|value| density.dp(value));
+        style.height = style.height.map(|value| density.dp(value));
+        style.font_size = density.sp(style.font_size);
+        style.elevation = density.dp(style.elevation);
+        style
+    }
+}
+
+/// Gaya akhir hasil resolusi tema + komponen + override.
+/// Geometri dalam piksel logis; `scale` adalah scale visual terpisah.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResolvedStyle {
+    pub background: Color,
+    pub foreground: Color,
+    pub border: Option<Color>,
+    pub shape: CornerRadius,
+    pub padding: Padding,
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub font_size: f32,
+    pub elevation: f32,
+    pub alpha: f32,
+    pub scale: Scale,
+    pub density: Density,
+}
+
+impl ResolvedStyle {
+    /// Gaya dasar dari dua warna; geometri bawaan netral.
+    pub fn new(background: Color, foreground: Color) -> Self {
+        Self {
+            background,
+            foreground,
+            border: None,
+            shape: CornerRadius::ZERO,
+            padding: Padding::ZERO,
+            width: None,
+            height: None,
+            font_size: 13.0,
+            elevation: 0.0,
+            alpha: 1.0,
+            scale: Scale::IDENTITY,
+            density: Density::DEFAULT,
+        }
+    }
+
+    /// Permukaan panel tema (latar `current_line`, teks `foreground`).
+    pub fn surface(theme: &Theme) -> Self {
+        Self::new(theme.current_line, theme.foreground)
+    }
+
+    /// Latar aplikasi tema.
+    pub fn background(theme: &Theme) -> Self {
+        Self::new(theme.background, theme.foreground)
+    }
+
+    /// Wadah tonal primer tema.
+    pub fn container(theme: &Theme) -> Self {
+        Self::new(theme.primary_container, theme.on_primary_container)
+    }
+
+    /// Aksen primer tema.
+    pub fn primary(theme: &Theme) -> Self {
+        Self::new(theme.primary, theme.on_primary)
+    }
+
+    pub fn with_shape(mut self, shape: CornerRadius) -> Self {
+        self.shape = shape;
+        self
+    }
+
+    pub fn with_padding(mut self, padding: Padding) -> Self {
+        self.padding = padding;
+        self
+    }
+
+    pub fn with_height(mut self, height: f32) -> Self {
+        self.height = Some(height);
+        self
+    }
+
+    pub fn with_width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    pub fn with_font_size(mut self, font_size: f32) -> Self {
+        self.font_size = font_size;
+        self
+    }
+
+    pub fn with_elevation(mut self, elevation: f32) -> Self {
+        self.elevation = elevation;
+        self
+    }
+
+    pub fn with_border(mut self, border: Option<Color>) -> Self {
+        self.border = border;
+        self
+    }
+
+    /// Apakah elevasi menghasilkan bayangan.
+    pub fn has_shadow(&self) -> bool {
+        self.elevation > 0.0
+    }
+
+    /// Warna latar setelah alpha keseluruhan diterapkan.
+    pub fn background_with_alpha(&self) -> Color {
+        apply_alpha(self.background, self.alpha)
+    }
+
+    /// Warna teks/ikon setelah alpha keseluruhan diterapkan.
+    pub fn foreground_with_alpha(&self) -> Color {
+        apply_alpha(self.foreground, self.alpha)
+    }
+
+    /// Lebar visual (setelah scale visual) dari lebar layout.
+    pub fn visual_width(&self, layout_width: f32) -> f32 {
+        self.scale.visual_width(layout_width)
+    }
+
+    /// Tinggi visual (setelah scale visual) dari tinggi layout.
+    pub fn visual_height(&self, layout_height: f32) -> f32 {
+        self.scale.visual_height(layout_height)
+    }
+
+    /// Ukuran visual dari ukuran layout.
+    pub fn visual_size(&self, layout_width: f32, layout_height: f32) -> (f32, f32) {
+        (
+            self.visual_width(layout_width),
+            self.visual_height(layout_height),
+        )
+    }
+
+    /// Geser gambar visual agar pivot scale tetap di tempatnya.
+    pub fn transform_offset(&self, layout_width: f32, layout_height: f32) -> (f32, f32) {
+        self.scale.transform_offset(layout_width, layout_height)
+    }
+}
+
+fn apply_alpha(color: Color, alpha: f32) -> Color {
+    let scaled = (f32::from(color.a) * alpha.clamp(0.0, 1.0)).round() as u8;
+    color.with_alpha(scaled)
+}
+
+/// Komponen yang punya gaya dasar dari tema untuk dioverride.
+/// Diimplementasikan seluruh katalog 67 komponen.
+pub trait ComponentStyle {
+    /// Gaya bawaan komponen ini pada tema + keadaan tertentu,
+    /// geometri dalam dp/sp sebelum density.
+    fn base_style(&self, theme: &Theme, state: ComponentState) -> ResolvedStyle;
+
+    /// Gaya akhir: dasar komponen digabung override per-instance.
+    fn resolved_style(
+        &self,
+        theme: &Theme,
+        state: ComponentState,
+        style_override: &StyleOverride,
+    ) -> ResolvedStyle {
+        style_override.apply(self.base_style(theme, state), state, theme.density)
+    }
+}
+
+/// Komponen + override gaya per-instance, seperti parameter
+/// `colors`/`shape`/`modifier` pada komponen Material 3 Compose.
+/// Mengakses field/metode komponen tetap bisa lewat `Deref`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Styled<T> {
+    pub component: T,
+    pub style: StyleOverride,
+}
+
+impl<T> Styled<T> {
+    pub fn new(component: T) -> Self {
+        Self {
+            component,
+            style: StyleOverride::default(),
+        }
+    }
+
+    pub fn with_style(component: T, style: StyleOverride) -> Self {
+        Self { component, style }
+    }
+
+    /// Lepaskan bungkus, kembalikan komponen aslinya.
+    pub fn into_inner(self) -> T {
+        self.component
+    }
+
+    fn map_style(mut self, edit: impl FnOnce(StyleOverride) -> StyleOverride) -> Self {
+        self.style = edit(self.style);
+        self
+    }
+
+    pub fn colors(self, colors: StateColors) -> Self {
+        self.map_style(|style| style.colors(colors))
+    }
+
+    pub fn background(self, color: Color) -> Self {
+        self.map_style(|style| style.background(color))
+    }
+
+    pub fn foreground(self, color: Color) -> Self {
+        self.map_style(|style| style.foreground(color))
+    }
+
+    pub fn border(self, color: Color) -> Self {
+        self.map_style(|style| style.border(color))
+    }
+
+    pub fn no_border(self) -> Self {
+        self.map_style(StyleOverride::no_border)
+    }
+
+    pub fn disabled_background(self, color: Color) -> Self {
+        self.map_style(|style| style.disabled_background(color))
+    }
+
+    pub fn disabled_foreground(self, color: Color) -> Self {
+        self.map_style(|style| style.disabled_foreground(color))
+    }
+
+    pub fn hover_background(self, color: Color) -> Self {
+        self.map_style(|style| style.hover_background(color))
+    }
+
+    pub fn hover_foreground(self, color: Color) -> Self {
+        self.map_style(|style| style.hover_foreground(color))
+    }
+
+    pub fn pressed_background(self, color: Color) -> Self {
+        self.map_style(|style| style.pressed_background(color))
+    }
+
+    pub fn pressed_foreground(self, color: Color) -> Self {
+        self.map_style(|style| style.pressed_foreground(color))
+    }
+
+    pub fn selected_background(self, color: Color) -> Self {
+        self.map_style(|style| style.selected_background(color))
+    }
+
+    pub fn selected_foreground(self, color: Color) -> Self {
+        self.map_style(|style| style.selected_foreground(color))
+    }
+
+    pub fn shape(self, radius: f32) -> Self {
+        self.map_style(|style| style.shape(radius))
+    }
+
+    pub fn corners(self, corners: CornerRadius) -> Self {
+        self.map_style(|style| style.corners(corners))
+    }
+
+    pub fn padding(self, value: f32) -> Self {
+        self.map_style(|style| style.padding(value))
+    }
+
+    pub fn content_padding(self, padding: Padding) -> Self {
+        self.map_style(|style| style.content_padding(padding))
+    }
+
+    pub fn width(self, width: f32) -> Self {
+        self.map_style(|style| style.width(width))
+    }
+
+    pub fn height(self, height: f32) -> Self {
+        self.map_style(|style| style.height(height))
+    }
+
+    pub fn size(self, width: f32, height: f32) -> Self {
+        self.map_style(|style| style.size(width, height))
+    }
+
+    pub fn font_size(self, font_size: f32) -> Self {
+        self.map_style(|style| style.font_size(font_size))
+    }
+
+    pub fn elevation(self, elevation: f32) -> Self {
+        self.map_style(|style| style.elevation(elevation))
+    }
+
+    pub fn alpha(self, alpha: f32) -> Self {
+        self.map_style(|style| style.alpha(alpha))
+    }
+
+    /// Scale visual seragam dari tengah; layout tidak berubah.
+    pub fn scale(self, scale: f32) -> Self {
+        self.map_style(|style| style.scale(scale))
+    }
+
+    /// Scale visual X/Y terpisah dari tengah.
+    pub fn scale_xy(self, scale_x: f32, scale_y: f32) -> Self {
+        self.map_style(|style| style.scale_xy(scale_x, scale_y))
+    }
+
+    /// Scale visual seragam dari pivot tertentu.
+    pub fn scale_with_origin(self, scale: f32, origin: TransformOrigin) -> Self {
+        self.map_style(|style| style.scale_with_origin(scale, origin))
+    }
+
+    pub fn scale_transform(self, scale: Scale) -> Self {
+        self.map_style(|style| style.scale_transform(scale))
+    }
+
+    /// Density layout per-komponen; mengubah ukuran layout.
+    pub fn density(self, density: Density) -> Self {
+        self.map_style(|style| style.density(density))
+    }
+
+    pub fn density_factor(self, factor: f32) -> Self {
+        self.map_style(|style| style.density_factor(factor))
+    }
+
+    pub fn font_scale(self, font_scale: f32) -> Self {
+        self.map_style(|style| style.font_scale(font_scale))
+    }
+}
+
+impl<T: ComponentStyle> Styled<T> {
+    /// Resolusi gaya akhir untuk tema + keadaan tertentu.
+    pub fn resolve(&self, theme: &Theme, state: ComponentState) -> ResolvedStyle {
+        self.component.resolved_style(theme, state, &self.style)
+    }
+}
+
+impl<T> Deref for Styled<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.component
+    }
+}
+
+impl<T> DerefMut for Styled<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.component
+    }
+}
+
+/// Pintu masuk kustomisasi untuk semua komponen katalog:
+/// `komponen.styled().background(...).scale(...)`.
+pub trait StyleExt: ComponentStyle + Sized {
+    fn styled(self) -> Styled<Self> {
+        Styled::new(self)
+    }
+
+    fn with_style(self, style: StyleOverride) -> Styled<Self> {
+        Styled::with_style(self, style)
+    }
+}
+
+impl<T: ComponentStyle> StyleExt for T {}
+
+macro_rules! impl_component_style {
+    ($($type:ty => $body:expr);* $(;)?) => {
+        $(
+            impl ComponentStyle for $type {
+                fn base_style(&self, theme: &Theme, state: ComponentState) -> ResolvedStyle {
+                    let _ = state;
+                    #[allow(clippy::redundant_closure_call)]
+                    ($body)(self, theme, state)
+                }
+            }
+        )*
+    };
+}
+
+fn disabled_dim(style: ResolvedStyle, theme: &Theme, state: ComponentState) -> ResolvedStyle {
+    if state == ComponentState::Disabled {
+        ResolvedStyle {
+            background: theme.foreground.with_alpha(31),
+            foreground: theme.foreground.with_alpha(97),
+            elevation: 0.0,
+            ..style
+        }
+    } else {
+        style
+    }
+}
+
+impl_component_style! {
+    Label => |this: &Label, theme: &Theme, _state| {
+        let foreground = if this.muted { theme.syntax.comment } else { this.tone.color(theme) };
+        ResolvedStyle::new(theme.background.with_alpha(0), foreground)
+            .with_font_size(this.size.font_size())
+            .with_height(this.size.height())
+    };
+    Icon => |this: &Icon, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.background.with_alpha(0), theme.foreground)
+            .with_font_size(this.size.font_size())
+            .with_width(this.size.height())
+            .with_height(this.size.height())
+    };
+    Divider => |_this: &Divider, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.border, theme.border).with_height(1.0)
+    };
+    Avatar => |_this: &Avatar, theme: &Theme, _state| {
+        ResolvedStyle::container(theme)
+            .with_shape(CornerRadius::all(20.0))
+            .with_width(40.0)
+            .with_height(40.0)
+            .with_font_size(14.0)
+    };
+    Chip => |this: &Chip, theme: &Theme, state| {
+        disabled_dim(
+            ResolvedStyle::new(theme.surface_variant, this.tone.color(theme))
+                .with_shape(CornerRadius::all(geometry::CHIP_RADIUS))
+                .with_padding(Padding::symmetric(12.0, 6.0))
+                .with_height(geometry::CHIP_HEIGHT)
+                .with_font_size(13.0)
+                .with_border(Some(theme.border)),
+            theme,
+            state,
+        )
+    };
+    IconButton => |this: &IconButton, theme: &Theme, state| {
+        let state = if this.disabled { ComponentState::Disabled } else { state };
+        disabled_dim(
+            ResolvedStyle::new(theme.background.with_alpha(0), theme.foreground)
+                .with_shape(CornerRadius::all(geometry::ICON_BUTTON_SIZE / 2.0))
+                .with_width(geometry::ICON_BUTTON_SIZE)
+                .with_height(geometry::ICON_BUTTON_SIZE)
+                .with_font_size(geometry::ICON_SIZE),
+            theme,
+            state,
+        )
+    };
+    Toggle => |this: &Toggle, theme: &Theme, state| {
+        let state = if this.disabled { ComponentState::Disabled } else { state };
+        let (background, foreground) = if this.on {
+            (theme.primary, theme.on_primary)
+        } else {
+            (theme.surface_variant, theme.foreground)
+        };
+        disabled_dim(
+            ResolvedStyle::new(background, foreground)
+                .with_shape(CornerRadius::all(geometry::SWITCH_TRACK_H / 2.0))
+                .with_width(geometry::SWITCH_TRACK_W)
+                .with_height(geometry::SWITCH_TRACK_H)
+                .with_border(Some(theme.border)),
+            theme,
+            state,
+        )
+    };
+    Checkbox => |this: &Checkbox, theme: &Theme, state| {
+        let state = if this.disabled { ComponentState::Disabled } else { state };
+        let (background, foreground) = if this.checked || this.indeterminate {
+            (theme.primary, theme.on_primary)
+        } else {
+            (theme.background.with_alpha(0), theme.foreground)
+        };
+        disabled_dim(
+            ResolvedStyle::new(background, foreground)
+                .with_shape(CornerRadius::all(geometry::CHECKBOX_RADIUS))
+                .with_width(geometry::CHECKBOX_SIZE)
+                .with_height(geometry::CHECKBOX_SIZE)
+                .with_font_size(13.0)
+                .with_border(Some(theme.foreground)),
+            theme,
+            state,
+        )
+    };
+    Tooltip => |_this: &Tooltip, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.foreground, theme.background)
+            .with_shape(CornerRadius::all(geometry::TOOLTIP_RADIUS))
+            .with_padding(Padding::symmetric(8.0, 4.0))
+            .with_font_size(12.0)
+            .with_elevation(2.0)
+    };
+    Tab => |_this: &Tab, theme: &Theme, state| {
+        let foreground = if state == ComponentState::Selected {
+            theme.primary
+        } else {
+            theme.foreground
+        };
+        ResolvedStyle::new(theme.background.with_alpha(0), foreground)
+            .with_padding(Padding::symmetric(16.0, 12.0))
+            .with_height(geometry::TAB_HEIGHT)
+            .with_font_size(14.0)
+    };
+    TabBar => |_this: &TabBar, theme: &Theme, _state| {
+        ResolvedStyle::background(theme)
+            .with_height(geometry::TAB_HEIGHT)
+            .with_font_size(14.0)
+            .with_border(Some(theme.border))
+    };
+    List => |_this: &List, theme: &Theme, _state| {
+        ResolvedStyle::background(theme)
+            .with_padding(Padding::symmetric(16.0, 8.0))
+            .with_font_size(14.0)
+    };
+    TreeNode => |_this: &TreeNode, theme: &Theme, state| {
+        let background = if state == ComponentState::Selected {
+            theme.primary_container
+        } else {
+            theme.background.with_alpha(0)
+        };
+        ResolvedStyle::new(background, theme.foreground)
+            .with_shape(CornerRadius::all(4.0))
+            .with_padding(Padding::symmetric(8.0, 4.0))
+            .with_height(28.0)
+            .with_font_size(13.0)
+    };
+    Scrollbar => |_this: &Scrollbar, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.border, theme.foreground)
+            .with_shape(CornerRadius::all(4.0))
+            .with_width(8.0)
+    };
+    Menu => |_this: &Menu, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_shape(CornerRadius::all(geometry::MENU_RADIUS))
+            .with_padding(Padding::symmetric(0.0, 8.0))
+            .with_font_size(14.0)
+            .with_elevation(3.0)
+            .with_border(Some(theme.border))
+    };
+    Popover => |_this: &Popover, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_shape(CornerRadius::all(12.0))
+            .with_padding(Padding::all(16.0))
+            .with_font_size(14.0)
+            .with_elevation(3.0)
+            .with_border(Some(theme.border))
+    };
+    Modal => |_this: &Modal, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_shape(CornerRadius::all(geometry::DIALOG_RADIUS))
+            .with_padding(Padding::all(24.0))
+            .with_font_size(14.0)
+            .with_elevation(6.0)
+    };
+    Notification => |this: &Notification, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_shape(CornerRadius::all(12.0))
+            .with_padding(Padding::all(16.0))
+            .with_font_size(14.0)
+            .with_elevation(3.0)
+            .with_border(Some(this.tone.color(theme)))
+    };
+    Banner => |this: &Banner, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.primary_container, this.tone.color(theme))
+            .with_padding(Padding::symmetric(16.0, 12.0))
+            .with_font_size(14.0)
+    };
+    Callout => |this: &Callout, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_shape(CornerRadius::all(8.0))
+            .with_padding(Padding::all(12.0))
+            .with_font_size(13.0)
+            .with_border(Some(this.tone.color(theme)))
+    };
+    DataTable => |_this: &DataTable, theme: &Theme, _state| {
+        ResolvedStyle::background(theme)
+            .with_padding(Padding::symmetric(16.0, 8.0))
+            .with_font_size(13.0)
+            .with_border(Some(theme.border))
+    };
+    TextField => |this: &TextField, theme: &Theme, state| {
+        let state = if this.disabled { ComponentState::Disabled } else { state };
+        let border = if this.error.is_some() {
+            theme.syntax.error
+        } else if state == ComponentState::Focused {
+            theme.primary
+        } else {
+            theme.border
+        };
+        disabled_dim(
+            ResolvedStyle::new(theme.surface_variant, theme.foreground)
+                .with_shape(CornerRadius::only(4.0, 4.0, 0.0, 0.0))
+                .with_padding(Padding::symmetric(16.0, 8.0))
+                .with_height(geometry::TEXT_FIELD_HEIGHT)
+                .with_font_size(16.0)
+                .with_border(Some(border)),
+            theme,
+            state,
+        )
+    };
+    ProgressBar => |_this: &ProgressBar, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.surface_variant, theme.primary)
+            .with_shape(CornerRadius::all(geometry::PROGRESS_TRACK / 2.0))
+            .with_height(geometry::PROGRESS_TRACK)
+    };
+    Spinner => |_this: &Spinner, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.background.with_alpha(0), theme.primary)
+            .with_width(geometry::ICON_SIZE)
+            .with_height(geometry::ICON_SIZE)
+    };
+    Slider => |this: &Slider, theme: &Theme, state| {
+        let state = if this.disabled { ComponentState::Disabled } else { state };
+        disabled_dim(
+            ResolvedStyle::new(theme.surface_variant, theme.primary)
+                .with_shape(CornerRadius::all(geometry::SLIDER_TRACK / 2.0))
+                .with_height(geometry::TOUCH_TARGET)
+                .with_font_size(12.0),
+            theme,
+            state,
+        )
+    };
+    RadioButton => |this: &RadioButton, theme: &Theme, state| {
+        let state = if this.disabled { ComponentState::Disabled } else { state };
+        let foreground = if state == ComponentState::Selected { theme.primary } else { theme.foreground };
+        disabled_dim(
+            ResolvedStyle::new(theme.background.with_alpha(0), foreground)
+                .with_shape(CornerRadius::all(geometry::RADIO_SIZE / 2.0))
+                .with_width(geometry::RADIO_SIZE)
+                .with_height(geometry::RADIO_SIZE)
+                .with_font_size(14.0),
+            theme,
+            state,
+        )
+    };
+    RadioGroup => |_this: &RadioGroup, theme: &Theme, _state| {
+        ResolvedStyle::background(theme).with_font_size(14.0)
+    };
+    SegmentedControl => |_this: &SegmentedControl, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.background.with_alpha(0), theme.foreground)
+            .with_shape(CornerRadius::all(geometry::SEGMENTED_RADIUS))
+            .with_height(geometry::SEGMENTED_HEIGHT)
+            .with_font_size(14.0)
+            .with_border(Some(theme.border))
+    };
+    Breadcrumb => |_this: &Breadcrumb, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.background.with_alpha(0), theme.foreground)
+            .with_font_size(14.0)
+            .with_height(32.0)
+    };
+    Pagination => |_this: &Pagination, theme: &Theme, _state| {
+        ResolvedStyle::background(theme)
+            .with_shape(CornerRadius::all(20.0))
+            .with_font_size(14.0)
+            .with_height(40.0)
+    };
+    Accordion => |_this: &Accordion, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_shape(CornerRadius::all(12.0))
+            .with_padding(Padding::all(16.0))
+            .with_font_size(14.0)
+            .with_border(Some(theme.border))
+    };
+    Splitter => |_this: &Splitter, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.border, theme.foreground).with_width(4.0)
+    };
+    Image => |_this: &Image, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme).with_shape(CornerRadius::all(12.0))
+    };
+    Thumbnail => |_this: &Thumbnail, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_shape(CornerRadius::all(8.0))
+            .with_width(96.0)
+            .with_height(96.0)
+    };
+    MarkdownPreview => |_this: &MarkdownPreview, theme: &Theme, _state| {
+        ResolvedStyle::background(theme)
+            .with_padding(Padding::all(16.0))
+            .with_font_size(14.0)
+    };
+    Facepile => |_this: &Facepile, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.background.with_alpha(0), theme.foreground)
+            .with_height(32.0)
+            .with_font_size(12.0)
+    };
+    ParticipantAvatar => |_this: &ParticipantAvatar, theme: &Theme, _state| {
+        ResolvedStyle::container(theme)
+            .with_shape(CornerRadius::all(16.0))
+            .with_width(32.0)
+            .with_height(32.0)
+            .with_font_size(12.0)
+    };
+    AgentPanel => |_this: &AgentPanel, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_padding(Padding::all(12.0))
+            .with_font_size(13.0)
+            .with_border(Some(theme.border))
+    };
+    PromptInput => |_this: &PromptInput, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.surface_variant, theme.foreground)
+            .with_shape(CornerRadius::all(16.0))
+            .with_padding(Padding::symmetric(16.0, 12.0))
+            .with_font_size(14.0)
+            .with_border(Some(theme.border))
+    };
+    ToolCallCard => |_this: &ToolCallCard, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_shape(CornerRadius::all(8.0))
+            .with_padding(Padding::all(12.0))
+            .with_font_size(12.0)
+            .with_border(Some(theme.border))
+    };
+    AgentMessage => |_this: &AgentMessage, theme: &Theme, _state| {
+        ResolvedStyle::background(theme)
+            .with_padding(Padding::symmetric(12.0, 8.0))
+            .with_font_size(13.0)
+    };
+    KeybindingDisplay => |_this: &KeybindingDisplay, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.surface_variant, theme.foreground)
+            .with_shape(CornerRadius::all(4.0))
+            .with_padding(Padding::symmetric(6.0, 2.0))
+            .with_font_size(12.0)
+            .with_border(Some(theme.border))
+    };
+    DiagnosticIndicator => |_this: &DiagnosticIndicator, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.background.with_alpha(0), theme.syntax.error)
+            .with_font_size(12.0)
+            .with_height(20.0)
+    };
+    GitStatusIndicator => |_this: &GitStatusIndicator, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.background.with_alpha(0), theme.accent)
+            .with_font_size(12.0)
+            .with_height(20.0)
+    };
+    GitStatusSummary => |_this: &GitStatusSummary, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_padding(Padding::symmetric(12.0, 8.0))
+            .with_font_size(12.0)
+    };
+    Gutter => |_this: &Gutter, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.gutter_background, theme.line_number)
+            .with_padding(Padding::symmetric(8.0, 0.0))
+            .with_font_size(12.0)
+    };
+    Minimap => |_this: &Minimap, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.gutter_background, theme.foreground)
+            .with_width(80.0)
+            .with_font_size(4.0)
+    };
+    InlineDiagnostics => |_this: &InlineDiagnostics, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.background.with_alpha(0), theme.syntax.error)
+            .with_font_size(12.0)
+    };
+    CompletionPopup => |_this: &CompletionPopup, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_shape(CornerRadius::all(8.0))
+            .with_padding(Padding::symmetric(0.0, 4.0))
+            .with_font_size(13.0)
+            .with_elevation(3.0)
+            .with_border(Some(theme.border))
+    };
+    CompletionItem => |_this: &CompletionItem, theme: &Theme, state| {
+        let background = if state == ComponentState::Selected {
+            theme.primary_container
+        } else {
+            theme.background.with_alpha(0)
+        };
+        ResolvedStyle::new(background, theme.foreground)
+            .with_padding(Padding::symmetric(12.0, 6.0))
+            .with_height(28.0)
+            .with_font_size(13.0)
+    };
+    HoverPopup => |_this: &HoverPopup, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_shape(CornerRadius::all(8.0))
+            .with_padding(Padding::all(12.0))
+            .with_font_size(13.0)
+            .with_elevation(3.0)
+            .with_border(Some(theme.border))
+    };
+    FindReplaceBar => |_this: &FindReplaceBar, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_shape(CornerRadius::all(8.0))
+            .with_padding(Padding::symmetric(12.0, 8.0))
+            .with_font_size(13.0)
+            .with_elevation(2.0)
+            .with_border(Some(theme.border))
+    };
+    Badge => |this: &Badge, theme: &Theme, _state| {
+        ResolvedStyle::new(this.background(theme), Color::rgb(0xEB, 0xEA, 0xEA))
+            .with_shape(CornerRadius::all(this.height() / 2.0))
+            .with_width(this.width())
+            .with_height(this.height())
+            .with_font_size(11.0)
+    };
+    Fab => |this: &Fab, theme: &Theme, state| {
+        let (background, foreground) = this.colors(theme);
+        disabled_dim(
+            ResolvedStyle::new(background, foreground)
+                .with_shape(CornerRadius::all(this.size.radius()))
+                .with_width(this.size.diameter())
+                .with_height(this.size.diameter())
+                .with_font_size(24.0)
+                .with_elevation(3.0),
+            theme,
+            state,
+        )
+    };
+    ExtendedFab => |this: &ExtendedFab, theme: &Theme, state| {
+        disabled_dim(
+            ResolvedStyle::container(theme)
+                .with_shape(CornerRadius::all(geometry::FAB_RADIUS))
+                .with_padding(Padding::symmetric(20.0, 0.0))
+                .with_height(this.height())
+                .with_font_size(14.0)
+                .with_elevation(3.0),
+            theme,
+            state,
+        )
+    };
+    Card => |this: &Card, theme: &Theme, state| {
+        let state = if this.disabled { ComponentState::Disabled } else { state };
+        let (background, border) = this.colors(theme);
+        disabled_dim(
+            ResolvedStyle::new(background, theme.foreground)
+                .with_shape(CornerRadius::all(geometry::CARD_RADIUS))
+                .with_padding(Padding::all(geometry::CARD_PADDING))
+                .with_font_size(14.0)
+                .with_elevation(if border.is_some() { 0.0 } else { 1.0 })
+                .with_border(border),
+            theme,
+            state,
+        )
+    };
+    NavigationBar => |_this: &NavigationBar, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_height(geometry::NAV_BAR_HEIGHT)
+            .with_font_size(12.0)
+    };
+    NavigationRail => |_this: &NavigationRail, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_width(geometry::NAV_RAIL_WIDTH)
+            .with_font_size(12.0)
+    };
+    NavigationDrawer => |this: &NavigationDrawer, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_shape(CornerRadius::only(0.0, 16.0, 16.0, 0.0))
+            .with_padding(Padding::symmetric(12.0, 12.0))
+            .with_width(this.width())
+            .with_font_size(14.0)
+            .with_elevation(1.0)
+    };
+    TopAppBar => |this: &TopAppBar, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_padding(Padding::symmetric(16.0, 0.0))
+            .with_height(this.variant.height())
+            .with_font_size(22.0)
+    };
+    BottomAppBar => |_this: &BottomAppBar, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_padding(Padding::symmetric(16.0, 0.0))
+            .with_height(geometry::BOTTOM_APP_BAR_HEIGHT)
+            .with_font_size(14.0)
+    };
+    SearchBar => |_this: &SearchBar, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.surface_variant, theme.foreground)
+            .with_shape(CornerRadius::all(geometry::SEARCH_BAR_HEIGHT / 2.0))
+            .with_padding(Padding::symmetric(16.0, 0.0))
+            .with_height(geometry::SEARCH_BAR_HEIGHT)
+            .with_font_size(16.0)
+            .with_elevation(1.0)
+    };
+    SearchView => |_this: &SearchView, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_shape(CornerRadius::all(geometry::SEARCH_BAR_HEIGHT / 2.0))
+            .with_padding(Padding::all(16.0))
+            .with_font_size(16.0)
+            .with_elevation(2.0)
+    };
+    Dialog => |_this: &Dialog, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_shape(CornerRadius::all(geometry::DIALOG_RADIUS))
+            .with_padding(Padding::all(24.0))
+            .with_font_size(14.0)
+            .with_elevation(6.0)
+    };
+    BottomSheet => |_this: &BottomSheet, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_shape(CornerRadius::top(geometry::SHEET_RADIUS))
+            .with_padding(Padding::all(16.0))
+            .with_font_size(14.0)
+            .with_elevation(1.0)
+    };
+    Snackbar => |_this: &Snackbar, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.foreground, theme.background)
+            .with_shape(CornerRadius::all(geometry::SNACKBAR_RADIUS))
+            .with_padding(Padding::symmetric(16.0, 14.0))
+            .with_font_size(14.0)
+            .with_elevation(3.0)
+    };
+    SnackbarHost => |_this: &SnackbarHost, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.background.with_alpha(0), theme.foreground)
+            .with_font_size(14.0)
+    };
+    DatePicker => |_this: &DatePicker, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_shape(CornerRadius::all(geometry::DIALOG_RADIUS))
+            .with_padding(Padding::all(24.0))
+            .with_font_size(14.0)
+            .with_elevation(6.0)
+    };
+    TimePicker => |_this: &TimePicker, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_shape(CornerRadius::all(geometry::DIALOG_RADIUS))
+            .with_padding(Padding::all(24.0))
+            .with_font_size(14.0)
+            .with_elevation(6.0)
+    };
+    Carousel => |_this: &Carousel, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_shape(CornerRadius::all(16.0))
+            .with_padding(Padding::all(16.0))
+            .with_font_size(14.0)
+    };
+    ProgressIndicator => |_this: &ProgressIndicator, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.surface_variant, theme.primary)
+            .with_shape(CornerRadius::all(geometry::PROGRESS_TRACK / 2.0))
+            .with_height(geometry::PROGRESS_TRACK)
+    };
+}
+
+/// Button memakai resolusi gaya pill yang sudah ada sebagai dasar,
+/// sehingga override menimpa hasil yang sama persis dengan sebelumnya.
+impl ComponentStyle for Button {
+    fn base_style(&self, theme: &Theme, state: ComponentState) -> ResolvedStyle {
+        let button_state = match state {
+            ComponentState::Hover => ButtonState::Hover,
+            ComponentState::Pressed => ButtonState::Pressed,
+            ComponentState::Disabled => ButtonState::Disabled,
+            _ => ButtonState::Normal,
+        };
+        let style = self.style(theme, button_state);
+        ResolvedStyle::new(style.background, style.foreground)
+            .with_shape(CornerRadius::all(style.radius))
+            .with_padding(Padding::symmetric(style.padding_x, 0.0))
+            .with_height(style.height)
+            .with_font_size(style.font_size)
+            .with_elevation(if style.shadow { 1.0 } else { 0.0 })
+            .with_border(style.border)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::material3::CardVariant;
+    use crate::{Size, Tone};
+
+    fn theme() -> Theme {
+        Theme::hutan_siang()
+    }
+
+    #[test]
+    fn default_tanpa_override_sama_persis_dengan_bawaan() {
+        let theme = theme();
+        let button = Button::filled("Simpan");
+        let bawaan = button.style(&theme, ButtonState::Normal);
+        let resolved = button
+            .clone()
+            .styled()
+            .resolve(&theme, ComponentState::Enabled);
+        assert_eq!(resolved.background, bawaan.background);
+        assert_eq!(resolved.foreground, bawaan.foreground);
+        assert_eq!(resolved.height, Some(bawaan.height));
+        assert_eq!(resolved.shape, CornerRadius::all(bawaan.radius));
+        assert_eq!(resolved.padding.left, bawaan.padding_x);
+        assert_eq!(resolved.font_size, bawaan.font_size);
+        assert_eq!(resolved.border, bawaan.border);
+        assert!(resolved.scale.is_identity());
+        assert_eq!(resolved.alpha, 1.0);
+        assert!(StyleOverride::default().is_empty());
+    }
+
+    #[test]
+    fn override_warna_bentuk_padding_menang_atas_tema() {
+        let theme = theme();
+        let ungu = Color::rgb(0x7C, 0x3A, 0xED);
+        let resolved = Button::filled("Simpan")
+            .styled()
+            .background(ungu)
+            .foreground(Color::rgb(0xFF, 0xFF, 0xFF))
+            .shape(8.0)
+            .content_padding(Padding::symmetric(32.0, 12.0))
+            .height(56.0)
+            .font_size(18.0)
+            .elevation(4.0)
+            .alpha(0.5)
+            .resolve(&theme, ComponentState::Enabled);
+        assert_eq!(resolved.background, ungu);
+        assert_eq!(resolved.shape, CornerRadius::all(8.0));
+        assert_eq!(resolved.padding, Padding::symmetric(32.0, 12.0));
+        assert_eq!(resolved.height, Some(56.0));
+        assert_eq!(resolved.font_size, 18.0);
+        assert_eq!(resolved.elevation, 4.0);
+        assert!(resolved.has_shadow());
+        assert_eq!(resolved.background_with_alpha().a, 128);
+    }
+
+    #[test]
+    fn override_per_keadaan_hanya_berlaku_di_keadaannya() {
+        let theme = theme();
+        let merah = Color::rgb(0xD4, 0x2B, 0x2B);
+        let hijau = Color::rgb(0x1E, 0x7A, 0x34);
+        let tombol = Button::filled("Hapus")
+            .styled()
+            .background(hijau)
+            .disabled_background(merah)
+            .hover_background(Color::rgb(0x03, 0x75, 0xD2));
+        assert_eq!(
+            tombol.resolve(&theme, ComponentState::Enabled).background,
+            hijau
+        );
+        assert_eq!(
+            tombol.resolve(&theme, ComponentState::Disabled).background,
+            merah
+        );
+        assert_eq!(
+            tombol.resolve(&theme, ComponentState::Hover).background,
+            Color::rgb(0x03, 0x75, 0xD2)
+        );
+        // Keadaan tanpa override khusus jatuh ke warna enabled override.
+        assert_eq!(
+            tombol.resolve(&theme, ComponentState::Pressed).background,
+            hijau
+        );
+    }
+
+    #[test]
+    fn state_colors_struct_seperti_button_colors_m3() {
+        let theme = theme();
+        let colors = StateColors {
+            enabled: ComponentColors::new().background(Color::rgb(1, 2, 3)),
+            disabled: ComponentColors::new()
+                .background(Color::rgb(4, 5, 6))
+                .no_border(),
+            ..StateColors::default()
+        };
+        let tombol = Button::surface("X").styled().colors(colors);
+        assert_eq!(
+            tombol.resolve(&theme, ComponentState::Enabled).background,
+            Color::rgb(1, 2, 3)
+        );
+        let disabled = tombol.resolve(&theme, ComponentState::Disabled);
+        assert_eq!(disabled.background, Color::rgb(4, 5, 6));
+        assert_eq!(disabled.border, None);
+    }
+
+    #[test]
+    fn radius_per_sudut() {
+        let theme = theme();
+        let resolved = Card::new("Judul", "Isi")
+            .styled()
+            .corners(CornerRadius::only(24.0, 24.0, 4.0, 4.0))
+            .resolve(&theme, ComponentState::Enabled);
+        assert_eq!(resolved.shape.top_left, 24.0);
+        assert_eq!(resolved.shape.bottom_right, 4.0);
+    }
+
+    #[test]
+    fn scale_visual_tidak_mengubah_layout() {
+        let theme = theme();
+        let resolved = Button::filled("Besar")
+            .styled()
+            .height(40.0)
+            .scale(1.5)
+            .resolve(&theme, ComponentState::Enabled);
+        // Layout tetap 40, visual 60.
+        assert_eq!(resolved.height, Some(40.0));
+        assert_eq!(resolved.visual_height(40.0), 60.0);
+        assert_eq!(resolved.visual_width(100.0), 150.0);
+        // Pivot tengah: geser -10 pada tinggi, -25 pada lebar.
+        assert_eq!(resolved.transform_offset(100.0, 40.0), (-25.0, -10.0));
+    }
+
+    #[test]
+    fn scale_xy_dan_origin() {
+        let scale = Scale::xy_with_origin(2.0, 0.5, TransformOrigin::TOP_START);
+        assert_eq!(scale.visual_width(50.0), 100.0);
+        assert_eq!(scale.visual_height(50.0), 25.0);
+        assert_eq!(scale.transform_offset(50.0, 50.0), (0.0, 0.0));
+        let bawah = Scale::with_origin(2.0, TransformOrigin::BOTTOM_END);
+        assert_eq!(bawah.transform_offset(50.0, 50.0), (-50.0, -50.0));
+        assert_eq!(TransformOrigin::new(2.0, -1.0), TransformOrigin::TOP_END);
+    }
+
+    #[test]
+    fn density_tema_mengubah_layout_dan_font() {
+        let theme = Theme::hutan_siang().with_density(Density::new(2.0, 1.5));
+        let resolved = Button::filled("Simpan")
+            .styled()
+            .resolve(&theme, ComponentState::Enabled);
+        assert_eq!(resolved.height, Some(80.0));
+        assert_eq!(resolved.padding.left, 40.0);
+        assert_eq!(resolved.shape.top_left, 40.0);
+        assert_eq!(resolved.font_size, 14.0 * 2.0 * 1.5);
+        assert_eq!(resolved.density, Density::new(2.0, 1.5));
+    }
+
+    #[test]
+    fn density_per_komponen_menimpa_tema() {
+        let theme = Theme::hutan_siang().with_density_factor(2.0);
+        let resolved = Button::filled("Simpan")
+            .styled()
+            .density_factor(1.0)
+            .font_scale(2.0)
+            .resolve(&theme, ComponentState::Enabled);
+        assert_eq!(resolved.height, Some(40.0));
+        assert_eq!(resolved.font_size, 28.0);
+    }
+
+    #[test]
+    fn font_scale_tema_hanya_mengubah_font() {
+        let theme = Theme::hutan_siang().with_font_scale(1.3);
+        let resolved = Chip::new("Tag")
+            .styled()
+            .resolve(&theme, ComponentState::Enabled);
+        assert_eq!(resolved.height, Some(geometry::CHIP_HEIGHT));
+        assert!((resolved.font_size - 13.0 * 1.3).abs() < 0.001);
+    }
+
+    #[test]
+    fn seluruh_katalog_bisa_dioverride() {
+        let theme = theme();
+        let merah = Color::rgb(0xD4, 0x2B, 0x2B);
+        macro_rules! cek {
+            ($komponen:expr) => {{
+                let resolved = $komponen
+                    .styled()
+                    .background(merah)
+                    .shape(6.0)
+                    .scale_xy(1.25, 0.75)
+                    .resolve(&theme, ComponentState::Enabled);
+                assert_eq!(resolved.background, merah);
+                assert_eq!(resolved.shape.top_left, 6.0);
+                assert_eq!(resolved.scale.scale_x, 1.25);
+                assert_eq!(resolved.scale.scale_y, 0.75);
+            }};
+        }
+        cek!(Label::new("x"));
+        cek!(Icon::new("search"));
+        cek!(Divider::horizontal());
+        cek!(Avatar::new("Sari"));
+        cek!(Chip::new("tag"));
+        cek!(Button::filled("x"));
+        cek!(IconButton::new("search"));
+        cek!(Toggle::default());
+        cek!(Checkbox::new("x"));
+        cek!(Tooltip::new("tips"));
+        cek!(Tab::new("a.rs"));
+        cek!(TabBar::default());
+        cek!(List::default());
+        cek!(TreeNode::new("root"));
+        cek!(Scrollbar::default());
+        cek!(Menu::default());
+        cek!(Popover::new("isi"));
+        cek!(Modal::new("Judul", "Isi"));
+        cek!(Notification::new("Judul", "Isi"));
+        cek!(Banner::new("pesan"));
+        cek!(Callout::new("catatan"));
+        cek!(DataTable::default());
+        cek!(TextField::new("cari"));
+        cek!(ProgressBar::default());
+        cek!(Spinner::default());
+        cek!(Slider::default());
+        cek!(RadioGroup::default());
+        cek!(SegmentedControl::default());
+        cek!(Breadcrumb::default());
+        cek!(Pagination::default());
+        cek!(Accordion::default());
+        cek!(Splitter::default());
+        cek!(Thumbnail::new("foto.png", "Foto"));
+        cek!(MarkdownPreview::default());
+        cek!(Facepile::default());
+        cek!(ParticipantAvatar::new("Sari", 0));
+        cek!(AgentPanel::default());
+        cek!(KeybindingDisplay::single(
+            [crate::collab::Modifier::Control],
+            "s",
+            crate::collab::Platform::Linux
+        ));
+        cek!(DiagnosticIndicator::default());
+        cek!(GitStatusIndicator::new(
+            "src/lib.rs",
+            crate::collab::GitFileStatus::Modified
+        ));
+        cek!(Gutter::default());
+        cek!(Minimap::new(100, 20));
+        cek!(InlineDiagnostics::default());
+        cek!(CompletionPopup::default());
+        cek!(HoverPopup::default());
+        cek!(FindReplaceBar::default());
+        cek!(Badge::count(3));
+        cek!(Fab::new("+"));
+        cek!(ExtendedFab::new("Buat"));
+        cek!(Card::new("j", "i"));
+        cek!(NavigationBar::default());
+        cek!(NavigationRail::default());
+        cek!(NavigationDrawer::default());
+        cek!(TopAppBar::new("Judul"));
+        cek!(BottomAppBar::default());
+        cek!(SearchBar::default());
+        cek!(SearchView::default());
+        cek!(Dialog::basic("Judul", "Isi"));
+        cek!(BottomSheet::new("isi"));
+        cek!(Snackbar::new("halo"));
+        cek!(DatePicker::new(2026, 12));
+        cek!(TimePicker::new(9, 30));
+        cek!(Carousel::default());
+        cek!(ProgressIndicator::linear(0.5));
+    }
+
+    #[test]
+    fn komponen_sama_tampil_beda_karena_override() {
+        let theme = theme();
+        let biasa = Card {
+            variant: CardVariant::Outlined,
+            ..Card::new("Judul", "Isi")
+        }
+        .styled()
+        .resolve(&theme, ComponentState::Enabled);
+        let khusus = Card {
+            variant: CardVariant::Outlined,
+            ..Card::new("Judul", "Isi")
+        }
+        .styled()
+        .background(Color::rgb(0x03, 0x75, 0xD2))
+        .shape(28.0)
+        .padding(32.0)
+        .elevation(6.0)
+        .scale(1.1)
+        .resolve(&theme, ComponentState::Enabled);
+        assert_ne!(biasa.background, khusus.background);
+        assert_eq!(biasa.shape.top_left, geometry::CARD_RADIUS);
+        assert_eq!(khusus.shape.top_left, 28.0);
+        assert_eq!(khusus.padding.left, 32.0);
+        assert!(khusus.has_shadow());
+        assert_eq!(khusus.visual_height(100.0), 110.0);
+    }
+
+    #[test]
+    fn styled_deref_ke_komponen() {
+        let mut tombol = Button::filled("Simpan").styled().scale(1.2);
+        assert_eq!(tombol.label, "Simpan");
+        tombol.label = "Ubah".into();
+        assert_eq!(tombol.into_inner().label, "Ubah");
+        let label = Label {
+            size: Size::Large,
+            tone: Tone::Accent,
+            ..Label::new("Judul")
+        }
+        .styled()
+        .font_size(20.0);
+        assert_eq!(label.text, "Judul");
+    }
+}

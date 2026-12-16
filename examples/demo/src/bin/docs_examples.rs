@@ -20,6 +20,10 @@ use nyawit_components::material3::{
     NavigationRail, ProgressIndicator, SearchBar, SearchView, Snackbar, SnackbarHost, TimePicker,
     TopAppBar, TopAppBarVariant,
 };
+use nyawit_components::style::{
+    ComponentColors, ComponentState, CornerRadius, Density, Padding, StateColors, StyleExt,
+    TransformOrigin,
+};
 use nyawit_components::{
     Avatar, Banner, Button, ButtonState, Callout, Checkbox, Chip, ContextMenu, DataTable, Divider,
     Dropdown, Icon, IconButton, Label, List, ListItem, MenuItem, Modal, Notification, Popover,
@@ -113,6 +117,11 @@ fn main() {
     contoh_m3_timepicker();
     contoh_m3_carousel();
     contoh_m3_progressindicator();
+
+    // Kustomisasi per-komponen & scale
+    contoh_kustomisasi_per_komponen();
+    contoh_scale_visual();
+    contoh_density_font_scale();
 }
 
 // --- Dasar ---
@@ -855,4 +864,105 @@ fn contoh_m3_progressindicator() {
     let circular = ProgressIndicator::circular(0.25);
     assert_eq!(linear.fraction(), 0.7);
     assert_eq!(circular.fraction(), 0.25);
+}
+
+fn contoh_kustomisasi_per_komponen() {
+    use nyawit_editor_theme::Color;
+
+    let theme = Theme::hutan_malam();
+    // Komponen sama, override beda per-instance ala Material 3:
+    // warna per keadaan, bentuk, padding, tinggi, font, elevasi, alpha.
+    let ungu = Color::rgb(0x7C, 0x3A, 0xED);
+    let tombol = Button::filled("Simpan")
+        .styled()
+        .background(ungu)
+        .hover_background(Color::rgb(0xE8, 0x6B, 0x1E))
+        .disabled_background(Color::rgb(0x55, 0x55, 0x55))
+        .shape(8.0)
+        .content_padding(Padding::symmetric(32.0, 12.0))
+        .height(56.0)
+        .font_size(18.0)
+        .elevation(4.0)
+        .alpha(0.95);
+    let gaya = tombol.resolve(&theme, ComponentState::Enabled);
+    assert_eq!(gaya.background, ungu);
+    assert_eq!(gaya.shape, CornerRadius::all(8.0));
+    assert_eq!(gaya.height, Some(56.0));
+    assert!(gaya.has_shadow());
+    assert_eq!(
+        tombol.resolve(&theme, ComponentState::Disabled).background,
+        Color::rgb(0x55, 0x55, 0x55)
+    );
+
+    // Bentuk struct seperti ButtonColors di Compose M3.
+    let colors = StateColors {
+        enabled: ComponentColors::new().background(ungu),
+        disabled: ComponentColors::new().no_border(),
+        ..StateColors::default()
+    };
+    let kartu = Card::new("Judul", "Isi")
+        .styled()
+        .colors(colors)
+        .corners(CornerRadius::only(24.0, 24.0, 4.0, 4.0))
+        .padding(32.0);
+    assert_eq!(
+        kartu.resolve(&theme, ComponentState::Enabled).background,
+        ungu
+    );
+    assert_eq!(
+        kartu
+            .resolve(&theme, ComponentState::Enabled)
+            .shape
+            .top_left,
+        24.0
+    );
+}
+
+fn contoh_scale_visual() {
+    let theme = Theme::hutan_malam();
+    // Scale visual seperti Modifier.scale: layout tetap, gambar membesar.
+    let tombol = Button::filled("Besar").styled().height(40.0).scale(1.5);
+    let gaya = tombol.resolve(&theme, ComponentState::Enabled);
+    assert_eq!(gaya.height, Some(40.0));
+    assert_eq!(gaya.visual_height(40.0), 60.0);
+    assert_eq!(gaya.transform_offset(100.0, 40.0), (-25.0, -10.0));
+
+    // Scale X/Y terpisah dan pivot bebas.
+    let lebar = Button::filled("Lebar")
+        .styled()
+        .scale_xy(1.4, 0.75)
+        .resolve(&theme, ComponentState::Enabled);
+    assert_eq!(lebar.visual_size(100.0, 40.0), (140.0, 30.0));
+    let sudut = Chip::new("Tag")
+        .styled()
+        .scale_with_origin(2.0, TransformOrigin::TOP_START)
+        .resolve(&theme, ComponentState::Enabled);
+    assert_eq!(sudut.transform_offset(80.0, 32.0), (0.0, 0.0));
+}
+
+fn contoh_density_font_scale() {
+    // Density global lewat tema: layout dan font benar-benar berubah.
+    let theme = Theme::hutan_malam().with_density(Density::new(1.3, 1.2));
+    let gaya = Button::filled("Simpan")
+        .styled()
+        .resolve(&theme, ComponentState::Enabled);
+    assert_eq!(gaya.height, Some(52.0));
+    assert!((gaya.font_size - 14.0 * 1.3 * 1.2).abs() < 0.001);
+
+    // Override per-komponen menimpa density tema.
+    let kecil = Button::filled("Simpan")
+        .styled()
+        .density_factor(1.0)
+        .font_scale(1.0)
+        .resolve(&theme, ComponentState::Enabled);
+    assert_eq!(kecil.height, Some(40.0));
+    assert_eq!(kecil.font_size, 14.0);
+
+    // Font scale tema saja: tinggi layout tetap, teks membesar.
+    let tema_font = Theme::hutan_malam().with_font_scale(1.5);
+    let gaya_font = Chip::new("Tag")
+        .styled()
+        .resolve(&tema_font, ComponentState::Enabled);
+    assert_eq!(gaya_font.height, Some(32.0));
+    assert_eq!(gaya_font.font_size, 19.5);
 }

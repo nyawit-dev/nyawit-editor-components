@@ -257,8 +257,73 @@ impl SyntaxTheme {
     }
 }
 
+/// Kepadatan layout seperti `Density` di Compose.
+///
+/// `density` mengubah satuan dp menjadi piksel logis untuk ukuran,
+/// padding, dan radius (mengubah layout tetangga), sedangkan
+/// `font_scale` hanya memperbesar teks di atas faktor density.
+/// Ini berbeda dari scale visual (`Modifier.scale` di Compose) yang
+/// hanya mengubah gambar akhir tanpa mengubah layout; scale visual
+/// ada di `nyawit_components::style::Scale`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Density {
+    /// Faktor dp -> piksel logis; 1.0 adalah bawaan.
+    pub density: f32,
+    /// Faktor tambahan khusus ukuran font; 1.0 adalah bawaan.
+    pub font_scale: f32,
+}
+
+impl Density {
+    /// Density bawaan: 1 dp = 1 piksel logis, font tidak diskalakan.
+    pub const DEFAULT: Self = Self {
+        density: 1.0,
+        font_scale: 1.0,
+    };
+
+    /// Membuat density; nilai di luar 0.25..=4.0 dijepit agar layout
+    /// tidak runtuh atau meledak karena masukan ekstrem.
+    pub fn new(density: f32, font_scale: f32) -> Self {
+        Self {
+            density: density.clamp(0.25, 4.0),
+            font_scale: font_scale.clamp(0.25, 4.0),
+        }
+    }
+
+    /// Salinan dengan faktor density baru, font scale tetap.
+    pub fn with_density(self, density: f32) -> Self {
+        Self::new(density, self.font_scale)
+    }
+
+    /// Salinan dengan font scale baru, density tetap.
+    pub fn with_font_scale(self, font_scale: f32) -> Self {
+        Self::new(self.density, font_scale)
+    }
+
+    /// Mengubah nilai dp (ukuran/padding/radius) ke piksel logis.
+    pub fn dp(self, value: f32) -> f32 {
+        value * self.density
+    }
+
+    /// Mengubah nilai sp (ukuran font) ke piksel logis:
+    /// font ikut density dan font scale, seperti Compose.
+    pub fn sp(self, value: f32) -> f32 {
+        value * self.density * self.font_scale
+    }
+
+    /// Apakah density ini sama dengan bawaan.
+    pub fn is_default(self) -> bool {
+        self == Self::DEFAULT
+    }
+}
+
+impl Default for Density {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// Tema editor lengkap: permukaan, kursor, selection, gutter, dan sintaksis.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Theme {
     /// Nama tema yang ditampilkan ke pengguna.
     pub name: String,
@@ -296,9 +361,29 @@ pub struct Theme {
     pub on_primary_container: Color,
     /// Warna sintaksis.
     pub syntax: SyntaxTheme,
+    /// Kepadatan layout global aplikasi (density + font scale).
+    pub density: Density,
 }
 
 impl Theme {
+    /// Salinan tema dengan density layout global baru.
+    pub fn with_density(mut self, density: Density) -> Self {
+        self.density = density;
+        self
+    }
+
+    /// Salinan tema dengan faktor density baru (font scale tetap).
+    pub fn with_density_factor(self, density: f32) -> Self {
+        let current = self.density;
+        self.with_density(current.with_density(density))
+    }
+
+    /// Salinan tema dengan font scale baru (density tetap).
+    pub fn with_font_scale(self, font_scale: f32) -> Self {
+        let current = self.density;
+        self.with_density(current.with_font_scale(font_scale))
+    }
+
     /// Warna sintaksis untuk satu jenis token.
     pub const fn color_for(&self, kind: TokenKind) -> Color {
         self.syntax.color_for(kind)
@@ -341,6 +426,7 @@ impl Theme {
                 tag: Color::rgb(0x7F, 0xDB, 0x8A),
                 error: Color::rgb(0xFF, 0x6B, 0x6B),
             },
+            density: Density::DEFAULT,
         }
     }
 
@@ -381,6 +467,7 @@ impl Theme {
                 tag: Color::rgb(0x0F, 0x6B, 0x2E),
                 error: Color::rgb(0xB3, 0x00, 0x1B),
             },
+            density: Density::DEFAULT,
         }
     }
 
@@ -460,6 +547,20 @@ mod tests {
             assert!(theme.on_primary.contrast_ratio(&theme.primary) > 4.5);
         }
         assert_eq!(Theme::hutan_siang().surface_variant.to_hex(), "#E8E8E8");
+    }
+
+    #[test]
+    fn density_dp_sp_dan_jepitan() {
+        let density = Density::new(2.0, 1.5);
+        assert_eq!(density.dp(40.0), 80.0);
+        assert_eq!(density.sp(14.0), 42.0);
+        assert_eq!(Density::new(100.0, 0.0), Density::new(4.0, 0.25));
+        assert!(Density::default().is_default());
+        let theme = Theme::hutan_malam()
+            .with_density_factor(1.3)
+            .with_font_scale(1.2);
+        assert_eq!(theme.density, Density::new(1.3, 1.2));
+        assert_eq!(Theme::hutan_siang().density, Density::DEFAULT);
     }
 
     #[test]

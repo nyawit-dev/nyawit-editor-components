@@ -16,6 +16,12 @@ pub mod collab;
 pub mod editor_advanced;
 pub mod general;
 pub mod material3;
+pub mod style;
+
+pub use style::{
+    ComponentColors, ComponentState, ComponentStyle, CornerRadius, Density, Padding, ResolvedStyle,
+    Scale, StateColors, StyleExt, StyleOverride, Styled, TransformOrigin,
+};
 
 /// Ukuran standar komponen interaktif.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

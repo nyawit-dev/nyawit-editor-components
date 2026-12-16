@@ -12,7 +12,7 @@ use std::path::Path;
 
 pub use nyawit_editor_core::{Buffer, EditError, Position, Selection, SelectionSet};
 pub use nyawit_editor_highlight::{HighlightSpan, Highlighter, Language};
-pub use nyawit_editor_theme::{Color, Theme, TokenKind};
+pub use nyawit_editor_theme::{Color, Density, Theme, TokenKind};
 
 /// Perintah tingkat editor yang diterapkan ke [`EditorState`].
 ///

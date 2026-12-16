@@ -41,11 +41,10 @@ assert!(theme.foreground.contrast_ratio(&theme.background) > 4.5);
 use nyawit_components::{Button, Size, Tone};
 
 let button = Button {
-    label: "Hapus".into(),
-    size: Size::Small,  // Small (22px), Medium (28px), Large (34px)
+    size: Size::Small,
     tone: Tone::Danger, // Neutral, Accent, Success, Warning, Danger
     disabled: true,
-    loading: false,
+    ..Button::filled("Hapus")
 };
 assert!(!button.is_enabled());
 ```
@@ -74,3 +73,111 @@ assert_eq!(
 ## Pemilihan Bahasa & Highlighter
 
 `Language::Rust`, `Language::Json`, dan `Language::PlainText` dapat dideteksi otomatis lewat `Language::from_path(path)` atau `Language::from_extension("rs")`. Aktifkan fitur `tree-sitter` pada crate `nyawit-editor` bila menginginkan backend tree-sitter penuh.
+
+## Kustomisasi Per-Komponen Dinamis (ala Material 3)
+
+Setiap komponen dari 67 katalog bisa disesuaikan per-instance tanpa mengubah tema global, seperti parameter `colors`/`shape`/`contentPadding`/`elevation` pada komponen Material 3 di Compose. Bungkus komponen dengan `.styled()` (dari `StyleExt`), lalu rantai builder-nya:
+
+```rust
+use nyawit_components::style::{ComponentState, Padding, StyleExt};
+use nyawit_components::Button;
+use nyawit_editor_theme::{Color, Theme};
+
+let theme = Theme::hutan_malam();
+let ungu = Color::rgb(0x7C, 0x3A, 0xED);
+let tombol = Button::filled("Simpan")
+    .styled()
+    .background(ungu)
+    .hover_background(Color::rgb(0xE8, 0x6B, 0x1E))
+    .disabled_background(Color::rgb(0x55, 0x55, 0x55))
+    .shape(8.0)
+    .content_padding(Padding::symmetric(32.0, 12.0))
+    .height(56.0)
+    .font_size(18.0)
+    .elevation(4.0)
+    .alpha(0.95);
+let gaya = tombol.resolve(&theme, ComponentState::Enabled);
+assert_eq!(gaya.background, ungu);
+assert_eq!(gaya.height, Some(56.0));
+```
+
+Yang bisa dioverride per komponen:
+
+- **Warna per keadaan**: `background`/`foreground`/`border`/`no_border` untuk enabled, plus `disabled_*`, `hover_*`, `pressed_*`, `selected_*`. Bentuk struct-nya juga ada: `StateColors` + `ComponentColors` seperti `ButtonColors`, dipasang lewat `.colors(...)`.
+- **Bentuk**: `.shape(radius)` untuk keempat sudut, `.corners(CornerRadius::only(tl, tr, br, bl))` per sudut.
+- **Padding konten**: `.padding(nilai)` atau `.content_padding(Padding::symmetric(horizontal, vertikal))` / `Padding::only(kiri, atas, kanan, bawah)`.
+- **Ukuran**: `.width(...)`, `.height(...)`, `.size(lebar, tinggi)`, `.font_size(...)`.
+- **Elevasi & alpha**: `.elevation(dp)` (0 = tanpa bayangan), `.alpha(0.0..=1.0)`.
+
+Tanpa override, hasil `resolve` persis perilaku bawaan komponen + tema. Field dan metode komponen asli tetap bisa diakses lewat `Deref` (mis. `tombol.label`), dan `.into_inner()` melepas bungkusnya. Contoh lengkap terverifikasi compiler ada di `examples/demo/src/bin/docs_examples.rs` (`contoh_kustomisasi_per_komponen`).
+
+## Scale Visual (seperti `Modifier.scale` Compose)
+
+Scale visual hanya mengubah gambar akhir dari titik pivot; ukuran layout dan komponen tetangga tidak berubah:
+
+```rust
+use nyawit_components::style::{ComponentState, StyleExt, TransformOrigin};
+use nyawit_components::{Button, Chip};
+use nyawit_editor_theme::Theme;
+
+let theme = Theme::hutan_malam();
+let gaya = Button::filled("Besar")
+    .styled()
+    .height(40.0)
+    .scale(1.5)
+    .resolve(&theme, ComponentState::Enabled);
+assert_eq!(gaya.height, Some(40.0));        // layout tetap
+assert_eq!(gaya.visual_height(40.0), 60.0); // gambar membesar
+assert_eq!(gaya.transform_offset(100.0, 40.0), (-25.0, -10.0));
+
+let lebar = Button::filled("Lebar")
+    .styled()
+    .scale_xy(1.4, 0.75)
+    .resolve(&theme, ComponentState::Enabled);
+assert_eq!(lebar.visual_size(100.0, 40.0), (140.0, 30.0));
+
+let sudut = Chip::new("Tag")
+    .styled()
+    .scale_with_origin(2.0, TransformOrigin::TOP_START)
+    .resolve(&theme, ComponentState::Enabled);
+assert_eq!(sudut.transform_offset(80.0, 32.0), (0.0, 0.0));
+```
+
+- `.scale(faktor)` seragam dari tengah, `.scale_xy(x, y)` terpisah per sumbu, `.scale_with_origin(faktor, pivot)` dari pivot bebas.
+- Pivot `TransformOrigin`: `CENTER`, `TOP_START`, `TOP_CENTER`, `TOP_END`, `CENTER_START`, `CENTER_END`, `BOTTOM_START`, `BOTTOM_CENTER`, `BOTTOM_END`, atau `TransformOrigin::new(x, y)` fraksi 0.0..=1.0.
+- Hasil resolusi membawa `scale`, `visual_width`/`visual_height`/`visual_size`, dan `transform_offset` agar adapter render bisa menggambar tanpa membuka jendela untuk dites.
+
+## Density & Font Scale (seperti `LocalDensity` Compose)
+
+Density mengubah dp/sp menjadi piksel logis sehingga ukuran layout, padding, radius, dan font benar-benar berubah — beda dari scale visual di atas. Diatur global lewat tema, atau dioverride per komponen:
+
+```rust
+use nyawit_components::style::{ComponentState, Density, StyleExt};
+use nyawit_components::{Button, Chip};
+use nyawit_editor_theme::Theme;
+
+// Global: seluruh aplikasi lebih rapat/longgar + teks lebih besar.
+let theme = Theme::hutan_malam().with_density(Density::new(1.3, 1.2));
+let gaya = Button::filled("Simpan")
+    .styled()
+    .resolve(&theme, ComponentState::Enabled);
+assert_eq!(gaya.height, Some(52.0));
+
+// Per-komponen menimpa tema.
+let kecil = Button::filled("Simpan")
+    .styled()
+    .density_factor(1.0)
+    .font_scale(1.0)
+    .resolve(&theme, ComponentState::Enabled);
+assert_eq!(kecil.height, Some(40.0));
+
+// Font scale saja: tinggi layout tetap, teks membesar.
+let tema_font = Theme::hutan_malam().with_font_scale(1.5);
+let gaya_font = Chip::new("Tag")
+    .styled()
+    .resolve(&tema_font, ComponentState::Enabled);
+assert_eq!(gaya_font.height, Some(32.0));
+assert_eq!(gaya_font.font_size, 19.5);
+```
+
+`Theme::with_density_factor(f)` dan `Theme::with_font_scale(f)` mengatur satu faktor saja. Di showcase GPUI, seksi **Kustomisasi & Scale** mendemokan override, preset scale visual, density, dan font scale secara interaktif.
