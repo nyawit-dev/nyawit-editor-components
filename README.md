@@ -1,10 +1,11 @@
-# nyawit-editor
+# nyawit-editor-components
 
-Komponen **library** editor kode untuk Nyawit Dev, ditulis sendiri dalam Rust
-dengan lisensi MIT. Repo ini **hanya berisi komponen library, bukan aplikasi**:
-tidak ada jendela, tidak ada binary produk, dan tidak ada kode GPL dari Zed
-atau editor lain yang disalin. Arsitekturnya terinspirasi pola umum
-element/entity/action/theme/text, tetapi implementasinya orisinal.
+Komponen **library** editor kode untuk Nyawit Dev dalam Rust, berlisensi
+**GPL-3.0-or-later**. Repo ini **hanya berisi komponen library, bukan
+aplikasi**. Crate editor di `crates/` adalah implementasi orisinal Nyawit Dev;
+komponen UI Zed disalin apa adanya ke `vendor/zed-ui/` (crate `ui` dari
+zed-industries/zed, GPL-3.0-or-later) — lihat
+[`docs/PROVENANCE.md`](docs/PROVENANCE.md) untuk asal-usul dan atribusi.
 
 Satu-satunya program yang bisa dijalankan adalah demo terminal terpisah di
 `examples/demo/`. Demo itu bukan bagian library, tidak diterbitkan, dan hanya
@@ -20,9 +21,13 @@ menunjukkan cara memakai komponennya.
 | `nyawit-editor` | Facade `EditorState` yang menggabungkan buffer, selection, undo, highlight, dan tema, plus `Action` dan `Keymap`. |
 | `nyawit-editor-gpui` | Adapter GPUI fase-1 berupa stub terencana: model element, viewport, dan pemetaan tombol. Dependensi `gpui` belum dihubungkan dan crate ini bukan anggota default workspace. |
 
-Dependensi eksternal langsung berlisensi MIT atau Apache-2.0:
-`tree-sitter`, `tree-sitter-rust`, dan `tree-sitter-json` semuanya MIT.
-GPUI dari crates.io berlisensi Apache-2.0 bila nanti dihubungkan.
+Dependensi eksternal langsung: `tree-sitter`, `tree-sitter-rust`, dan
+`tree-sitter-json` (MIT). GPUI dari crates.io berlisensi Apache-2.0 bila
+nanti dihubungkan. Komponen vendored di `vendor/zed-ui/` berlisensi
+GPL-3.0-or-later dan saat ini **belum terhubung ke build workspace**
+(dependensinya — gpui, theme, icons, dll. dari monorepo Zed — belum
+disediakan); ia disertakan sebagai sumber komponen yang akan diintegrasikan
+bertahap.
 
 ## Memakai library
 
@@ -88,4 +93,4 @@ demo terminal.
 
 ## Lisensi
 
-MIT. Lihat [`LICENSE`](LICENSE).
+GPL-3.0-or-later. Lihat [`LICENSE`](LICENSE) dan [`docs/PROVENANCE.md`](docs/PROVENANCE.md).
