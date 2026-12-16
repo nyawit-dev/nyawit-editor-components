@@ -25,6 +25,10 @@ license = "GPL-3.0-or-later"
 rust-version = "1.90"
 authors = ["Nyawit Dev"]
 repository = "https://github.com/nyawit-dev/nyawit-editor-components"
+homepage = "https://nyawit-dev.github.io/nyawit-editor-components/"
+readme = "README.md"
+keywords = ["editor", "ui", "components", "gpui", "syntax-highlight"]
+categories = ["gui", "text-editors"]
 
 [workspace.dependencies]
 nyawit-editor-core = { path = "crates/nyawit-editor-core", version = "0.1.0" }
