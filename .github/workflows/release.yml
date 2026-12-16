@@ -1,0 +1,124 @@
+name: Release Library & Showcase
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag rilis (contoh: v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package-library:
+    name: Kemas Library Crates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Verifikasi test & contoh kode
+        run: |
+          cargo test --workspace --exclude nyawit-showcase
+          cargo run -p nyawit-editor-demo --bin docs_examples
+
+      - name: Kemas arsip .crate & bundle sumber library
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ -n "${{ inputs.tag }}" ]; then TAG="${{ inputs.tag }}"; fi
+          mkdir -p release-assets
+
+          for crate in nyawit-editor-core nyawit-editor-theme nyawit-editor-highlight nyawit-editor nyawit-components nyawit-editor-gpui; do
+            cargo package --no-verify --allow-dirty -p "$crate"
+          done
+          cp target/package/*.crate release-assets/
+
+          tar -czf "release-assets/nyawit-editor-components-${TAG}-library.tar.gz" \
+            Cargo.toml Cargo.lock LICENSE README.md docs/PROVENANCE.md crates/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: library-assets
+          path: release-assets/
+
+  build-samples-linux:
+    name: Build Sampel Linux (x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install GPUI Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libfontconfig1-dev libx11-dev libxcb1-dev
+
+      - name: Build release showcase & demo
+        run: |
+          cargo build --release -p nyawit-editor-demo --bin nyawit-editor-demo --bin docs_examples
+          cargo build --release -p nyawit-showcase
+
+      - name: Kemas binary Linux
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ -n "${{ inputs.tag }}" ]; then TAG="${{ inputs.tag }}"; fi
+          mkdir -p release-bins
+          tar -czf "release-bins/nyawit-showcase-${TAG}-linux-x86_64.tar.gz" -C target/release nyawit-showcase
+          tar -czf "release-bins/nyawit-editor-demo-${TAG}-linux-x86_64.tar.gz" -C target/release nyawit-editor-demo docs_examples
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-binaries
+          path: release-bins/
+
+  publish:
+    name: Publikasi GitHub Release
+    needs: [package-library, build-samples-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: collected
+
+      - name: Hitung checksum & terbitkan Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ -n "${{ inputs.tag }}" ]; then TAG="${{ inputs.tag }}"; fi
+          mkdir -p final-assets
+          cp collected/library-assets/* final-assets/
+          cp collected/linux-binaries/* final-assets/
+          (cd final-assets && sha256sum * > SHA256SUMS.txt)
+
+          cat > release-notes.md <<'EOF'
+          ## Nyawit Editor Components — Library & Showcase
+
+          Rilis resmi library **49 komponen UI** framework-agnostic & **editor kode Rust clean-room** bertema **Hutan** (`GPL-3.0-or-later`).
+
+          ### Paket Library yang Disertakan
+          - Arsip `.crate`: `nyawit-editor-core`, `nyawit-editor-theme`, `nyawit-editor-highlight`, `nyawit-editor`, `nyawit-components`, `nyawit-editor-gpui` (`0.1.0`)
+          - Bundel sumber lengkap library: `nyawit-editor-components-*-library.tar.gz`
+          - Binary sampel Linux (`nyawit-showcase`, `nyawit-editor-demo`, `docs_examples`) & `SHA256SUMS.txt`
+
+          ### Dokumentasi Interaktif (Vue.js / GitHub Pages)
+          https://nyawit-dev.github.io/nyawit-editor-components/
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" final-assets/* --clobber
+          else
+            gh release create "$TAG" final-assets/* --title "Nyawit Editor Components $TAG" --notes-file release-notes.md
+          fi
