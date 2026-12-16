@@ -9,15 +9,21 @@
 
 ## Instalasi di Proyek Anda
 
-Tambahkan dependensi langsung dari repositori Git atau path lokal:
+Pasang langsung dari **crates.io**:
+
+```sh
+cargo add nyawit-components nyawit-editor
+```
+
+Atau tulis di `Cargo.toml`:
 
 ```toml
 [dependencies]
-nyawit-components = { git = "https://github.com/nyawit-dev/nyawit-editor-components" }
-nyawit-editor = { git = "https://github.com/nyawit-dev/nyawit-editor-components" }
+nyawit-components = "0.1"
+nyawit-editor = "0.1"
 
 # Opsional: aktifkan parser tree-sitter untuk Rust & JSON
-# nyawit-editor = { git = "https://github.com/nyawit-dev/nyawit-editor-components", features = ["tree-sitter"] }
+# nyawit-editor = { version = "0.1", features = ["tree-sitter"] }
 ```
 
 ## Contoh Pertama

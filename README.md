@@ -39,6 +39,20 @@ cargo run -p nyawit-editor-demo
 cargo run -p nyawit-editor-demo --bin docs_examples
 ```
 
+## Instalasi dari crates.io
+
+```sh
+cargo add nyawit-components nyawit-editor
+```
+
+Atau tambahkan ke `Cargo.toml`:
+
+```toml
+[dependencies]
+nyawit-components = "0.1"
+nyawit-editor = "0.1"
+```
+
 ## Dokumentasi
 
 - [Pusat Dokumentasi & Indeks Katalog](docs/README.md)

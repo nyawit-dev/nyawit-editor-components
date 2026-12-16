@@ -58,11 +58,11 @@ export const EDITOR_SHORTCUTS = [
 ]
 
 export const CARGO_INSTALL_TOML = `[dependencies]
-nyawit-components = { git = "https://github.com/nyawit-dev/nyawit-editor-components" }
-nyawit-editor = { git = "https://github.com/nyawit-dev/nyawit-editor-components" }
+nyawit-components = "0.1"
+nyawit-editor = "0.1"
 
 # Opsional: aktifkan backend tree-sitter untuk Rust & JSON
-# nyawit-editor = { git = "https://github.com/nyawit-dev/nyawit-editor-components", features = ["tree-sitter"] }`
+# nyawit-editor = { version = "0.1", features = ["tree-sitter"] }`
 
 export const FIRST_EXAMPLE_CODE = `use nyawit_components::{Button, Size, Tone};
 use nyawit_editor::{Action, EditorState, Language, Theme};
