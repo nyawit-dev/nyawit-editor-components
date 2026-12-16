@@ -50,8 +50,8 @@ Atau tambahkan ke `Cargo.toml`:
 
 ```toml
 [dependencies]
-nyawit-components = "0.1"
-nyawit-editor = "0.1"
+nyawit-components = "0.2"
+nyawit-editor = "0.2"
 ```
 
 ## Dokumentasi

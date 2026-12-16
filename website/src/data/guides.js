@@ -1,6 +1,6 @@
 export const REPO_URL = 'https://github.com/nyawit-dev/nyawit-editor-components'
 export const RELEASE_URL = `${REPO_URL}/releases`
-export const RELEASE_TAG = 'v0.1.0'
+export const RELEASE_TAG = 'v0.2.0'
 
 export const WORKSPACE_CRATES = [
   {
@@ -58,11 +58,11 @@ export const EDITOR_SHORTCUTS = [
 ]
 
 export const CARGO_INSTALL_TOML = `[dependencies]
-nyawit-components = "0.1"
-nyawit-editor = "0.1"
+nyawit-components = "0.2"
+nyawit-editor = "0.2"
 
 # Opsional: aktifkan backend tree-sitter untuk Rust & JSON
-# nyawit-editor = { version = "0.1", features = ["tree-sitter"] }`
+# nyawit-editor = { version = "0.2", features = ["tree-sitter"] }`
 
 export const FIRST_EXAMPLE_CODE = `use nyawit_components::{Button, Size, Tone};
 use nyawit_editor::{Action, EditorState, Language, Theme};

@@ -19,11 +19,11 @@ Atau tulis di `Cargo.toml`:
 
 ```toml
 [dependencies]
-nyawit-components = "0.1"
-nyawit-editor = "0.1"
+nyawit-components = "0.2"
+nyawit-editor = "0.2"
 
 # Opsional: aktifkan parser tree-sitter untuk Rust & JSON
-# nyawit-editor = { version = "0.1", features = ["tree-sitter"] }
+# nyawit-editor = { version = "0.2", features = ["tree-sitter"] }
 ```
 
 ## Contoh Pertama

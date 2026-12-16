@@ -53,10 +53,8 @@ async function copyHex(hex) {
       <h3>Instalasi via Cargo.toml</h3>
       <CodeBlock :code="CARGO_INSTALL_TOML" lang="toml" label="Cargo.toml" />
       <p class="muted">
-        Versi <code>0.1</code> tersedia resmi di crates.io. Fitur terbaru (18 komponen Material
-        Design 3, kustomisasi per-komponen, scale &amp; density) saat ini ada di branch
-        <code>main</code> GitHub dan bisa dipakai lewat git dependency sampai rilis crates.io
-        berikutnya.
+        Versi <code>0.2</code> tersedia resmi di crates.io, termasuk 18 komponen Material
+        Design 3, kustomisasi per-komponen dinamis, serta scale visual &amp; density.
       </p>
 
       <h3>Contoh Pertama</h3>
