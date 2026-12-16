@@ -266,6 +266,11 @@ fn run_smoke(editor: &mut EditorState) -> Result<(), String> {
     toggle_theme(editor);
     print!("{}", render_frame(editor));
     println!(
+        "Katalog komponen ({}): {}",
+        nyawit_components::CATALOG.len(),
+        nyawit_components::CATALOG.join(", ")
+    );
+    println!(
         "SMOKE OK: {highlights} span highlight, selection {selected:?}, tema {dark_name} -> {}",
         editor.theme().name
     );

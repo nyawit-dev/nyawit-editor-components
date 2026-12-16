@@ -3,9 +3,8 @@
 Komponen **library** editor kode untuk Nyawit Dev dalam Rust, berlisensi
 **GPL-3.0-or-later**. Repo ini **hanya berisi komponen library, bukan
 aplikasi**. Crate editor di `crates/` adalah implementasi orisinal Nyawit Dev;
-komponen UI Zed disalin apa adanya ke `vendor/zed-ui/` (crate `ui` dari
-zed-industries/zed, GPL-3.0-or-later) — lihat
-[`docs/PROVENANCE.md`](docs/PROVENANCE.md) untuk asal-usul dan atribusi.
+komponen katalog UI dibangun clean-room sendiri — lihat
+[`docs/PROVENANCE.md`](docs/PROVENANCE.md).
 
 Satu-satunya program yang bisa dijalankan adalah demo terminal terpisah di
 `examples/demo/`. Demo itu bukan bagian library, tidak diterbitkan, dan hanya
@@ -19,15 +18,10 @@ menunjukkan cara memakai komponennya.
 | `nyawit-editor-theme` | Token tema, `TokenKind`, tema gelap **Hutan Malam** dan tema terang **Hutan Siang**. Tanpa dependensi. |
 | `nyawit-editor-highlight` | Highlight Rust dan JSON. Backend tree-sitter di balik fitur `tree-sitter`; tokenizer fallback buatan sendiri bila fitur mati. |
 | `nyawit-editor` | Facade `EditorState` yang menggabungkan buffer, selection, undo, highlight, dan tema, plus `Action` dan `Keymap`. |
+| `nyawit-components` | Katalog 25 komponen UI clean-room: Label, Icon, Button, Tab, List, Tree, Menu, Modal, DataTable, TextField, dll. |
 | `nyawit-editor-gpui` | Adapter GPUI fase-1 berupa stub terencana: model element, viewport, dan pemetaan tombol. Dependensi `gpui` belum dihubungkan dan crate ini bukan anggota default workspace. |
 
-Dependensi eksternal langsung: `tree-sitter`, `tree-sitter-rust`, dan
-`tree-sitter-json` (MIT). GPUI dari crates.io berlisensi Apache-2.0 bila
-nanti dihubungkan. Komponen vendored di `vendor/zed-ui/` berlisensi
-GPL-3.0-or-later dan saat ini **belum terhubung ke build workspace**
-(dependensinya — gpui, theme, icons, dll. dari monorepo Zed — belum
-disediakan); ia disertakan sebagai sumber komponen yang akan diintegrasikan
-bertahap.
+Dependensi eksternal langsung: tree-sitter (MIT). GPUI Apache-2.0 bila dihubungkan.
 
 ## Memakai library
 

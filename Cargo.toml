@@ -1,5 +1,4 @@
 [workspace]
-exclude = ["vendor/zed-ui"]
 resolver = "2"
 members = [
     "crates/nyawit-editor-core",
@@ -7,6 +6,7 @@ members = [
     "crates/nyawit-editor-highlight",
     "crates/nyawit-editor",
     "crates/nyawit-editor-gpui",
+    "crates/nyawit-components",
     "examples/demo",
 ]
 default-members = [
@@ -14,6 +14,7 @@ default-members = [
     "crates/nyawit-editor-theme",
     "crates/nyawit-editor-highlight",
     "crates/nyawit-editor",
+    "crates/nyawit-components",
 ]
 
 [workspace.package]
@@ -29,6 +30,7 @@ nyawit-editor-core = { path = "crates/nyawit-editor-core", version = "0.1.0" }
 nyawit-editor-theme = { path = "crates/nyawit-editor-theme", version = "0.1.0" }
 nyawit-editor-highlight = { path = "crates/nyawit-editor-highlight", version = "0.1.0" }
 nyawit-editor = { path = "crates/nyawit-editor", version = "0.1.0" }
+nyawit-components = { path = "crates/nyawit-components", version = "0.1.0" }
 tree-sitter = "0.27"
 tree-sitter-rust = "0.24"
 tree-sitter-json = "0.24"
