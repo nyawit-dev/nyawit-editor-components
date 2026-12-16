@@ -262,9 +262,11 @@ mod tests {
             .expect("karakter terikat");
         assert!(effect.text_changed);
         assert_eq!(adapter.state().text(), "x");
-        assert!(adapter
+        let effect = adapter
             .handle_key(KeyEvent::plain(KeyCode::Escape))
-            .is_none());
+            .expect("escape menyisakan kursor primer");
+        assert!(!effect.text_changed);
+        assert_eq!(adapter.state().text(), "x");
     }
 
     #[test]
