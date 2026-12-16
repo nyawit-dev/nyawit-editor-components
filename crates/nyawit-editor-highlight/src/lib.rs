@@ -1,128 +1,287 @@
 //! Highlight sintaksis untuk komponen editor Nyawit.
 //!
-//! Highlighter mengeluarkan rentang byte beserta [`TokenKind`]; warna
-//! diputuskan tema. Backend utama adalah tree-sitter di balik fitur
-//! `tree-sitter` (grammar Rust dan JSON, keduanya MIT). Tanpa fitur itu,
-//! tokenizer fallback buatan sendiri tetap memberi highlight dasar supaya
-//! komponen bisa dipakai dan diuji tanpa membangun grammar C.
+//! Bahasa adalah data terdaftar di [`LanguageRegistry`]: nama,
+//! ekstensi berkas, konfigurasi komentar/bracket/indent, aturan
+//! tokenizer, query highlights, dan grammar tree-sitter opsional yang
+//! dimuat malas. Bahasa bawaan (Rust, JSON, Kotlin, TypeScript,
+//! JavaScript, Python, Markdown, YAML, TOML, teks polos) melewati
+//! jalur pendaftaran yang sama dengan bahasa custom pengguna; editor
+//! tidak bercabang per bahasa.
+//!
+//! Span hasil membawa nama capture standar (`@keyword`, `@string`,
+//! `@function.call`, dan seterusnya) yang dipetakan ke token tema
+//! Hutan dan bisa ditimpa per capture lewat [`SyntaxOverrides`] tanpa
+//! mengubah tema. Grammar tree-sitter tersedia per bahasa di balik
+//! fitur Cargo (`tree-sitter-rust`, `tree-sitter-python`, dan
+//! seterusnya; `tree-sitter` mengaktifkan Rust dan JSON seperti
+//! sebelumnya, `tree-sitter-all` semuanya). Tanpa grammar, tokenizer
+//! fallback generik dari konfigurasi bahasa tetap memberi highlight
+//! lengkap, dan bahasa bersarang (pagar kode Markdown, blok
+//! berpenanda seperti `<script>`) di-highlight rekursif.
 
 #![warn(missing_docs)]
 
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 
+pub mod builtin;
+mod capture;
+mod definition;
+mod registry;
+mod tokenizer;
+#[cfg(feature = "tree-sitter")]
+mod tree_sitter_backend;
+
+pub use capture::{CaptureName, SyntaxOverrides, TokenStyle};
+#[cfg(feature = "tree-sitter")]
+pub use definition::GrammarFactory;
+pub use definition::{
+    BlockComment, BracketPair, IndentConfig, InjectionRule, LanguageConfig, LanguageDefinition,
+    LanguageId, RuleEnd, TokenRule,
+};
 pub use nyawit_editor_theme::TokenKind;
+pub use registry::{Injection, LanguageRegistry, RegistryError};
 
-/// Bahasa yang dikenali highlighter fase-1.
+/// Bahasa bawaan yang dikenali highlighter.
+///
+/// Enum ini hanya jalan pintas menuju definisi terdaftar di
+/// [`LanguageRegistry`]; bahasa custom cukup memakai
+/// [`LanguageId`] dan registry langsung.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Language {
     /// Rust.
     Rust,
     /// JSON.
     Json,
+    /// Kotlin.
+    Kotlin,
+    /// TypeScript.
+    TypeScript,
+    /// JavaScript.
+    JavaScript,
+    /// Python.
+    Python,
+    /// Markdown.
+    Markdown,
+    /// YAML.
+    Yaml,
+    /// TOML.
+    Toml,
     /// Teks polos tanpa highlight.
     #[default]
     PlainText,
 }
 
 impl Language {
+    /// Semua bahasa bawaan.
+    pub const ALL: [Self; 10] = [
+        Self::Rust,
+        Self::Json,
+        Self::Kotlin,
+        Self::TypeScript,
+        Self::JavaScript,
+        Self::Python,
+        Self::Markdown,
+        Self::Yaml,
+        Self::Toml,
+        Self::PlainText,
+    ];
+
     /// Nama tampilan bahasa.
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Rust => "Rust",
             Self::Json => "JSON",
+            Self::Kotlin => "Kotlin",
+            Self::TypeScript => "TypeScript",
+            Self::JavaScript => "JavaScript",
+            Self::Python => "Python",
+            Self::Markdown => "Markdown",
+            Self::Yaml => "YAML",
+            Self::Toml => "TOML",
             Self::PlainText => "Plain Text",
+        }
+    }
+
+    /// Identitas registry bahasa ini.
+    pub fn id(&self) -> LanguageId {
+        LanguageId::new(match self {
+            Self::Rust => "rust",
+            Self::Json => "json",
+            Self::Kotlin => "kotlin",
+            Self::TypeScript => "typescript",
+            Self::JavaScript => "javascript",
+            Self::Python => "python",
+            Self::Markdown => "markdown",
+            Self::Yaml => "yaml",
+            Self::Toml => "toml",
+            Self::PlainText => "plain-text",
+        })
+    }
+
+    /// Bahasa bawaan dari identitas registry, bila dikenal.
+    pub fn from_id(id: &LanguageId) -> Option<Self> {
+        Self::ALL.into_iter().find(|language| &language.id() == id)
+    }
+
+    /// Definisi bahasa ini dari registry bawaan.
+    pub fn definition(&self) -> LanguageDefinition {
+        match self {
+            Self::Rust => builtin::rust(),
+            Self::Json => builtin::json(),
+            Self::Kotlin => builtin::kotlin(),
+            Self::TypeScript => builtin::typescript(),
+            Self::JavaScript => builtin::javascript(),
+            Self::Python => builtin::python(),
+            Self::Markdown => builtin::markdown(),
+            Self::Yaml => builtin::yaml(),
+            Self::Toml => builtin::toml(),
+            Self::PlainText => builtin::plain_text(),
         }
     }
 
     /// Bahasa dari ekstensi berkas tanpa titik.
     pub fn from_extension(extension: &str) -> Self {
-        match extension.to_ascii_lowercase().as_str() {
-            "rs" => Self::Rust,
-            "json" | "jsonc" => Self::Json,
-            _ => Self::PlainText,
-        }
+        let registry = LanguageRegistry::with_builtins();
+        registry
+            .find_by_extension(extension)
+            .and_then(|definition| Self::from_id(definition.id()))
+            .unwrap_or(Self::PlainText)
     }
 
     /// Bahasa dari nama atau path berkas.
     pub fn from_path(path: &Path) -> Self {
-        path.extension()
-            .and_then(|extension| extension.to_str())
-            .map_or(Self::PlainText, Self::from_extension)
+        let registry = LanguageRegistry::with_builtins();
+        registry
+            .detect_for_path(path)
+            .and_then(|definition| Self::from_id(definition.id()))
+            .unwrap_or(Self::PlainText)
     }
 
-    /// Bahasa dari nama bebas seperti `"rust"` atau `"json"`.
+    /// Bahasa dari nama bebas seperti `"rust"`, `"kt"`, atau `"md"`.
     pub fn from_name(name: &str) -> Self {
-        match name.to_ascii_lowercase().as_str() {
-            "rust" | "rs" => Self::Rust,
-            "json" => Self::Json,
-            _ => Self::PlainText,
-        }
+        let registry = LanguageRegistry::with_builtins();
+        registry
+            .find_by_name(name)
+            .and_then(|definition| Self::from_id(definition.id()))
+            .unwrap_or(Self::PlainText)
     }
 }
 
-/// Satu rentang byte yang diberi jenis token.
+/// Satu rentang byte yang diberi capture highlight dan jenis token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HighlightSpan {
     /// Range byte di dalam teks sumber.
     pub range: Range<usize>,
-    /// Jenis token pada range tersebut.
+    /// Jenis token tema pada range tersebut.
     pub kind: TokenKind,
+    /// Nama capture standar span ini, misalnya `keyword.control`.
+    pub capture: CaptureName,
 }
 
 impl HighlightSpan {
-    /// Membuat span highlight.
+    /// Membuat span highlight dari jenis token; capture-nya mengikuti
+    /// nama standar jenis token tersebut.
     pub fn new(range: Range<usize>, kind: TokenKind) -> Self {
-        Self { range, kind }
+        Self {
+            range,
+            kind,
+            capture: CaptureName::from_token_kind(kind),
+        }
+    }
+
+    /// Membuat span highlight dari nama capture; jenis tokennya
+    /// diturunkan dari capture.
+    pub fn with_capture(range: Range<usize>, capture: CaptureName) -> Self {
+        Self {
+            kind: capture.token_kind(),
+            range,
+            capture,
+        }
     }
 }
 
-/// Mesin highlight untuk satu bahasa.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Mesin highlight untuk satu bahasa terdaftar.
+///
+/// Membungkus registry bersama dan identitas bahasa aktif; bahasa
+/// custom cukup didaftarkan ke registry lalu dipilih lewat
+/// [`Highlighter::with_registry`].
+#[derive(Debug, Clone)]
 pub struct Highlighter {
-    language: Language,
+    registry: Arc<LanguageRegistry>,
+    language_id: LanguageId,
+}
+
+impl Default for Highlighter {
+    fn default() -> Self {
+        Self::new(Language::PlainText)
+    }
 }
 
 impl Highlighter {
-    /// Membuat highlighter untuk bahasa tertentu.
-    pub const fn new(language: Language) -> Self {
-        Self { language }
+    /// Membuat highlighter bahasa bawaan dengan registry bawaan.
+    pub fn new(language: Language) -> Self {
+        Self::with_registry(Arc::new(LanguageRegistry::with_builtins()), language.id())
     }
 
-    /// Bahasa highlighter ini.
-    pub const fn language(&self) -> Language {
-        self.language
+    /// Membuat highlighter dari registry dan identitas bahasa apa pun,
+    /// termasuk bahasa custom terdaftar.
+    pub fn with_registry(registry: Arc<LanguageRegistry>, language_id: LanguageId) -> Self {
+        Self {
+            registry,
+            language_id,
+        }
     }
 
-    /// Mengganti bahasa.
+    /// Registry di balik highlighter ini.
+    pub fn registry(&self) -> &Arc<LanguageRegistry> {
+        &self.registry
+    }
+
+    /// Identitas bahasa aktif.
+    pub fn language_id(&self) -> &LanguageId {
+        &self.language_id
+    }
+
+    /// Definisi bahasa aktif, bila terdaftar.
+    pub fn definition(&self) -> Option<&Arc<LanguageDefinition>> {
+        self.registry.get(&self.language_id)
+    }
+
+    /// Bahasa bawaan aktif; teks polos bila bahasa aktif custom.
+    pub fn language(&self) -> Language {
+        Language::from_id(&self.language_id).unwrap_or(Language::PlainText)
+    }
+
+    /// Mengganti bahasa aktif ke bahasa bawaan.
     pub fn set_language(&mut self, language: Language) {
-        self.language = language;
+        self.language_id = language.id();
+    }
+
+    /// Mengganti bahasa aktif menurut identitas registry.
+    pub fn set_language_id(&mut self, language_id: LanguageId) {
+        self.language_id = language_id;
+    }
+
+    /// Mengganti registry, misalnya sesudah mendaftarkan bahasa
+    /// custom atau override capture.
+    pub fn set_registry(&mut self, registry: Arc<LanguageRegistry>) {
+        self.registry = registry;
     }
 
     /// Meng-highlight teks.
     ///
-    /// Span hasil terurut menaik, tidak tumpang tindih, dan berada di batas
-    /// karakter. Dengan fitur `tree-sitter`, backend tree-sitter dipakai dan
-    /// tokenizer fallback menjadi cadangan bila parsing gagal.
+    /// Span hasil terurut menaik, tidak tumpang tindih, dan berada di
+    /// batas karakter. Grammar tree-sitter dipakai bila definisi
+    /// bahasa membawanya; selain itu tokenizer fallback.
     pub fn highlight(&self, text: &str) -> Vec<HighlightSpan> {
-        #[cfg(feature = "tree-sitter")]
-        {
-            if let Some(spans) = highlight_tree_sitter(text, self.language) {
-                return spans;
-            }
-        }
-        self.highlight_fallback(text)
+        self.registry.highlight(text, &self.language_id)
     }
 
     /// Meng-highlight teks hanya dengan tokenizer fallback.
     pub fn highlight_fallback(&self, text: &str) -> Vec<HighlightSpan> {
-        let mut spans = match self.language {
-            Language::Rust => highlight_rust_fallback(text),
-            Language::Json => highlight_json_fallback(text),
-            Language::PlainText => Vec::new(),
-        };
-        normalize_spans(&mut spans, text.len());
-        spans
+        self.registry.highlight_fallback(text, &self.language_id)
     }
 }
 
@@ -131,7 +290,21 @@ pub fn highlight(text: &str, language: Language) -> Vec<HighlightSpan> {
     Highlighter::new(language).highlight(text)
 }
 
-fn normalize_spans(spans: &mut Vec<HighlightSpan>, text_len: usize) {
+/// Meng-highlight teks dengan backend tree-sitter.
+///
+/// Mengembalikan `None` untuk teks polos, bahasa tanpa grammar, atau
+/// bila parsing gagal, supaya pemakai bisa jatuh ke tokenizer
+/// fallback.
+#[cfg(feature = "tree-sitter")]
+pub fn highlight_tree_sitter(text: &str, language: Language) -> Option<Vec<HighlightSpan>> {
+    let definition = language.definition();
+    if !definition.has_grammar() {
+        return None;
+    }
+    tree_sitter_backend::highlight(text, &definition)
+}
+
+pub(crate) fn normalize_spans(spans: &mut Vec<HighlightSpan>, text_len: usize) {
     spans.retain(|span| span.range.start < span.range.end && span.range.end <= text_len);
     spans.sort_by(|a, b| {
         a.range
@@ -152,361 +325,10 @@ fn normalize_spans(spans: &mut Vec<HighlightSpan>, text_len: usize) {
     *spans = kept;
 }
 
-const RUST_KEYWORDS: &[&str] = &[
-    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
-    "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref",
-    "return", "self", "static", "struct", "super", "trait", "type", "unsafe", "use", "where",
-    "while",
-];
-
-fn is_ident_start(ch: char) -> bool {
-    ch == '_' || ch.is_alphabetic()
-}
-
-fn is_ident_continue(ch: char) -> bool {
-    ch == '_' || ch.is_alphanumeric()
-}
-
-fn scan_string(text: &str, start: usize) -> usize {
-    let bytes = text.as_bytes();
-    let mut index = start + 1;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'\\' => index += 2,
-            b'"' => return index + 1,
-            b'\n' => return index,
-            _ => index += 1,
-        }
-    }
-    bytes.len()
-}
-
-fn scan_raw_string(text: &str, start: usize) -> Option<usize> {
-    let rest = &text[start..];
-    let hashes = rest[1..].chars().take_while(|ch| *ch == '#').count();
-    if !rest[1 + hashes..].starts_with('"') {
-        return None;
-    }
-    let closing = format!("\"{}", "#".repeat(hashes));
-    let body_start = start + 1 + hashes + 1;
-    text[body_start..]
-        .find(&closing)
-        .map(|offset| body_start + offset + closing.len())
-        .or(Some(text.len()))
-}
-
-fn highlight_rust_fallback(text: &str) -> Vec<HighlightSpan> {
-    let mut spans = Vec::new();
-    let bytes = text.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        let rest = &text[index..];
-        let ch = rest.chars().next().unwrap_or('\0');
-        if ch.is_whitespace() {
-            index += ch.len_utf8();
-        } else if rest.starts_with("//") {
-            let end = rest.find('\n').map_or(text.len(), |offset| index + offset);
-            spans.push(HighlightSpan::new(index..end, TokenKind::Comment));
-            index = end;
-        } else if rest.starts_with("/*") {
-            let mut depth = 0_usize;
-            let mut cursor = index;
-            while cursor < bytes.len() {
-                if text[cursor..].starts_with("/*") {
-                    depth += 1;
-                    cursor += 2;
-                } else if text[cursor..].starts_with("*/") {
-                    depth -= 1;
-                    cursor += 2;
-                    if depth == 0 {
-                        break;
-                    }
-                } else {
-                    cursor += 1;
-                }
-            }
-            spans.push(HighlightSpan::new(index..cursor, TokenKind::Comment));
-            index = cursor;
-        } else if rest.starts_with("#[") || rest.starts_with("#![") {
-            let end = rest
-                .find(']')
-                .map_or(text.len(), |offset| index + offset + 1);
-            spans.push(HighlightSpan::new(index..end, TokenKind::Attribute));
-            index = end;
-        } else if ch == '"' || rest.starts_with("b\"") {
-            let quote = if ch == '"' { index } else { index + 1 };
-            let end = scan_string(text, quote);
-            spans.push(HighlightSpan::new(index..end, TokenKind::String));
-            index = end;
-        } else if ch == 'r' && (rest.starts_with("r\"") || rest.starts_with("r#")) {
-            if let Some(end) = scan_raw_string(text, index) {
-                spans.push(HighlightSpan::new(index..end, TokenKind::String));
-                index = end;
-            } else {
-                index += 1;
-            }
-        } else if ch == '\'' {
-            let mut chars = rest[1..].chars();
-            match (chars.next(), chars.next()) {
-                (Some('\\'), Some(_)) => {
-                    let end = rest.find('\'').map_or(text.len(), |offset| {
-                        if offset == 0 {
-                            text.len()
-                        } else {
-                            index + offset + 1
-                        }
-                    });
-                    let end = if end <= index + 2 {
-                        (index + 4).min(text.len())
-                    } else {
-                        end
-                    };
-                    spans.push(HighlightSpan::new(index..end, TokenKind::String));
-                    index = end;
-                }
-                (Some(inner), Some('\'')) if inner != '\'' => {
-                    let end = index + 1 + inner.len_utf8() + 1;
-                    spans.push(HighlightSpan::new(index..end, TokenKind::String));
-                    index = end;
-                }
-                _ => {
-                    let mut end = index + 1;
-                    while end < bytes.len() {
-                        let next = text[end..].chars().next().unwrap_or('\0');
-                        if is_ident_continue(next) {
-                            end += next.len_utf8();
-                        } else {
-                            break;
-                        }
-                    }
-                    if end > index + 1 {
-                        spans.push(HighlightSpan::new(index..end, TokenKind::Attribute));
-                        index = end;
-                    } else {
-                        spans.push(HighlightSpan::new(index..index + 1, TokenKind::Punctuation));
-                        index += 1;
-                    }
-                }
-            }
-        } else if ch.is_ascii_digit() {
-            let mut end = index;
-            while end < bytes.len() {
-                let byte = bytes[end];
-                if byte.is_ascii_alphanumeric()
-                    || byte == b'_'
-                    || (byte == b'.' && bytes.get(end + 1).is_some_and(u8::is_ascii_digit))
-                {
-                    end += 1;
-                } else {
-                    break;
-                }
-            }
-            spans.push(HighlightSpan::new(index..end, TokenKind::Number));
-            index = end;
-        } else if is_ident_start(ch) {
-            let mut end = index + ch.len_utf8();
-            while end < bytes.len() {
-                let next = text[end..].chars().next().unwrap_or('\0');
-                if is_ident_continue(next) {
-                    end += next.len_utf8();
-                } else {
-                    break;
-                }
-            }
-            let word = &text[index..end];
-            let after = text[end..].trim_start();
-            let kind = if RUST_KEYWORDS.contains(&word) {
-                TokenKind::Keyword
-            } else if matches!(word, "true" | "false" | "None" | "Some" | "Ok" | "Err") {
-                TokenKind::Constant
-            } else if word == "Self" || word.chars().next().is_some_and(char::is_uppercase) {
-                TokenKind::Type
-            } else if after.starts_with('(') || after.starts_with('!') {
-                TokenKind::Function
-            } else {
-                TokenKind::Variable
-            };
-            spans.push(HighlightSpan::new(index..end, kind));
-            index = end;
-        } else if "(){}[];,.".contains(ch) {
-            spans.push(HighlightSpan::new(
-                index..index + ch.len_utf8(),
-                TokenKind::Punctuation,
-            ));
-            index += ch.len_utf8();
-        } else if "+-*/%=<>!&|^~?:#".contains(ch) {
-            let mut end = index + ch.len_utf8();
-            while end < bytes.len() {
-                let next = text[end..].chars().next().unwrap_or('\0');
-                if "+-*/%=<>!&|^~".contains(next) && !text[end..].starts_with("//") {
-                    end += next.len_utf8();
-                } else {
-                    break;
-                }
-            }
-            spans.push(HighlightSpan::new(index..end, TokenKind::Operator));
-            index = end;
-        } else {
-            spans.push(HighlightSpan::new(
-                index..index + ch.len_utf8(),
-                TokenKind::Text,
-            ));
-            index += ch.len_utf8();
-        }
-    }
-    spans
-}
-
-fn highlight_json_fallback(text: &str) -> Vec<HighlightSpan> {
-    let mut spans = Vec::new();
-    let bytes = text.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        let rest = &text[index..];
-        let ch = rest.chars().next().unwrap_or('\0');
-        if ch.is_whitespace() {
-            index += ch.len_utf8();
-        } else if ch == '"' {
-            let end = scan_string(text, index);
-            let kind = if text[end..].trim_start().starts_with(':') {
-                TokenKind::Property
-            } else {
-                TokenKind::String
-            };
-            spans.push(HighlightSpan::new(index..end, kind));
-            index = end;
-        } else if ch.is_ascii_digit()
-            || (ch == '-' && bytes.get(index + 1).is_some_and(u8::is_ascii_digit))
-        {
-            let mut end = index + 1;
-            while end < bytes.len()
-                && (bytes[end].is_ascii_digit()
-                    || matches!(bytes[end], b'.' | b'e' | b'E' | b'+' | b'-'))
-            {
-                end += 1;
-            }
-            spans.push(HighlightSpan::new(index..end, TokenKind::Number));
-            index = end;
-        } else if is_ident_start(ch) {
-            let mut end = index + ch.len_utf8();
-            while end < bytes.len() {
-                let next = text[end..].chars().next().unwrap_or('\0');
-                if is_ident_continue(next) {
-                    end += next.len_utf8();
-                } else {
-                    break;
-                }
-            }
-            let kind = if matches!(&text[index..end], "true" | "false" | "null") {
-                TokenKind::Constant
-            } else {
-                TokenKind::Error
-            };
-            spans.push(HighlightSpan::new(index..end, kind));
-            index = end;
-        } else if "{}[]:,".contains(ch) {
-            spans.push(HighlightSpan::new(
-                index..index + ch.len_utf8(),
-                TokenKind::Punctuation,
-            ));
-            index += ch.len_utf8();
-        } else {
-            spans.push(HighlightSpan::new(
-                index..index + ch.len_utf8(),
-                TokenKind::Error,
-            ));
-            index += ch.len_utf8();
-        }
-    }
-    spans
-}
-
-/// Meng-highlight teks dengan backend tree-sitter.
-///
-/// Mengembalikan `None` untuk teks polos atau bila parsing gagal, supaya
-/// pemakai bisa jatuh ke tokenizer fallback.
-#[cfg(feature = "tree-sitter")]
-pub fn highlight_tree_sitter(text: &str, language: Language) -> Option<Vec<HighlightSpan>> {
-    let grammar: tree_sitter::Language = match language {
-        Language::Rust => tree_sitter_rust::LANGUAGE.into(),
-        Language::Json => tree_sitter_json::LANGUAGE.into(),
-        Language::PlainText => return None,
-    };
-    let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&grammar).ok()?;
-    let tree = parser.parse(text, None)?;
-    let mut spans = Vec::new();
-    let mut stack = vec![tree.root_node()];
-    while let Some(node) = stack.pop() {
-        if let Some(kind) = tree_sitter_token_kind(node, language) {
-            spans.push(HighlightSpan::new(node.byte_range(), kind));
-            continue;
-        }
-        let mut cursor = node.walk();
-        let children: Vec<tree_sitter::Node<'_>> = node.children(&mut cursor).collect();
-        stack.extend(children.into_iter().rev());
-    }
-    normalize_spans(&mut spans, text.len());
-    Some(spans)
-}
-
-#[cfg(feature = "tree-sitter")]
-fn tree_sitter_token_kind(node: tree_sitter::Node<'_>, language: Language) -> Option<TokenKind> {
-    if node.is_error() || node.is_missing() {
-        return Some(TokenKind::Error);
-    }
-    let kind = match node.kind() {
-        "line_comment" | "block_comment" => TokenKind::Comment,
-        "string_literal" | "raw_string_literal" | "char_literal" => TokenKind::String,
-        "integer_literal" | "float_literal" | "number" => TokenKind::Number,
-        "boolean_literal" | "true" | "false" | "null" => TokenKind::Constant,
-        "type_identifier" | "primitive_type" => TokenKind::Type,
-        "field_identifier" | "property_identifier" => TokenKind::Property,
-        "attribute_item" | "inner_attribute_item" | "lifetime" => TokenKind::Attribute,
-        "string" if language == Language::Json => {
-            let is_key = node.parent().is_some_and(|parent| {
-                parent.kind() == "pair"
-                    && parent
-                        .child_by_field_name("key")
-                        .is_some_and(|key| key.id() == node.id())
-            });
-            if is_key {
-                TokenKind::Property
-            } else {
-                TokenKind::String
-            }
-        }
-        "identifier" => {
-            let parent_kind = node.parent().map_or("", |parent| parent.kind());
-            if parent_kind.contains("function")
-                || parent_kind == "call_expression"
-                || parent_kind == "macro_invocation"
-            {
-                TokenKind::Function
-            } else {
-                TokenKind::Variable
-            }
-        }
-        other if RUST_KEYWORDS.contains(&other) => TokenKind::Keyword,
-        other
-            if node.child_count() == 0
-                && !other.is_empty()
-                && other.chars().all(|ch| !ch.is_alphanumeric() && ch != '_') =>
-        {
-            if "(){}[];,.".contains(other) {
-                TokenKind::Punctuation
-            } else {
-                TokenKind::Operator
-            }
-        }
-        _ => return None,
-    };
-    Some(kind)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nyawit_editor_theme::{Color, Theme};
 
     fn kinds_for<'a>(text: &'a str, spans: &[HighlightSpan], kind: TokenKind) -> Vec<&'a str> {
         spans
@@ -516,19 +338,36 @@ mod tests {
             .collect()
     }
 
+    fn captures_for<'a>(text: &'a str, spans: &[HighlightSpan], capture: &str) -> Vec<&'a str> {
+        spans
+            .iter()
+            .filter(|span| span.capture.as_str() == capture)
+            .map(|span| &text[span.range.clone()])
+            .collect()
+    }
+
     #[test]
     fn language_detection() {
         assert_eq!(Language::from_extension("rs"), Language::Rust);
         assert_eq!(Language::from_extension("JSON"), Language::Json);
+        assert_eq!(Language::from_extension("kt"), Language::Kotlin);
+        assert_eq!(Language::from_extension("tsx"), Language::TypeScript);
+        assert_eq!(Language::from_extension("mjs"), Language::JavaScript);
+        assert_eq!(Language::from_extension("py"), Language::Python);
+        assert_eq!(Language::from_extension("md"), Language::Markdown);
+        assert_eq!(Language::from_extension("yml"), Language::Yaml);
+        assert_eq!(Language::from_extension("toml"), Language::Toml);
         assert_eq!(
             Language::from_path(Path::new("src/main.rs")),
             Language::Rust
         );
+        assert_eq!(Language::from_path(Path::new("Cargo.toml")), Language::Toml);
         assert_eq!(
             Language::from_path(Path::new("README")),
             Language::PlainText
         );
         assert_eq!(Language::from_name("rust"), Language::Rust);
+        assert_eq!(Language::from_name("kt"), Language::Kotlin);
     }
 
     #[test]
@@ -578,6 +417,172 @@ mod tests {
     }
 
     #[test]
+    fn kotlin_fallback_tokens() {
+        let text = "data class Pohon(val nama: String, val umur: Int = 3)\nfun tanam() { println(\"halo ${Pohon::class}\") } // ok\n";
+        let spans = Highlighter::new(Language::Kotlin).highlight_fallback(text);
+        assert!(captures_for(text, &spans, "keyword").contains(&"fun"));
+        assert!(kinds_for(text, &spans, TokenKind::Type).contains(&"String"));
+        assert!(kinds_for(text, &spans, TokenKind::Number).contains(&"3"));
+        assert!(kinds_for(text, &spans, TokenKind::Comment).contains(&"// ok"));
+    }
+
+    #[test]
+    fn typescript_and_javascript_fallback_tokens() {
+        let ts = "interface Pohon { nama: string }\nconst tanam = (n: number): string => `pohon ${n}`;\n";
+        let spans = Highlighter::new(Language::TypeScript).highlight_fallback(ts);
+        assert!(captures_for(ts, &spans, "keyword").contains(&"interface"));
+        assert!(kinds_for(ts, &spans, TokenKind::Type).contains(&"string"));
+        assert!(kinds_for(ts, &spans, TokenKind::String)
+            .iter()
+            .any(|token| token.contains("pohon")));
+        let js = "const x = 1; // satu\nfunction f() { return `x=${x}`; }\n";
+        let spans = Highlighter::new(Language::JavaScript).highlight_fallback(js);
+        assert!(captures_for(js, &spans, "keyword.control").contains(&"return"));
+        assert!(kinds_for(js, &spans, TokenKind::Function).contains(&"f"));
+    }
+
+    #[test]
+    fn python_fallback_tokens() {
+        let text = "@dataclass\nclass Pohon:\n    def tanam(self, n: int = 3) -> str:  # tanam\n        return f\"{n} pohon\"\n";
+        let spans = Highlighter::new(Language::Python).highlight_fallback(text);
+        assert!(captures_for(text, &spans, "keyword").contains(&"class"));
+        assert!(captures_for(text, &spans, "keyword.control").contains(&"return"));
+        assert!(kinds_for(text, &spans, TokenKind::Attribute).contains(&"@dataclass"));
+        assert!(kinds_for(text, &spans, TokenKind::Comment).contains(&"# tanam"));
+        assert!(kinds_for(text, &spans, TokenKind::Type).contains(&"int"));
+    }
+
+    #[test]
+    fn yaml_and_toml_fallback_tokens() {
+        let yaml = "nama: sawit\njumlah: 3\naktif: true # ya\n";
+        let spans = Highlighter::new(Language::Yaml).highlight_fallback(yaml);
+        assert!(kinds_for(yaml, &spans, TokenKind::Property).contains(&"nama"));
+        assert!(kinds_for(yaml, &spans, TokenKind::Number).contains(&"3"));
+        assert!(kinds_for(yaml, &spans, TokenKind::Constant).contains(&"true"));
+        let toml = "[paket]\nnama = \"nyawit\" # nama\nversi = 2\n";
+        let spans = Highlighter::new(Language::Toml).highlight_fallback(toml);
+        assert!(kinds_for(toml, &spans, TokenKind::Tag).contains(&"[paket]"));
+        assert!(kinds_for(toml, &spans, TokenKind::Property).contains(&"nama"));
+        assert!(kinds_for(toml, &spans, TokenKind::String).contains(&"\"nyawit\""));
+    }
+
+    #[test]
+    fn markdown_fence_injection_highlights_inner_language() {
+        let text =
+            "# Judul\n\n```rust\nfn main() { let x = 42; }\n```\n\nteks **tebal** dan `kode`\n";
+        let registry = LanguageRegistry::with_builtins();
+        let spans = registry.highlight(text, &Language::Markdown.id());
+        assert!(captures_for(text, &spans, "markup.heading")
+            .iter()
+            .any(|token| token.contains("Judul")));
+        assert!(captures_for(text, &spans, "keyword").contains(&"fn"));
+        assert!(kinds_for(text, &spans, TokenKind::Number).contains(&"42"));
+        assert!(captures_for(text, &spans, "markup.bold").contains(&"**tebal**"));
+        let injections = registry.injections(text, &Language::Markdown.id());
+        assert_eq!(injections.len(), 1);
+        assert_eq!(injections[0].language.as_str(), "rust");
+        assert!(text[injections[0].content_range.clone()].contains("fn main"));
+    }
+
+    #[test]
+    fn delimited_injection_for_script_blocks() {
+        let mut registry = LanguageRegistry::with_builtins();
+        let config = LanguageConfig {
+            markup_tags: true,
+            string_quotes: vec!['"'],
+            ..LanguageConfig::default()
+        };
+        registry
+            .register(
+                LanguageDefinition::new("html", "HTML")
+                    .with_extensions(["html"])
+                    .with_config(config)
+                    .with_injection(InjectionRule::delimited(
+                        "<script>",
+                        "</script>",
+                        "javascript",
+                    )),
+            )
+            .unwrap();
+        let text = "<p>halo</p><script>const x = 1;</script>\n";
+        let spans = registry.highlight(text, &LanguageId::new("html"));
+        assert!(kinds_for(text, &spans, TokenKind::Tag).contains(&"p"));
+        assert!(captures_for(text, &spans, "keyword").contains(&"const"));
+        assert!(kinds_for(text, &spans, TokenKind::Number).contains(&"1"));
+    }
+
+    #[test]
+    fn custom_language_registration_highlights() {
+        let mut registry = LanguageRegistry::with_builtins();
+        let config = LanguageConfig {
+            keywords: vec!["tanam".to_owned(), "jaga".to_owned()],
+            line_comments: vec!["--".to_owned()],
+            ..LanguageConfig::default()
+        };
+        let id = registry
+            .register(
+                LanguageDefinition::new("sawit", "Sawit")
+                    .with_extensions(["swt"])
+                    .with_config(config)
+                    .with_rule(TokenRule::words(["hutan"], "tag")),
+            )
+            .unwrap();
+        assert_eq!(
+            registry
+                .detect_for_path(Path::new("kebun.swt"))
+                .map(|definition| definition.id().clone()),
+            Some(id.clone())
+        );
+        let text = "tanam hutan -- komentar\n";
+        let spans = registry.highlight(text, &id);
+        assert!(captures_for(text, &spans, "keyword").contains(&"tanam"));
+        assert!(captures_for(text, &spans, "tag").contains(&"hutan"));
+        assert!(captures_for(text, &spans, "comment").contains(&"-- komentar"));
+        assert!(matches!(
+            registry.register(LanguageDefinition::new("sawit", "Sawit Lagi")),
+            Err(RegistryError::DuplicateLanguage { .. })
+        ));
+    }
+
+    #[test]
+    fn capture_override_changes_color_without_theme_change() {
+        let theme = Theme::hutan_malam();
+        let mut registry = LanguageRegistry::with_builtins();
+        let text = "fn main() { if true { return; } }\n";
+        let spans = registry.highlight(text, &Language::Rust.id());
+        let keyword = spans
+            .iter()
+            .find(|span| &text[span.range.clone()] == "fn")
+            .unwrap()
+            .clone();
+        let control = spans
+            .iter()
+            .find(|span| &text[span.range.clone()] == "if")
+            .unwrap()
+            .clone();
+        assert_eq!(
+            registry.resolve_color(&keyword, &theme),
+            theme.syntax.keyword
+        );
+        registry.set_capture_override("keyword", Color::rgb(255, 0, 128));
+        assert_eq!(
+            registry.resolve_color(&keyword, &theme),
+            Color::rgb(255, 0, 128)
+        );
+        assert_eq!(
+            registry.resolve_color(&control, &theme),
+            Color::rgb(255, 0, 128),
+            "override keyword berlaku untuk keyword.control"
+        );
+        registry.set_capture_override("@keyword.control", Color::rgb(0, 128, 255));
+        assert_eq!(
+            registry.resolve_color(&control, &theme),
+            Color::rgb(0, 128, 255)
+        );
+        assert_eq!(theme.syntax.keyword, Theme::hutan_malam().syntax.keyword);
+    }
+
+    #[test]
     fn plain_text_has_no_spans() {
         assert!(highlight("halo dunia", Language::PlainText).is_empty());
     }
@@ -585,11 +590,11 @@ mod tests {
     #[test]
     fn spans_are_sorted_non_overlapping_and_on_boundaries() {
         let text = "fn f() { let s = \"🌴\"; /* blok /* bersarang */ selesai */ }\n";
-        for language in [Language::Rust, Language::Json] {
+        for language in Language::ALL {
             let spans = Highlighter::new(language).highlight(text);
             let mut previous_end = 0;
             for span in &spans {
-                assert!(span.range.start >= previous_end, "{span:?}");
+                assert!(span.range.start >= previous_end, "{language:?} {span:?}");
                 assert!(text.is_char_boundary(span.range.start));
                 assert!(text.is_char_boundary(span.range.end));
                 previous_end = span.range.end;
@@ -619,5 +624,28 @@ mod tests {
             kinds_for(text, &spans, TokenKind::String),
             vec!["\"sawit\""]
         );
+    }
+
+    #[cfg(feature = "tree-sitter-all")]
+    #[test]
+    fn tree_sitter_optional_grammars() {
+        let registry = LanguageRegistry::with_builtins();
+        for (language, text, keyword) in [
+            (Language::Python, "def f():\n    return 1\n", "def"),
+            (Language::JavaScript, "const x = 1;\n", "const"),
+            (Language::TypeScript, "const x: number = 1;\n", "const"),
+        ] {
+            let spans = registry.highlight(text, &language.id());
+            assert!(
+                kinds_for(text, &spans, TokenKind::Keyword).contains(&keyword),
+                "{language:?}: {spans:?}"
+            );
+        }
+        let yaml = "nama: sawit\njumlah: 3\n";
+        let spans = registry.highlight(yaml, &Language::Yaml.id());
+        assert!(!spans.is_empty(), "yaml tree-sitter kosong");
+        let toml = "nama = \"nyawit\"\n";
+        let spans = registry.highlight(toml, &Language::Toml.id());
+        assert!(!spans.is_empty(), "toml tree-sitter kosong");
     }
 }

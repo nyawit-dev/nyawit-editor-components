@@ -1,0 +1,595 @@
+//! Mesin tokenizer fallback generik yang digerakkan konfigurasi bahasa.
+
+use std::ops::Range;
+
+use crate::capture::CaptureName;
+use crate::definition::{LanguageDefinition, RuleEnd, TokenRule};
+use crate::HighlightSpan;
+
+pub(crate) fn is_ident_start(ch: char) -> bool {
+    ch == '_' || ch == '$' || ch.is_alphabetic()
+}
+
+pub(crate) fn is_ident_continue(ch: char) -> bool {
+    ch == '_' || ch == '$' || ch.is_alphanumeric()
+}
+
+fn ident_end(text: &str, start: usize) -> usize {
+    let mut end = start;
+    for ch in text[start..].chars() {
+        if is_ident_continue(ch) {
+            end += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    end
+}
+
+fn line_start(text: &str, offset: usize) -> usize {
+    text[..offset].rfind('\n').map_or(0, |index| index + 1)
+}
+
+fn previous_non_space(text: &str, offset: usize) -> Option<char> {
+    text[..offset].chars().rev().find(|ch| !ch.is_whitespace())
+}
+
+fn next_non_space(text: &str, offset: usize) -> Option<char> {
+    text[offset..].chars().find(|ch| !ch.is_whitespace())
+}
+
+fn scan_quoted(text: &str, start: usize, quote: char) -> usize {
+    let mut index = start + quote.len_utf8();
+    while index < text.len() {
+        let ch = text[index..].chars().next().unwrap_or('\0');
+        match ch {
+            '\\' => {
+                index += 1;
+                if index < text.len() {
+                    index += text[index..].chars().next().map_or(0, char::len_utf8);
+                }
+            }
+            '\n' => return index,
+            _ if ch == quote => return index + ch.len_utf8(),
+            _ => index += ch.len_utf8(),
+        }
+    }
+    text.len()
+}
+
+fn scan_triple_quoted(text: &str, start: usize, quote: char) -> usize {
+    let closing: String = std::iter::repeat_n(quote, 3).collect();
+    let body = start + 3 * quote.len_utf8();
+    text[body..]
+        .find(&closing)
+        .map_or(text.len(), |offset| body + offset + closing.len())
+}
+
+fn scan_raw_string(text: &str, start: usize) -> Option<usize> {
+    let rest = &text[start..];
+    let prefix_len = if rest.starts_with("br") { 2 } else { 1 };
+    let hashes = rest[prefix_len..]
+        .chars()
+        .take_while(|ch| *ch == '#')
+        .count();
+    if !rest[prefix_len + hashes..].starts_with('"') {
+        return None;
+    }
+    let closing = format!("\"{}", "#".repeat(hashes));
+    let body = start + prefix_len + hashes + 1;
+    Some(
+        text[body..]
+            .find(&closing)
+            .map_or(text.len(), |offset| body + offset + closing.len()),
+    )
+}
+
+fn scan_block_comment(text: &str, start: usize, open: &str, close: &str, nested: bool) -> usize {
+    let mut depth = 0_usize;
+    let mut cursor = start;
+    while cursor < text.len() {
+        if text[cursor..].starts_with(open) {
+            depth += 1;
+            cursor += open.len();
+        } else if text[cursor..].starts_with(close) {
+            depth = depth.saturating_sub(1);
+            cursor += close.len();
+            if depth == 0 || !nested {
+                return cursor;
+            }
+        } else {
+            cursor += text[cursor..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    text.len()
+}
+
+fn scan_balanced(text: &str, start: usize, open: char, close: char) -> usize {
+    let mut depth = 0_usize;
+    let mut cursor = start;
+    while cursor < text.len() {
+        let ch = text[cursor..].chars().next().unwrap_or('\0');
+        if ch == open {
+            depth += 1;
+        } else if ch == close {
+            depth = depth.saturating_sub(1);
+            cursor += ch.len_utf8();
+            if depth == 0 {
+                return cursor;
+            }
+            continue;
+        }
+        cursor += ch.len_utf8();
+    }
+    text.len()
+}
+
+fn push(spans: &mut Vec<HighlightSpan>, range: Range<usize>, capture: &str) {
+    if range.start < range.end {
+        spans.push(HighlightSpan::with_capture(
+            range,
+            CaptureName::new(capture),
+        ));
+    }
+}
+
+fn custom_rule_match(rule: &TokenRule, text: &str, start: usize) -> Option<usize> {
+    let rest = &text[start..];
+    match rule {
+        TokenRule::Words { words, .. } => {
+            let ch = rest.chars().next()?;
+            if !is_ident_start(ch) {
+                return None;
+            }
+            let end = ident_end(text, start);
+            words
+                .iter()
+                .any(|word| word == &text[start..end])
+                .then_some(end)
+        }
+        TokenRule::Prefix { prefix, until, .. } => {
+            if !rest.starts_with(prefix.as_str()) {
+                return None;
+            }
+            let body = start + prefix.len();
+            let end = match until {
+                RuleEnd::LineEnd => rest.find('\n').map_or(text.len(), |offset| start + offset),
+                RuleEnd::Whitespace => text[body..]
+                    .find(char::is_whitespace)
+                    .map_or(text.len(), |offset| body + offset),
+                RuleEnd::WordEnd => ident_end(text, body),
+            };
+            Some(end)
+        }
+        TokenRule::Delimited {
+            start: open,
+            end: close,
+            ..
+        } => {
+            if !rest.starts_with(open.as_str()) {
+                return None;
+            }
+            let body = start + open.len();
+            Some(
+                text[body..]
+                    .find(close.as_str())
+                    .map_or(text.len(), |offset| body + offset + close.len()),
+            )
+        }
+        TokenRule::Matcher { matcher, .. } => matcher(rest)
+            .filter(|len| *len > 0 && start + len <= text.len() && rest.is_char_boundary(*len))
+            .map(|len| start + len),
+    }
+}
+
+fn tokenize_interpolated(
+    definition: &LanguageDefinition,
+    text: &str,
+    start: usize,
+    quote: char,
+    multiline: bool,
+    spans: &mut Vec<HighlightSpan>,
+) -> usize {
+    let mut segment = start;
+    let mut index = start + quote.len_utf8();
+    while index < text.len() {
+        let rest = &text[index..];
+        let ch = rest.chars().next().unwrap_or('\0');
+        if ch == '\\' {
+            index += 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
+        } else if rest.starts_with("${") {
+            push(spans, segment..index, CaptureName::STRING);
+            let inner_start = index + 2;
+            let inner_end = scan_balanced(text, index + 1, '{', '}');
+            let inner_close = inner_end.saturating_sub(1);
+            push(spans, index..inner_start, CaptureName::PUNCTUATION);
+            if inner_close > inner_start {
+                let mut inner = tokenize(definition, &text[inner_start..inner_close]);
+                for span in &mut inner {
+                    span.range.start += inner_start;
+                    span.range.end += inner_start;
+                }
+                spans.extend(inner);
+            }
+            push(spans, inner_close..inner_end, CaptureName::PUNCTUATION);
+            segment = inner_end;
+            index = inner_end;
+        } else if ch == quote {
+            let end = index + ch.len_utf8();
+            push(spans, segment..end, CaptureName::STRING);
+            return end;
+        } else if ch == '\n' && !multiline {
+            push(spans, segment..index, CaptureName::STRING);
+            return index;
+        } else {
+            index += ch.len_utf8();
+        }
+    }
+    push(spans, segment..text.len(), CaptureName::STRING);
+    text.len()
+}
+
+fn tokenize_markup_tag(
+    definition: &LanguageDefinition,
+    text: &str,
+    start: usize,
+    spans: &mut Vec<HighlightSpan>,
+) -> Option<usize> {
+    let rest = &text[start..];
+    let mut cursor = start + 1;
+    if text[cursor..].starts_with('/') {
+        cursor += 1;
+    }
+    let name_start = cursor;
+    let name_ch = text[cursor..].chars().next()?;
+    if !name_ch.is_alphabetic() {
+        return None;
+    }
+    cursor = ident_end(text, cursor);
+    while text[cursor..].starts_with(['-', ':']) {
+        cursor += 1;
+        cursor = ident_end(text, cursor);
+    }
+    push(spans, start..name_start, CaptureName::PUNCTUATION);
+    push(spans, name_start..cursor, CaptureName::TAG);
+    let _ = definition;
+    while cursor < text.len() {
+        let ch = text[cursor..].chars().next().unwrap_or('\0');
+        if ch == '>' {
+            push(spans, cursor..cursor + 1, CaptureName::PUNCTUATION);
+            return Some(cursor + 1);
+        }
+        if ch.is_whitespace() || ch == '/' {
+            cursor += ch.len_utf8();
+        } else if ch == '"' || ch == '\'' {
+            let end = scan_quoted(text, cursor, ch);
+            push(spans, cursor..end, CaptureName::STRING);
+            cursor = end;
+        } else if is_ident_start(ch) {
+            let end = ident_end(text, cursor);
+            push(spans, cursor..end, CaptureName::ATTRIBUTE);
+            cursor = end;
+        } else {
+            push(spans, cursor..cursor + ch.len_utf8(), CaptureName::OPERATOR);
+            cursor += ch.len_utf8();
+        }
+        if rest[..cursor - start].contains('\n') && cursor - start > 512 {
+            break;
+        }
+    }
+    Some(cursor)
+}
+
+fn tokenize_markdown_inline(
+    text: &str,
+    start: usize,
+    spans: &mut Vec<HighlightSpan>,
+) -> Option<usize> {
+    let rest = &text[start..];
+    if rest.starts_with("**") || rest.starts_with("__") {
+        let marker = &rest[..2];
+        if let Some(offset) = rest[2..].find(marker) {
+            let end = start + 2 + offset + 2;
+            push(spans, start..end, "markup.bold");
+            return Some(end);
+        }
+        return None;
+    }
+    if rest.starts_with('`') && !rest.starts_with("```") {
+        if let Some(offset) = rest[1..].find('`') {
+            let end = start + 1 + offset + 1;
+            if !text[start..end].contains('\n') {
+                push(spans, start..end, "markup.raw");
+                return Some(end);
+            }
+        }
+        return None;
+    }
+    if rest.starts_with('[') {
+        if let Some(close) = rest.find("](") {
+            if let Some(paren) = rest[close + 2..].find(')') {
+                let label_end = start + close;
+                let url_start = label_end + 2;
+                let url_end = url_start + paren;
+                push(spans, start..start + 1, CaptureName::PUNCTUATION);
+                push(spans, start + 1..label_end, "markup.link.text");
+                push(spans, label_end..url_start, CaptureName::PUNCTUATION);
+                push(spans, url_start..url_end, "markup.link.url");
+                push(spans, url_end..url_end + 1, CaptureName::PUNCTUATION);
+                return Some(url_end + 1);
+            }
+        }
+        return None;
+    }
+    None
+}
+
+/// Men-tokenize teks memakai konfigurasi dan aturan custom definisi.
+pub(crate) fn tokenize(definition: &LanguageDefinition, text: &str) -> Vec<HighlightSpan> {
+    let config = definition.config();
+    let mut spans = Vec::new();
+    let mut index = 0;
+    while index < text.len() {
+        let rest = &text[index..];
+        let ch = rest.chars().next().unwrap_or('\0');
+        let at_line_indent = text[line_start(text, index)..index]
+            .chars()
+            .all(|c| c == ' ' || c == '\t');
+        if ch.is_whitespace() {
+            index += ch.len_utf8();
+            continue;
+        }
+        let mut matched_custom = false;
+        for rule in definition.rules() {
+            if let Some(end) = custom_rule_match(rule, text, index) {
+                spans.push(HighlightSpan::with_capture(
+                    index..end,
+                    rule.capture().clone(),
+                ));
+                index = end;
+                matched_custom = true;
+                break;
+            }
+        }
+        if matched_custom {
+            continue;
+        }
+        if let Some(comment) = config
+            .line_comments
+            .iter()
+            .filter(|prefix| rest.starts_with(prefix.as_str()))
+            .max_by_key(|prefix| prefix.len())
+        {
+            let _ = comment;
+            let end = rest.find('\n').map_or(text.len(), |offset| index + offset);
+            push(&mut spans, index..end, CaptureName::COMMENT);
+            index = end;
+            continue;
+        }
+        if let Some(block) = config
+            .block_comments
+            .iter()
+            .find(|block| rest.starts_with(block.start.as_str()))
+        {
+            let end = scan_block_comment(text, index, &block.start, &block.end, block.nested);
+            push(&mut spans, index..end, CaptureName::COMMENT);
+            index = end;
+            continue;
+        }
+        if config.headings && at_line_indent && ch == '#' {
+            let hashes = rest.chars().take_while(|c| *c == '#').count();
+            if hashes <= 6 && rest[hashes..].starts_with([' ', '\t']) {
+                let end = rest.find('\n').map_or(text.len(), |offset| index + offset);
+                push(&mut spans, index..end, "markup.heading");
+                index = end;
+                continue;
+            }
+        }
+        if config.table_headers && at_line_indent && ch == '[' {
+            let line_end = rest.find('\n').map_or(text.len(), |offset| index + offset);
+            if text[index..line_end].trim_end().ends_with(']') {
+                push(&mut spans, index..line_end, CaptureName::TAG);
+                index = line_end;
+                continue;
+            }
+        }
+        if let Some(prefix) = config
+            .attribute_prefixes
+            .iter()
+            .find(|prefix| rest.starts_with(prefix.as_str()))
+        {
+            let open_at = index + prefix.len() - 1;
+            let end = scan_balanced(text, open_at, '[', ']');
+            push(&mut spans, index..end, CaptureName::ATTRIBUTE);
+            index = end;
+            continue;
+        }
+        if config.markdown_inline {
+            if let Some(end) = tokenize_markdown_inline(text, index, &mut spans) {
+                index = end;
+                continue;
+            }
+        }
+        if config.markup_tags && ch == '<' {
+            if let Some(end) = tokenize_markup_tag(definition, text, index, &mut spans) {
+                index = end;
+                continue;
+            }
+        }
+        if config.decorators && ch == '@' {
+            let name_start = index + 1;
+            if text[name_start..]
+                .chars()
+                .next()
+                .is_some_and(is_ident_start)
+            {
+                let mut end = ident_end(text, name_start);
+                while text[end..].starts_with('.')
+                    && text[end + 1..].chars().next().is_some_and(is_ident_start)
+                {
+                    end = ident_end(text, end + 1);
+                }
+                push(&mut spans, index..end, CaptureName::ATTRIBUTE);
+                index = end;
+                continue;
+            }
+        }
+        if config.raw_strings
+            && (rest.starts_with("r\"")
+                || rest.starts_with("r#")
+                || rest.starts_with("br\"")
+                || rest.starts_with("br#"))
+        {
+            if let Some(end) = scan_raw_string(text, index) {
+                push(&mut spans, index..end, CaptureName::STRING);
+                index = end;
+                continue;
+            }
+        }
+        if config.template_quote == Some(ch) {
+            index = tokenize_interpolated(definition, text, index, ch, true, &mut spans);
+            continue;
+        }
+        if config.string_quotes.contains(&ch) {
+            let triple = config.triple_quoted_strings
+                && rest.chars().take(3).all(|c| c == ch)
+                && rest.chars().count() >= 3;
+            if triple {
+                let end = scan_triple_quoted(text, index, ch);
+                push(&mut spans, index..end, CaptureName::STRING);
+                index = end;
+            } else if config.string_interpolation {
+                index = tokenize_interpolated(definition, text, index, ch, false, &mut spans);
+            } else {
+                let end = scan_quoted(text, index, ch);
+                let capture = if config.key_value_pairs && next_non_space(text, end) == Some(':') {
+                    CaptureName::PROPERTY
+                } else {
+                    CaptureName::STRING
+                };
+                push(&mut spans, index..end, capture);
+                index = end;
+            }
+            continue;
+        }
+        if ch == '\'' && config.lifetimes {
+            let mut chars = rest[1..].chars();
+            match (chars.next(), chars.next()) {
+                (Some('\\'), Some(_)) => {
+                    let end = scan_quoted(text, index, '\'');
+                    push(&mut spans, index..end, CaptureName::STRING);
+                    index = end;
+                }
+                (Some(inner), Some('\'')) if inner != '\'' => {
+                    let end = index + 1 + inner.len_utf8() + 1;
+                    push(&mut spans, index..end, CaptureName::STRING);
+                    index = end;
+                }
+                _ => {
+                    let end = ident_end(text, index + 1);
+                    if end > index + 1 {
+                        push(&mut spans, index..end, CaptureName::ATTRIBUTE);
+                        index = end;
+                    } else {
+                        push(&mut spans, index..index + 1, CaptureName::PUNCTUATION);
+                        index += 1;
+                    }
+                }
+            }
+            continue;
+        }
+        if ch.is_ascii_digit() {
+            let mut end = index;
+            while end < text.len() {
+                let byte = text.as_bytes()[end];
+                if byte.is_ascii_alphanumeric()
+                    || byte == b'_'
+                    || (byte == b'.'
+                        && text.as_bytes().get(end + 1).is_some_and(u8::is_ascii_digit))
+                {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            push(&mut spans, index..end, CaptureName::NUMBER);
+            index = end;
+            continue;
+        }
+        if is_ident_start(ch) {
+            if (rest.starts_with("b\"") || rest.starts_with("f\"") || rest.starts_with("r\""))
+                && config.string_quotes.contains(&'"')
+                && !config.raw_strings
+            {
+                let end = scan_quoted(text, index + 1, '"');
+                push(&mut spans, index..end, CaptureName::STRING);
+                index = end;
+                continue;
+            }
+            let end = ident_end(text, index);
+            let word = &text[index..end];
+            let after = next_non_space(text, end);
+            let before = previous_non_space(text, index);
+            let capture = if config.is_control_keyword(word) {
+                "keyword.control"
+            } else if config.is_keyword(word) {
+                CaptureName::KEYWORD
+            } else if config.is_constant(word) {
+                CaptureName::CONSTANT
+            } else if config.is_builtin_type(word) {
+                CaptureName::TYPE
+            } else if before == Some('.') {
+                if after == Some('(') {
+                    "function.call"
+                } else {
+                    CaptureName::PROPERTY
+                }
+            } else if config.key_value_pairs
+                && (after == Some(':') || after == Some('='))
+                && before != Some(':')
+            {
+                CaptureName::PROPERTY
+            } else if word.chars().next().is_some_and(char::is_uppercase) {
+                CaptureName::TYPE
+            } else if after == Some('(') || after == Some('!') {
+                "function.call"
+            } else {
+                CaptureName::VARIABLE
+            };
+            push(&mut spans, index..end, capture);
+            index = end;
+            continue;
+        }
+        if "(){}[];,.".contains(ch) {
+            push(
+                &mut spans,
+                index..index + ch.len_utf8(),
+                CaptureName::PUNCTUATION,
+            );
+            index += ch.len_utf8();
+            continue;
+        }
+        if config.operators.contains(ch) {
+            let mut end = index + ch.len_utf8();
+            while end < text.len() {
+                let next = text[end..].chars().next().unwrap_or('\0');
+                if config.operators.contains(next)
+                    && !config
+                        .line_comments
+                        .iter()
+                        .any(|prefix| text[end..].starts_with(prefix.as_str()))
+                {
+                    end += next.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            push(&mut spans, index..end, CaptureName::OPERATOR);
+            index = end;
+            continue;
+        }
+        push(&mut spans, index..index + ch.len_utf8(), CaptureName::TEXT);
+        index += ch.len_utf8();
+    }
+    spans
+}

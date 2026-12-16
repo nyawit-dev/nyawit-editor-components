@@ -17,10 +17,30 @@ nyawit-editor-theme.workspace = true
 tree-sitter = { workspace = true, optional = true }
 tree-sitter-rust = { workspace = true, optional = true }
 tree-sitter-json = { workspace = true, optional = true }
+tree-sitter-python = { workspace = true, optional = true }
+tree-sitter-javascript = { workspace = true, optional = true }
+tree-sitter-typescript = { workspace = true, optional = true }
+tree-sitter-yaml = { workspace = true, optional = true }
+tree-sitter-toml-ng = { workspace = true, optional = true }
 
 [features]
 default = []
-tree-sitter = ["dep:tree-sitter", "dep:tree-sitter-rust", "dep:tree-sitter-json"]
+tree-sitter = ["dep:tree-sitter", "tree-sitter-rust", "tree-sitter-json"]
+tree-sitter-rust = ["dep:tree-sitter", "dep:tree-sitter-rust"]
+tree-sitter-json = ["dep:tree-sitter", "dep:tree-sitter-json"]
+tree-sitter-python = ["dep:tree-sitter", "dep:tree-sitter-python"]
+tree-sitter-javascript = ["dep:tree-sitter", "dep:tree-sitter-javascript"]
+tree-sitter-typescript = ["dep:tree-sitter", "dep:tree-sitter-typescript"]
+tree-sitter-yaml = ["dep:tree-sitter", "dep:tree-sitter-yaml"]
+tree-sitter-toml = ["dep:tree-sitter", "dep:tree-sitter-toml-ng"]
+tree-sitter-all = [
+    "tree-sitter",
+    "tree-sitter-python",
+    "tree-sitter-javascript",
+    "tree-sitter-typescript",
+    "tree-sitter-yaml",
+    "tree-sitter-toml",
+]
 
 [lints]
 workspace = true
