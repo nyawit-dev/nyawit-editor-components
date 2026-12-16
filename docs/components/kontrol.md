@@ -6,32 +6,34 @@ Enam komponen interaksi langsung yang dipakai di toolbar, dialog, maupun panel p
 
 ## Button
 
-Tombol aksi utama dengan dukungan nada semantik (`Tone`), tiga ukuran (`Size`), status nonaktif, dan indikator muat (`loading`).
+Tombol pill radius penuh (tinggi 36/40/44) mengikuti referensi desain SVG: varian `Filled` primer `#0375D2` teks putih, `Surface` permukaan terang `#E8E8E8` teks primer dengan bayangan lembut, dan `Tonal` latar `#CBDCE5` teks `#21323B`, dan `Outlined` tanpa latar border 1px teks primer. Warna dipetakan ke token tema Hutan (`primary`, `on_primary`, `surface_variant`, `primary_container`, `on_primary_container`), jadi tema gelap/terang tetap konsisten. Keadaan nonaktif: latar foreground 12% alfa, teks 38% alfa.
 
 ![Pratinjau Button](../previews/button.png)
 
-```rust
-use nyawit_components::{Button, Size, Tone};
+Versi vektor: [button.svg](../previews/button.svg).
 
-let simpan = Button {
-    label: "Simpan".into(),
-    tone: Tone::Accent,
-    size: Size::Medium,
-    disabled: false,
-    loading: false,
-};
-let proses = Button {
-    loading: true,
-    ..Button::new("Mengirim")
-};
-assert!(simpan.is_enabled());
-assert!(!proses.is_enabled());
+```rust
+use nyawit_components::{Button, ButtonState, Size};
+use nyawit_editor_theme::Theme;
+
+let theme = Theme::hutan_siang();
+let simpan = Button::filled("Enabled");
+let permukaan = Button::surface("Enabled");
+let unggah = Button { size: Size::Large, ..Button::filled("Upload") }
+    .with_leading_icon("upload");
+let nonaktif = Button::filled("Disabled").disabled();
+assert_eq!(simpan.style(&theme, ButtonState::Normal).background.to_hex(), "#0375D2");
+assert!(permukaan.style(&theme, ButtonState::Normal).shadow);
+assert_eq!(unggah.height(), 44.0);
+assert!(!nonaktif.is_enabled());
 ```
 
 **Kustomisasi & API:**
-- `tone: Tone` — `Neutral` (sekunder), `Accent` (aksi utama), `Success`, `Warning`, `Danger`.
-- `size: Size` — `Small`, `Medium`, `Large`.
-- `disabled: bool` & `loading: bool` — keduanya menonaktifkan klik saat aktif (`is_enabled()` mengembalikan `false`).
+- `variant: ButtonVariant` — `Filled`, `Surface`, `Tonal`, `Outlined`; konstruktor `Button::filled/surface/tonal/outlined`.
+- `leading_icon: Option<String>` — ikon di depan label, mis. `"upload"` (`.with_leading_icon(...)`).
+- `size: Size` — `Small` 36, `Medium` 40, `Large` 44; radius selalu setengah tinggi.
+- `style(&theme, ButtonState)` — resolusi warna/geometri untuk `Normal`/`Hover`/`Pressed`/`Disabled`.
+- `disabled: bool` & `loading: bool` — keduanya menonaktifkan klik (`is_enabled()` mengembalikan `false`).
 
 ---
 

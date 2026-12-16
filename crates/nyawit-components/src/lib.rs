@@ -178,10 +178,49 @@ impl Chip {
     }
 }
 
-/// Tombol teks.
+/// Varian visual tombol pill (referensi desain SVG pengguna).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ButtonVariant {
+    /// Terisi warna primer tema, teks `on_primary`.
+    #[default]
+    Filled,
+    /// Permukaan terang `surface_variant`, teks primer, bayangan lembut.
+    Surface,
+    /// Latar `primary_container`, teks `on_primary_container`.
+    Tonal,
+    /// Tanpa latar, border 1px, teks primer.
+    Outlined,
+}
+
+/// Keadaan interaksi tombol untuk resolusi gaya.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ButtonState {
+    #[default]
+    Normal,
+    Hover,
+    Pressed,
+    Disabled,
+}
+
+/// Gaya tombol teresolusi dari tema: warna, geometri pill, dan bayangan.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ButtonStyle {
+    pub background: Color,
+    pub foreground: Color,
+    pub height: f32,
+    pub radius: f32,
+    pub padding_x: f32,
+    pub font_size: f32,
+    pub shadow: bool,
+    pub border: Option<Color>,
+}
+
+/// Tombol teks berbentuk pill (radius penuh, tinggi 36/40/44).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Button {
     pub label: String,
+    pub variant: ButtonVariant,
+    pub leading_icon: Option<String>,
     pub tone: Tone,
     pub size: Size,
     pub disabled: bool,
@@ -192,6 +231,8 @@ impl Button {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
+            variant: ButtonVariant::default(),
+            leading_icon: None,
             tone: Tone::default(),
             size: Size::default(),
             disabled: false,
@@ -199,9 +240,119 @@ impl Button {
         }
     }
 
+    pub fn filled(label: impl Into<String>) -> Self {
+        Self::new(label)
+    }
+
+    pub fn surface(label: impl Into<String>) -> Self {
+        Self {
+            variant: ButtonVariant::Surface,
+            ..Self::new(label)
+        }
+    }
+
+    pub fn tonal(label: impl Into<String>) -> Self {
+        Self {
+            variant: ButtonVariant::Tonal,
+            ..Self::new(label)
+        }
+    }
+
+    pub fn with_leading_icon(mut self, icon: impl Into<String>) -> Self {
+        self.leading_icon = Some(icon.into());
+        self
+    }
+
+    pub fn disabled(mut self) -> Self {
+        self.disabled = true;
+        self
+    }
+
     /// Apakah tombol bisa ditekan saat ini.
     pub const fn is_enabled(&self) -> bool {
         !self.disabled && !self.loading
+    }
+
+    /// Tinggi pill: Small 36, Medium 40, Large 44 (referensi 40-44).
+    pub const fn height(&self) -> f32 {
+        match self.size {
+            Size::Small => 36.0,
+            Size::Medium => 40.0,
+            Size::Large => 44.0,
+        }
+    }
+
+    /// Radius penuh setengah tinggi.
+    pub const fn radius(&self) -> f32 {
+        self.height() / 2.0
+    }
+
+    /// Resolusi warna/geometri dari token tema Hutan untuk satu keadaan.
+    /// Nonaktif: latar foreground 12% alfa, teks foreground 38% alfa.
+    pub fn style(&self, theme: &Theme, state: ButtonState) -> ButtonStyle {
+        let height = self.height();
+        let base = ButtonStyle {
+            background: theme.primary,
+            foreground: theme.on_primary,
+            height,
+            radius: height / 2.0,
+            padding_x: match self.size {
+                Size::Small => 16.0,
+                Size::Medium => 20.0,
+                Size::Large => 24.0,
+            },
+            font_size: match self.size {
+                Size::Small => 13.0,
+                Size::Medium => 14.0,
+                Size::Large => 15.0,
+            },
+            shadow: false,
+            border: None,
+        };
+        if !self.is_enabled() || state == ButtonState::Disabled {
+            return ButtonStyle {
+                background: if self.variant == ButtonVariant::Outlined {
+                    theme.background.with_alpha(0)
+                } else {
+                    theme.foreground.with_alpha(31)
+                },
+                foreground: theme.foreground.with_alpha(97),
+                shadow: false,
+                border: (self.variant == ButtonVariant::Outlined)
+                    .then(|| theme.foreground.with_alpha(31)),
+                ..base
+            };
+        }
+        let (background, foreground, shadow, border) = match self.variant {
+            ButtonVariant::Filled => (theme.primary, theme.on_primary, false, None),
+            ButtonVariant::Surface => (theme.surface_variant, theme.primary, true, None),
+            ButtonVariant::Tonal => (
+                theme.primary_container,
+                theme.on_primary_container,
+                false,
+                None,
+            ),
+            ButtonVariant::Outlined => (
+                theme.background.with_alpha(0),
+                theme.primary,
+                false,
+                Some(theme.foreground),
+            ),
+        };
+        let background = match state {
+            ButtonState::Normal | ButtonState::Disabled => background,
+            ButtonState::Hover if background.a == 0 => theme.foreground.with_alpha(20),
+            ButtonState::Pressed if background.a == 0 => theme.foreground.with_alpha(36),
+            ButtonState::Hover => background.blend(theme.foreground, 0.08),
+            ButtonState::Pressed => background.blend(theme.foreground, 0.14),
+        };
+        ButtonStyle {
+            background,
+            foreground,
+            shadow: shadow && state != ButtonState::Pressed,
+            border,
+            ..base
+        }
     }
 }
 

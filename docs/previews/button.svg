@@ -1,0 +1,14 @@
+<svg width="360" height="264" viewBox="0 0 360 264" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif" font-size="14" font-weight="600">
+<rect width="360" height="264" rx="12" fill="#F7FAF5"/>
+<rect x="20" y="20" width="105" height="40" rx="20" fill="#0375D2"/><text x="72" y="45" fill="#FFFFFF" text-anchor="middle">Enabled</text>
+<rect x="145" y="20" width="105" height="40" rx="20" fill="#E8E8E8" filter="drop-shadow(0 1px 2px rgba(0,0,0,.2))"/><text x="197" y="45" fill="#0375D2" text-anchor="middle">Enabled</text>
+<rect x="20" y="80" width="108" height="40" rx="20" fill="#CBDCE5"/><text x="74" y="105" fill="#21323B" text-anchor="middle">Enabled</text>
+<rect x="148" y="80" width="108" height="40" rx="20" fill="#1F1F1F" fill-opacity="0.12"/><text x="202" y="105" fill="#1F1F1F" fill-opacity="0.38" text-anchor="middle">Disabled</text>
+<rect x="20" y="140" width="132" height="44" rx="20" fill="#0375D2"/>
+<path d="M40 166v1a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-1M44 158l4-4 4 4M48 154v12" stroke="#E8E8E8" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="94" y="166" fill="#FFFFFF" text-anchor="middle">Upload</text>
+<rect x="172" y="140" width="132" height="44" rx="20" fill="#E8E8E8" filter="drop-shadow(0 1px 2px rgba(0,0,0,.2))"/>
+<path d="M192 166v1a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-1M196 158l4-4 4 4M200 154v12" stroke="#0375D2" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="246" y="166" fill="#0375D2" text-anchor="middle">Upload</text>
+<text x="20" y="220" fill="#5F7263" font-size="12" font-weight="400">Filled · Surface · Tonal · Outlined · Disabled · ikon upload — token primary/surface_variant Hutan</text>
+</svg>

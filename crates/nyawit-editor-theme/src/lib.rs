@@ -70,6 +70,24 @@ impl Color {
         })
     }
 
+    /// Salinan warna dengan alfa baru (0-255).
+    pub const fn with_alpha(self, a: u8) -> Self {
+        Self { a, ..self }
+    }
+
+    /// Campur warna ini ke arah `other` sebesar `amount` (0.0-1.0).
+    pub fn blend(self, other: Self, amount: f32) -> Self {
+        let amount = amount.clamp(0.0, 1.0);
+        let mix =
+            |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * amount).round() as u8;
+        Self::rgba(
+            mix(self.r, other.r),
+            mix(self.g, other.g),
+            mix(self.b, other.b),
+            self.a,
+        )
+    }
+
     /// Bentuk heksadesimal `#RRGGBB`, atau `#RRGGBBAA` bila tembus pandang.
     pub fn to_hex(&self) -> String {
         if self.a == 255 {
@@ -266,6 +284,16 @@ pub struct Theme {
     pub border: Color,
     /// Warna aksen utama.
     pub accent: Color,
+    /// Warna primer aksi (tombol filled), referensi desain #0375D2.
+    pub primary: Color,
+    /// Warna teks/ikon di atas `primary`.
+    pub on_primary: Color,
+    /// Permukaan terang sekunder (tombol surface), referensi #E8E8E8 di tema terang.
+    pub surface_variant: Color,
+    /// Latar tonal primer, referensi #CBDCE5.
+    pub primary_container: Color,
+    /// Teks/ikon di atas `primary_container`, referensi #21323B.
+    pub on_primary_container: Color,
     /// Warna sintaksis.
     pub syntax: SyntaxTheme,
 }
@@ -291,6 +319,11 @@ impl Theme {
             line_number_active: Color::rgb(0xB9, 0xD6, 0xBC),
             border: Color::rgb(0x1E, 0x33, 0x26),
             accent: Color::rgb(0x57, 0xC7, 0x6E),
+            primary: Color::rgb(0x03, 0x75, 0xD2),
+            on_primary: Color::rgb(0xFF, 0xFF, 0xFF),
+            surface_variant: Color::rgb(0x22, 0x31, 0x28),
+            primary_container: Color::rgb(0x2A, 0x3D, 0x47),
+            on_primary_container: Color::rgb(0xCB, 0xDC, 0xE5),
             syntax: SyntaxTheme {
                 text: Color::rgb(0xD8, 0xE6, 0xD9),
                 keyword: Color::rgb(0x7F, 0xDB, 0x8A),
@@ -326,6 +359,11 @@ impl Theme {
             line_number_active: Color::rgb(0x2E, 0x4A, 0x34),
             border: Color::rgb(0xD5, 0xE2, 0xD2),
             accent: Color::rgb(0x1E, 0x7A, 0x34),
+            primary: Color::rgb(0x03, 0x75, 0xD2),
+            on_primary: Color::rgb(0xFF, 0xFF, 0xFF),
+            surface_variant: Color::rgb(0xE8, 0xE8, 0xE8),
+            primary_container: Color::rgb(0xCB, 0xDC, 0xE5),
+            on_primary_container: Color::rgb(0x21, 0x32, 0x3B),
             syntax: SyntaxTheme {
                 text: Color::rgb(0x1C, 0x2B, 0x20),
                 keyword: Color::rgb(0x0F, 0x6B, 0x2E),
@@ -412,6 +450,16 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), TokenKind::ALL.len());
         assert_eq!(TokenKind::Keyword.name(), "keyword");
+    }
+
+    #[test]
+    fn primary_tokens_match_button_reference() {
+        for theme in [Theme::hutan_malam(), Theme::hutan_siang()] {
+            assert_eq!(theme.primary.to_hex(), "#0375D2");
+            assert_eq!(theme.on_primary.to_hex(), "#FFFFFF");
+            assert!(theme.on_primary.contrast_ratio(&theme.primary) > 4.5);
+        }
+        assert_eq!(Theme::hutan_siang().surface_variant.to_hex(), "#E8E8E8");
     }
 
     #[test]

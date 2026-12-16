@@ -31,9 +31,9 @@ use nyawit_components::general::{
     Thumbnail,
 };
 use nyawit_components::{
-    Avatar, Banner, Button, Callout, Checkbox, Chip, ContextMenu, DataTable, Dropdown, IconButton,
-    Label, List, ListItem, MenuItem, Modal, Notification, Popover, Scrollbar, Tab, TabBar,
-    TextField, Toggle, Tone, Tooltip, TreeNode,
+    Avatar, Banner, Button, ButtonState, Callout, Checkbox, Chip, ContextMenu, DataTable, Dropdown,
+    IconButton, Label, List, ListItem, MenuItem, Modal, Notification, Popover, Scrollbar, Tab,
+    TabBar, TextField, Toggle, Tone, Tooltip, TreeNode,
 };
 use nyawit_editor_theme::{Color, Theme};
 
@@ -1824,6 +1824,72 @@ impl ShowcaseView {
             .into_any_element()
     }
 
+    /// Tombol pill sesuai referensi desain: radius penuh, tinggi 40/44,
+    /// varian filled/surface/tonal, ikon depan opsional, state hover/pressed.
+    fn pill_btn(
+        &self,
+        cx: &mut Context<Self>,
+        id: &str,
+        button: &Button,
+        action: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let theme = self.theme.clone();
+        let normal = button.style(&theme, ButtonState::Normal);
+        let hover = button.style(&theme, ButtonState::Hover);
+        let pressed = button.style(&theme, ButtonState::Pressed);
+        let enabled = button.is_enabled();
+        let text = if button.loading {
+            format!("⟳ {}", button.label)
+        } else {
+            button.label.clone()
+        };
+        let mut el = div()
+            .id(SharedString::from(id.to_owned()))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(px(8.0))
+            .h(px(normal.height))
+            .px(px(normal.padding_x))
+            .rounded(px(normal.radius))
+            .bg(theme_color(normal.background))
+            .text_size(px(normal.font_size))
+            .text_color(theme_color(normal.foreground))
+            .font_family(UI_FONT)
+            .font_weight(FontWeight::SEMIBOLD);
+        if normal.shadow {
+            el = el.shadow_sm();
+        }
+        if let Some(border) = normal.border {
+            el = el.border_1().border_color(theme_color(border));
+        }
+        if let Some(icon) = &button.leading_icon {
+            let glyph = if icon == "upload" {
+                "⇪"
+            } else {
+                icon.as_str()
+            };
+            el = el.child(label(
+                glyph.to_owned(),
+                normal.font_size + 2.0,
+                theme_color(normal.foreground),
+            ));
+        }
+        el = el.child(text);
+        if enabled {
+            el = el
+                .cursor_pointer()
+                .hover(move |style| style.bg(theme_color(hover.background)))
+                .active(move |style| style.bg(theme_color(pressed.background)))
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    action(this, cx);
+                    cx.notify();
+                }));
+        }
+        el.into_any_element()
+    }
+
     fn small_btn(
         &self,
         cx: &mut Context<Self>,
@@ -2128,67 +2194,55 @@ impl ShowcaseView {
                     self.code_btn(cx, pal, "Button"),
                     col(vec![
                         row(vec![
-                            self.btn(
+                            self.pill_btn(
                                 cx,
-                                "btn-primary",
-                                format!("Simpan ({})", self.clicks),
-                                pal.accent,
-                                pal.on_accent,
+                                "btn-filled",
+                                &Button::filled("Enabled"),
                                 |this, _cx| {
                                     this.clicks += 1;
-                                    if let Some(tab) =
-                                        this.tab_bar.tabs.get_mut(this.tab_bar.active)
-                                    {
-                                        tab.dirty = false;
-                                    }
-                                    this.status = format!("Tombol Simpan diklik {}×", this.clicks);
+                                    this.status = format!("Button filled diklik {}×", this.clicks);
                                 },
                             ),
-                            self.btn(
+                            self.pill_btn(
                                 cx,
-                                "btn-secondary",
-                                "Batal".into(),
-                                pal.raised,
-                                pal.fg,
-                                |this, _cx| this.status = "Tombol Batal diklik".into(),
-                            ),
-                            self.btn(
-                                cx,
-                                "btn-danger",
-                                "Hapus".into(),
-                                pal.danger,
-                                pal.bg,
-                                |this, _cx| this.status = "Tombol Hapus diklik".into(),
+                                "btn-surface",
+                                &Button::surface("Enabled"),
+                                |this, _cx| {
+                                    this.status = "Button surface diklik".into();
+                                },
                             ),
                         ]),
                         row(vec![
-                            div()
-                                .flex()
-                                .items_center()
-                                .h(px(30.0))
-                                .px(px(12.0))
-                                .rounded(px(7.0))
-                                .bg(pal.raised)
-                                .opacity(0.45)
-                                .text_size(px(12.5))
-                                .text_color(pal.muted)
-                                .font_family(UI_FONT)
-                                .child("Nonaktif")
-                                .into_any_element(),
-                            self.btn(
+                            self.pill_btn(
+                                cx,
+                                "btn-tonal",
+                                &Button::tonal("Enabled"),
+                                |this, _cx| {
+                                    this.status = "Button tonal diklik".into();
+                                },
+                            ),
+                            self.pill_btn(
+                                cx,
+                                "btn-disabled",
+                                &Button::filled("Disabled").disabled(),
+                                |this, _cx| this.status = "Button nonaktif".into(),
+                            ),
+                        ]),
+                        row(vec![
+                            self.pill_btn(
+                                cx,
+                                "btn-upload",
+                                &Button {
+                                    size: nyawit_components::Size::Large,
+                                    ..Button::filled("Upload")
+                                }
+                                .with_leading_icon("upload"),
+                                |this, _cx| this.status = "Button upload diklik".into(),
+                            ),
+                            self.pill_btn(
                                 cx,
                                 "btn-loading",
-                                if self.loading_btn.loading {
-                                    "⟳ Memuat…".into()
-                                } else {
-                                    self.loading_btn.label.clone()
-                                },
-                                pal.raised,
-                                if self.loading_btn.loading {
-                                    pal.muted
-                                } else {
-                                    pal.fg
-                                },
+                                &self.loading_btn.clone(),
                                 |this, _cx| {
                                     this.loading_btn.loading = !this.loading_btn.loading;
                                     this.status = if this.loading_btn.loading {

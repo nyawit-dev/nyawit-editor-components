@@ -15,9 +15,9 @@ use nyawit_components::general::{
     RadioGroup, SegmentedControl, Slider, Spinner, Splitter, Thumbnail,
 };
 use nyawit_components::{
-    Avatar, Banner, Button, Callout, Checkbox, Chip, ContextMenu, DataTable, Divider, Dropdown,
-    Icon, IconButton, Label, List, ListItem, MenuItem, Modal, Notification, Popover, Scrollbar,
-    Size, Switch, Tab, TabBar, TextField, Toggle, Tone, Tooltip, TreeNode,
+    Avatar, Banner, Button, ButtonState, Callout, Checkbox, Chip, ContextMenu, DataTable, Divider,
+    Dropdown, Icon, IconButton, Label, List, ListItem, MenuItem, Modal, Notification, Popover,
+    Scrollbar, Size, Switch, Tab, TabBar, TextField, Toggle, Tone, Tooltip, TreeNode,
 };
 use nyawit_editor::{Action, EditorState, Language, Position, Selection, Theme};
 
@@ -148,19 +148,25 @@ fn contoh_chip() {
 // --- Kontrol ---
 
 fn contoh_button() {
-    let simpan = Button {
-        label: "Simpan".into(),
-        tone: Tone::Accent,
-        size: Size::Medium,
-        disabled: false,
-        loading: false,
-    };
-    let proses = Button {
-        loading: true,
-        ..Button::new("Mengirim")
-    };
-    assert!(simpan.is_enabled());
-    assert!(!proses.is_enabled());
+    let theme = nyawit_editor_theme::Theme::hutan_siang();
+    let simpan = Button::filled("Enabled");
+    let permukaan = Button::surface("Enabled");
+    let unggah = Button {
+        size: Size::Large,
+        ..Button::filled("Upload")
+    }
+    .with_leading_icon("upload");
+    let nonaktif = Button::filled("Disabled").disabled();
+    assert_eq!(
+        simpan
+            .style(&theme, ButtonState::Normal)
+            .background
+            .to_hex(),
+        "#0375D2"
+    );
+    assert!(permukaan.style(&theme, ButtonState::Normal).shadow);
+    assert_eq!(unggah.height(), 44.0);
+    assert!(!nonaktif.is_enabled());
 }
 
 fn contoh_icon_button() {

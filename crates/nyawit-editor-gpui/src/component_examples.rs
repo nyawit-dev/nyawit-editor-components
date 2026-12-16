@@ -65,21 +65,19 @@ assert!(tag.removable);"#,
     ),
     (
         "Button",
-        r#"use nyawit_components::{Button, Size, Tone};
+        r#"use nyawit_components::{Button, ButtonState, Size};
+use nyawit_editor_theme::Theme;
 
-let simpan = Button {
-    label: "Simpan".into(),
-    tone: Tone::Accent,
-    size: Size::Medium,
-    disabled: false,
-    loading: false,
-};
-let proses = Button {
-    loading: true,
-    ..Button::new("Mengirim")
-};
-assert!(simpan.is_enabled());
-assert!(!proses.is_enabled());"#,
+let theme = Theme::hutan_siang();
+let simpan = Button::filled("Enabled");
+let permukaan = Button::surface("Enabled");
+let unggah = Button { size: Size::Large, ..Button::filled("Upload") }
+    .with_leading_icon("upload");
+let nonaktif = Button::filled("Disabled").disabled();
+assert_eq!(simpan.style(&theme, ButtonState::Normal).background, theme.primary);
+assert!(permukaan.style(&theme, ButtonState::Normal).shadow);
+assert_eq!(unggah.height(), 44.0);
+assert!(!nonaktif.is_enabled());"#,
     ),
     (
         "IconButton",
