@@ -16,10 +16,13 @@ categories.workspace = true
 nyawit-editor-core.workspace = true
 nyawit-editor-theme.workspace = true
 nyawit-editor-highlight.workspace = true
+regex.workspace = true
+serde_json.workspace = true
 
 [features]
 default = []
 tree-sitter = ["nyawit-editor-highlight/tree-sitter"]
+tree-sitter-all = ["nyawit-editor-highlight/tree-sitter-all"]
 
 [lints]
 workspace = true

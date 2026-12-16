@@ -447,10 +447,12 @@ impl Selection {
     }
 }
 
-/// Kumpulan selection untuk dukungan multi-kursor di masa depan.
+/// Kumpulan selection untuk multi-kursor sungguhan.
 ///
-/// Fase-1 facade editor memakai satu selection primer, tetapi model datanya
-/// sudah menampung banyak selection dan menggabungkan yang tumpang tindih.
+/// Selection terurut menurut awal range dan yang tumpang tindih atau
+/// bersentuhan digabung, jadi dua kursor tidak pernah menempati tempat
+/// yang sama. Satu selection ditandai primer untuk status bar dan
+/// gulir mengikuti kursor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectionSet {
     selections: Vec<Selection>,
@@ -475,9 +477,78 @@ impl SelectionSet {
         }
     }
 
+    /// Membuat kumpulan dari banyak selection; yang tumpang tindih
+    /// digabung dan selection pertama menjadi primer.
+    pub fn from_selections(selections: Vec<Selection>) -> Self {
+        let mut set = Self {
+            selections: if selections.is_empty() {
+                vec![Selection::default()]
+            } else {
+                selections
+            },
+            primary: 0,
+        };
+        set.normalize();
+        set
+    }
+
     /// Selection primer.
     pub fn primary(&self) -> Selection {
         self.selections[self.primary]
+    }
+
+    /// Indeks selection primer di dalam [`SelectionSet::selections`].
+    pub fn primary_index(&self) -> usize {
+        self.primary
+    }
+
+    /// Jumlah selection (kursor) dalam kumpulan.
+    pub fn len(&self) -> usize {
+        self.selections.len()
+    }
+
+    /// Apakah kumpulan kosong; tidak pernah benar karena selalu ada
+    /// minimal satu kursor.
+    pub fn is_empty(&self) -> bool {
+        self.selections.is_empty()
+    }
+
+    /// Mengganti seluruh kumpulan; selection pertama menjadi primer.
+    pub fn set_all(&mut self, selections: Vec<Selection>) {
+        *self = Self::from_selections(selections);
+    }
+
+    /// Menjadikan selection ke-`index` primer. `false` bila di luar
+    /// jangkauan.
+    pub fn set_primary_index(&mut self, index: usize) -> bool {
+        if index < self.selections.len() {
+            self.primary = index;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Menghapus selection ke-`index`. Kursor terakhir tidak bisa
+    /// dihapus; mengembalikan selection yang terhapus bila berhasil.
+    pub fn remove(&mut self, index: usize) -> Option<Selection> {
+        if self.selections.len() <= 1 || index >= self.selections.len() {
+            return None;
+        }
+        let removed = self.selections.remove(index);
+        if self.primary >= self.selections.len() {
+            self.primary = self.selections.len() - 1;
+        } else if index < self.primary {
+            self.primary -= 1;
+        }
+        Some(removed)
+    }
+
+    /// Menyisakan hanya selection primer.
+    pub fn collapse_to_primary(&mut self) {
+        let primary = self.primary();
+        self.selections = vec![primary];
+        self.primary = 0;
     }
 
     /// Semua selection, terurut menurut awal range.
@@ -590,19 +661,40 @@ impl AppliedEdit {
 pub struct Transaction {
     /// Edit yang diterapkan, terurut menaik menurut posisi awalnya.
     pub edits: Vec<AppliedEdit>,
-    /// Selection sebelum transaksi.
+    /// Selection primer sebelum transaksi.
     pub selection_before: Option<Selection>,
-    /// Selection sesudah transaksi.
+    /// Selection primer sesudah transaksi.
     pub selection_after: Option<Selection>,
+    /// Semua selection (multi-kursor) sebelum transaksi.
+    pub selections_before: Vec<Selection>,
+    /// Semua selection (multi-kursor) sesudah transaksi.
+    pub selections_after: Vec<Selection>,
 }
 
 impl Transaction {
-    /// Transaksi kebalikannya.
+    /// Transaksi kebalikannya, dalam koordinat teks sesudah transaksi
+    /// ini: awal tiap edit digeser selisih panjang edit sebelumnya.
     pub fn inverse(&self) -> Self {
+        let mut shift: isize = 0;
+        let edits = self
+            .edits
+            .iter()
+            .map(|edit| {
+                let start = (edit.range.start as isize + shift).max(0) as usize;
+                shift += edit.inserted.len() as isize - edit.deleted.len() as isize;
+                AppliedEdit {
+                    range: start..start + edit.inserted.len(),
+                    inserted: edit.deleted.clone(),
+                    deleted: edit.inserted.clone(),
+                }
+            })
+            .collect();
         Self {
-            edits: self.edits.iter().map(AppliedEdit::inverse).collect(),
+            edits,
             selection_before: self.selection_after,
             selection_after: self.selection_before,
+            selections_before: self.selections_after.clone(),
+            selections_after: self.selections_before.clone(),
         }
     }
 
@@ -787,6 +879,26 @@ impl Buffer {
         Ok(transaction)
     }
 
+    /// Menerapkan beberapa edit multi-kursor sebagai satu langkah
+    /// undo, mencatat semua selection sebelum dan sesudah supaya
+    /// undo/redo memulihkan seluruh kursor.
+    pub fn apply_transaction_with_selections(
+        &mut self,
+        edits: Vec<Edit>,
+        selections_before: Vec<Selection>,
+        selections_after: Vec<Selection>,
+    ) -> Result<Transaction, EditError> {
+        let mut transaction = self.apply_edits(
+            &edits,
+            selections_before.first().copied(),
+            selections_after.first().copied(),
+        )?;
+        transaction.selections_before = selections_before;
+        transaction.selections_after = selections_after;
+        self.history.push(transaction.clone());
+        Ok(transaction)
+    }
+
     /// Mengganti range dengan teks sebagai satu langkah undo.
     pub fn replace(
         &mut self,
@@ -931,6 +1043,8 @@ impl Buffer {
         }
         Ok(Transaction {
             edits: applied,
+            selections_before: selection_before.into_iter().collect(),
+            selections_after: selection_after.into_iter().collect(),
             selection_before,
             selection_after,
         })
@@ -1096,6 +1210,45 @@ mod tests {
         assert_eq!(buffer.version(), version);
         buffer.insert(1, "b", None, None).unwrap();
         assert_eq!(buffer.version(), version + 1);
+    }
+
+    #[test]
+    fn selection_set_multi_cursor_operations() {
+        let mut set = SelectionSet::from_selections(vec![
+            Selection::cursor(10),
+            Selection::cursor(2),
+            Selection::cursor(2),
+            Selection::new(5, 8),
+        ]);
+        assert_eq!(set.len(), 3);
+        assert_eq!(set.selections()[0], Selection::cursor(2));
+        assert!(set.set_primary_index(2));
+        assert_eq!(set.primary(), Selection::cursor(10));
+        assert_eq!(set.remove(0), Some(Selection::cursor(2)));
+        assert_eq!(set.primary(), Selection::cursor(10));
+        set.collapse_to_primary();
+        assert_eq!(set.len(), 1);
+        assert_eq!(set.remove(0), None);
+    }
+
+    #[test]
+    fn multi_cursor_transaction_records_all_selections() {
+        let mut buffer = Buffer::from_text("a b c");
+        let before = vec![Selection::cursor(1), Selection::cursor(5)];
+        let after = vec![Selection::cursor(2), Selection::cursor(7)];
+        buffer
+            .apply_transaction_with_selections(
+                vec![Edit::insert(1, "x"), Edit::insert(5, "y")],
+                before.clone(),
+                after.clone(),
+            )
+            .unwrap();
+        assert_eq!(buffer.text(), "ax b cy");
+        let undone = buffer.undo().unwrap();
+        assert_eq!(buffer.text(), "a b c");
+        assert_eq!(undone.selections_before, before);
+        let redone = buffer.redo().unwrap();
+        assert_eq!(redone.selections_after, after);
     }
 
     #[test]

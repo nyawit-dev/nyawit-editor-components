@@ -1221,10 +1221,11 @@ impl FindMatch {
 ///
 /// Pencarian harfiah (literal) dilakukan sendiri oleh model ini. Mode
 /// regex hanya disimpan sebagai state: mesin regex adalah urusan
-/// adapter, yang menyerahkan hasilnya lewat [`FindReplaceBar::set_matches`];
-/// navigasi dan penghitungan penggantian tetap bekerja di atas daftar
-/// kecocokan itu, dengan teks pengganti diperlakukan harfiah (tanpa
-/// ekspansi grup tangkapan seperti `$1`).
+/// adapter, yang menyerahkan hasilnya lewat [`FindReplaceBar::set_matches`]
+/// (di showcase: `nyawit_editor::FindState`, lengkap dengan ekspansi
+/// grup tangkapan `$1` dan undo transaksional); navigasi dan
+/// penghitungan penggantian model ini tetap bekerja di atas daftar
+/// kecocokan itu, dengan teks pengganti diperlakukan harfiah.
 ///
 /// Mengubah kueri atau saklar membatalkan daftar kecocokan lama, karena
 /// daftar itu tidak lagi mencerminkan pengaturan baru; adapter memanggil
