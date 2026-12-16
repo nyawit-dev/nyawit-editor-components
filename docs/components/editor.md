@@ -1,98 +1,195 @@
-# Komponen Editor
+# Komponen Editor & CodeEditor
 
-Kelompok ini berisi 7 komponen. Semua komponen adalah model state/perilaku framework-agnostic bertema Hutan; adapter (GPUI/terminal) yang menggambarnya. Kustomisasi umum (ukuran, nada, tema) dijelaskan di [../kustomisasi.md](../kustomisasi.md).
+Tujuh komponen khusus penyuntingan kode yang digabung menjadi pengalaman editor lengkap bertema **Hutan**. Semua contoh Rust diverifikasi compiler lewat [docs_examples.rs](../../examples/demo/src/bin/docs_examples.rs).
+
+---
 
 ## Gutter
 
-![Preview Gutter](../previews/gutter.svg)
+Margin kiri editor yang merender nomor baris (absolut maupun relatif), penanda lipatan kode (`FoldMarker`), status baris Git (`GitMarker`), dan titik tingkat diagnostik (`Severity`).
 
-Nomor baris, penanda fold, diagnostik, dan Git.
+![Pratinjau Gutter](../previews/gutter.png)
 
 ```rust
-let mut gutter = Gutter::new(100);
-gutter.set_current_line(Some(0));
-assert_eq!(gutter.line_number_label(0).as_deref(), Some("1"));
+use nyawit_components::editor_advanced::{FoldMarker, GitMarker, Gutter, Severity};
+
+let mut gutter = Gutter::new(20);
+gutter.relative_line_numbers = true;
+gutter.set_current_line(Some(5)); // 0-based (tampil sebagai baris 6)
+gutter.set_fold(3, Some(FoldMarker::Expanded));
+gutter.set_git(5, Some(GitMarker::Modified));
+gutter.raise_diagnostic(8, Severity::Error);
+
+assert_eq!(gutter.line_number_label(5).as_deref(), Some("6"));
+assert_eq!(gutter.line_number_label(7).as_deref(), Some("2"));
+gutter.toggle_fold(3);
 ```
 
-**Kustomisasi:** ubah field publik pada struct-nya (mis. `size`, `tone`, `disabled` bila ada) sebelum diserahkan ke adapter; warna mengikuti token tema aktif Hutan Malam/Hutan Siang, bukan warna hardcode. Contoh di atas diverifikasi compiler di `examples/demo/src/bin/docs_examples.rs`.
+**Kustomisasi & API:**
+- `relative_line_numbers: bool` — menampilkan jarak baris dari kursor aktif, sementara baris aktif tetap menampilkan angka absolut.
+- `set_fold(line, Some(FoldMarker::Expanded | Collapsed))` & `toggle_fold(line)`.
+- `set_git(line, Some(GitMarker::Added | Modified | Deleted))` & `raise_diagnostic(line, Severity)`.
+
+---
 
 ## Minimap
 
-![Preview Minimap](../previews/minimap.svg)
+Peta mini kode sumber di sisi kanan editor untuk melihat struktur file secara menyeluruh dan melompat cepat ke baris tujuan dengan klik atau gulir.
 
-Peta mini dokumen dan viewport yang bisa diklik.
+![Pratinjau Minimap](../previews/minimap.png)
 
 ```rust
-let mut minimap = Minimap::new(500, 50);
-minimap.set_viewport(100, 40);
+use nyawit_components::editor_advanced::Minimap;
+
+let mut minimap = Minimap::new(120, 24);
+minimap.set_viewport(30, 24);
+let target_baris = minimap.click_row(12);
+assert!(target_baris.unwrap_or(0) > 0);
+
+let _rect = minimap.viewport_rect();
 ```
 
-**Kustomisasi:** ubah field publik pada struct-nya (mis. `size`, `tone`, `disabled` bila ada) sebelum diserahkan ke adapter; warna mengikuti token tema aktif Hutan Malam/Hutan Siang, bukan warna hardcode. Contoh di atas diverifikasi compiler di `examples/demo/src/bin/docs_examples.rs`.
+**Kustomisasi & API:**
+- `set_viewport(first_line, visible_lines)` — menyinkronkan posisi bingkai viewport pada minimap.
+- `click_row(row)` & `line_for_y(y_px, height_px)` — mengonversi posisi klik pada minimap ke indeks baris target.
+
+---
 
 ## InlineDiagnostics
 
-![Preview InlineDiagnostics](../previews/inline-diagnostics.svg)
+Kumpulan pesan diagnostik sebaris yang dapat ditempel langsung di ujung baris bermasalah, terurut rapi per baris dan tingkat keparahan.
 
-Diagnostik sebaris per baris dengan ringkasan.
+![Pratinjau InlineDiagnostics](../previews/inline-diagnostics.png)
 
 ```rust
-let mut diagnostics = InlineDiagnostics::new();
-diagnostics.add(Diagnostic::new(0, Severity::Warning, "tidak terpakai"));
+use nyawit_components::editor_advanced::{Diagnostic, InlineDiagnostics, Severity};
+
+let mut diag = InlineDiagnostics::new();
+diag.add(Diagnostic::new(
+    12,
+    Severity::Error,
+    "tipe tidak cocok: mengharapkan `u32`",
+));
+diag.add(Diagnostic::new(
+    5,
+    Severity::Warning,
+    "variabel tidak pernah dibaca",
+));
+assert_eq!(diag.for_line(12).len(), 1);
+assert_eq!(diag.affected_lines(), vec![5, 12]);
 ```
 
-**Kustomisasi:** ubah field publik pada struct-nya (mis. `size`, `tone`, `disabled` bila ada) sebelum diserahkan ke adapter; warna mengikuti token tema aktif Hutan Malam/Hutan Siang, bukan warna hardcode. Contoh di atas diverifikasi compiler di `examples/demo/src/bin/docs_examples.rs`.
+**Kustomisasi & API:**
+- `Diagnostic::new(line, Severity, message)` — mendefinisikan satu isu kode.
+- `for_line(line)`, `display_for_line(line)`, `summary()`, `affected_lines()`.
+
+---
 
 ## CompletionPopup
 
-![Preview CompletionPopup](../previews/completion-popup.svg)
+Popup pelengkapan otomatis (*autocomplete*) dengan pemfilteran inkremental berbasis prefiks, ikon `CompletionKind`, navigasi pilih, dan ekstraksi teks sisipan.
 
-Popup saran kode dengan filter dan pilihan keyboard.
+![Pratinjau CompletionPopup](../previews/completion-popup.png)
 
 ```rust
-let mut popup = CompletionPopup::new(vec![CompletionItem::new("println!", CompletionKind::Snippet)]);
-popup.open_with("print");
+use nyawit_components::editor_advanced::{CompletionItem, CompletionKind, CompletionPopup};
+
+let mut popup = CompletionPopup::new(vec![
+    CompletionItem::new("println!", CompletionKind::Snippet),
+    CompletionItem::new("EditorState", CompletionKind::Type),
+    CompletionItem::new("ensure_cursor_visible", CompletionKind::Method),
+]);
+popup.open_with("ed");
+popup.select_next();
+let teks = popup.accept_insert_text();
+assert!(teks.is_some());
 ```
 
-**Kustomisasi:** ubah field publik pada struct-nya (mis. `size`, `tone`, `disabled` bila ada) sebelum diserahkan ke adapter; warna mengikuti token tema aktif Hutan Malam/Hutan Siang, bukan warna hardcode. Contoh di atas diverifikasi compiler di `examples/demo/src/bin/docs_examples.rs`.
+**Kustomisasi & API:**
+- `CompletionKind` — `Function`, `Method`, `Variable`, `Field`, `Keyword`, `Snippet`, `Module`, `Type`.
+- `open_with(prefix)`, `set_query(q)`, `filtered_items()`, `select_next()`, `accept_insert_text()`.
+
+---
 
 ## HoverPopup
 
-![Preview HoverPopup](../previews/hover-popup.svg)
+Kartu dokumentasi atau tanda tangan tipe melayang saat kursor berhenti di atas simbol, dengan perhitungan posisi piksel agar tidak keluar dari viewport.
 
-Popup info hover dengan penempatan dan batas baris.
+![Pratinjau HoverPopup](../previews/hover-popup.png)
 
 ```rust
-let mut hover = HoverPopup::new("Titik masuk").with_title("fn main()");
-hover.show(0, 3);
+use nyawit_components::editor_advanced::HoverPopup;
+
+let mut hover = HoverPopup::new("Menyimpan buffer aktif beserta riwayat undo.")
+    .with_title("fn EditorState::apply");
+hover.show(12, 8);
+assert!(hover.open);
+
+let _posisi = hover.position_px(20.0, 8.5, 48.0, 400.0);
 ```
 
-**Kustomisasi:** ubah field publik pada struct-nya (mis. `size`, `tone`, `disabled` bila ada) sebelum diserahkan ke adapter; warna mengikuti token tema aktif Hutan Malam/Hutan Siang, bukan warna hardcode. Contoh di atas diverifikasi compiler di `examples/demo/src/bin/docs_examples.rs`.
+**Kustomisasi & API:**
+- `with_title(...)`, `show(line, column)`, `placement_for_lines(...)`.
+- `position_px(line_height, char_width, scroll_y, viewport_height)` — mengembalikan posisi aman di atas atau di bawah baris jangkar.
+
+---
 
 ## FindReplaceBar
 
-![Preview FindReplaceBar](../previews/find-replace-bar.svg)
+Bilah cari dan ganti teks di dalam editor lengkap dengan opsi peka huruf besar/kecil, kecocokan seluruh kata, penghitung hasil (`1/3`), serta ganti satu atau semua.
 
-Cari/ganti: case, regex, whole-word, navigasi hasil.
+![Pratinjau FindReplaceBar](../previews/find-replace-bar.png)
 
 ```rust
-let mut find = FindReplaceBar::new();
-find.open(true);
-find.set_query("teks");
-assert_eq!(find.search("teks dan teks"), 2);
+use nyawit_components::editor_advanced::FindReplaceBar;
+
+let teks = "let pohon = 10;\nlet pohon_baru = pohon + 5;";
+let mut cari = FindReplaceBar::new();
+cari.open(true);
+cari.set_query("pohon");
+cari.set_replacement("sawit");
+cari.search(teks);
+assert_eq!(cari.counter_label(), "1/3");
+
+let (hasil, jumlah) = cari.replace_all(teks);
+assert_eq!(jumlah, 3);
+assert!(hasil.contains("let sawit = 10;"));
 ```
 
-**Kustomisasi:** ubah field publik pada struct-nya (mis. `size`, `tone`, `disabled` bila ada) sebelum diserahkan ke adapter; warna mengikuti token tema aktif Hutan Malam/Hutan Siang, bukan warna hardcode. Contoh di atas diverifikasi compiler di `examples/demo/src/bin/docs_examples.rs`.
+**Kustomisasi & API:**
+- `open(with_replace: bool)` — membuka mode Cari saja atau Cari & Ganti.
+- `toggle_case_sensitive()`, `toggle_whole_word()`, `next_match()`, `previous_match()`, `counter_label()`.
+- `replace_current(text)` & `replace_all(text)` — mengembalikan `(teks_baru, jumlah_terganti)`.
+
+---
 
 ## CodeEditor
 
-![Preview CodeEditor](../previews/code-editor.svg)
+Editor kode lengkap yang memadukan buffer Rope `nyawit-editor` (`EditorState`), pewarnaan sintaks `nyawit-editor-highlight`, tema `nyawit-editor-theme`, gutter lipat/diff/diagnostik, minimap interaktif, popup pelengkapan, bilah cari/ganti, dan status bar.
 
-Editor kode: rope, selection, undo/redo, highlight, tema.
+![Pratinjau CodeEditor](../previews/code-editor.png)
 
 ```rust
-let mut editor = EditorState::with_text("fn main() {}\n", Language::Rust);
-editor.apply(Action::SelectAll);
-assert!(!editor.selected_text().is_empty());
+use nyawit_editor::{Action, EditorState, Language, Position, Selection, Theme};
+
+let mut state = EditorState::with_text(
+    "fn main() {\n    let salam = \"Halo Nyawit\";\n    println!(\"{salam}\");\n}\n",
+    Language::Rust,
+);
+state.set_theme(Theme::hutan_malam());
+state.set_selection(Selection::new(20, 25));
+assert_eq!(state.selected_text(), "salam");
+
+state.apply(Action::Insert("pesan".into()));
+assert!(state.can_undo());
+
+state.apply(Action::Undo);
+assert_eq!(state.selected_text(), "salam");
+assert_eq!(state.cursor_position(), Position::new(1, 13));
+assert!(!state.highlights().is_empty());
 ```
 
-**Kustomisasi:** ubah field publik pada struct-nya (mis. `size`, `tone`, `disabled` bila ada) sebelum diserahkan ke adapter; warna mengikuti token tema aktif Hutan Malam/Hutan Siang, bukan warna hardcode. Contoh di atas diverifikasi compiler di `examples/demo/src/bin/docs_examples.rs`.
+**Kontrol & Pintasan di GPUI (`nyawit-editor-gpui`):**
+- **Seleksi Mouse Presisi**: klik & seret untuk menyeleksi teks lintas baris, klik-ganda pilih kata, klik-tiga pilih baris, dan `Shift+Klik` memperluas seleksi.
+- **Sunting & Navigasi**: `Ctrl+C/X/V` papan klip, `Ctrl+/` komentar baris, `Ctrl+D` pilih kemunculan kata, `Ctrl+Shift+D/K` duplikat/hapus baris, `Ctrl+Z/Y` undo/redo, *smart Home*, *auto-indent*, dan *auto-closing pairs*.
+- **Toolbar & Status Bar**: Cari/Ganti (`🔍` / `Ctrl+F`), Pelengkapan (`✨` / `Ctrl+Space`), nomor baris `Rel`, `Map` minimap, zoom `A−`/`A+`, `↶`/`↷`, Simpan (`💾` / `Ctrl+S`), pemilih bahasa, dan penghitung diagnostik klik-untuk-lompat.

@@ -1,301 +1,43 @@
-//! Contoh dokumentasi yang diverifikasi compiler. Lihat docs/components/.
-#![allow(dead_code, unused_variables, unused_mut)]
-use nyawit_components::collab::*;
-use nyawit_components::editor_advanced::*;
-use nyawit_components::general::*;
-use nyawit_components::*;
-use nyawit_editor::{Action, EditorState, Language};
+//! Semua contoh kode di dokumentasi (`docs/components/*.md`).
+//! File ini diverifikasi oleh compiler melalui `cargo run -p nyawit-editor-demo --bin docs_examples`.
 
-fn contoh_label() {
-    let mut label = Label::new("Judul proyek");
-    label.size = Size::Large;
-    label.tone = Tone::Accent;
-}
-
-fn contoh_icon() {
-    let icon = Icon::new("folder");
-}
-
-fn contoh_divider() {
-    let divider = Divider::horizontal();
-    let vertical = Divider::vertical();
-}
-
-fn contoh_avatar() {
-    let avatar = Avatar::new("Ringga Mungo");
-    assert_eq!(avatar.initials(), "RM");
-}
-
-fn contoh_chip() {
-    let mut chip = Chip::new("rust");
-    chip.tone = Tone::Accent;
-    chip.removable = true;
-}
-
-fn contoh_button() {
-    let mut button = Button::new("Simpan");
-    button.tone = Tone::Accent;
-    assert!(button.is_enabled());
-}
-
-fn contoh_icon_button() {
-    let mut button = IconButton::new("settings");
-    button.tooltip = Some("Pengaturan".into());
-}
-
-fn contoh_toggle() {
-    let mut toggle = Toggle::default();
-    assert!(toggle.flip());
-}
-
-fn contoh_switch() {
-    let mut switch = Switch::default();
-    switch.flip();
-}
-
-fn contoh_checkbox() {
-    let mut checkbox = Checkbox::new("Setuju");
-    checkbox.toggle();
-}
-
-fn contoh_tooltip() {
-    let mut tooltip = Tooltip::new("Simpan berkas");
-    tooltip.delay_ms = 300;
-}
-
-fn contoh_tab() {
-    let mut tab = Tab::new("main.rs");
-    tab.dirty = true;
-}
-
-fn contoh_tab_bar() {
-    let mut bar = TabBar::default();
-    bar.tabs = vec![Tab::new("main.rs"), Tab::new("lib.rs")];
-    bar.activate(1);
-}
-
-fn contoh_list() {
-    let mut list = List::default();
-    list.items = vec![ListItem::new("Satu"), ListItem::new("Dua")];
-    list.highlight_next();
-}
-
-fn contoh_tree_view() {
-    let mut tree = TreeNode::new("src");
-    tree.children.push(TreeNode::new("main.rs"));
-    tree.expanded = true;
-    assert_eq!(tree.visible_count(), 2);
-}
-
-fn contoh_scrollbar() {
-    let bar = Scrollbar {
-        position: 0.25,
-        viewport_ratio: 0.4,
-        visible: true,
-    };
-    assert!(bar.is_scrollable());
-}
-
-fn contoh_breadcrumb() {
-    let crumbs = Breadcrumb::from_labels(["proyek", "src", "main.rs"]);
-    assert_eq!(crumbs.path_text(), "proyek / src / main.rs");
-}
-
-fn contoh_pagination() {
-    let mut pages = Pagination::new(9);
-    pages.set_page(3);
-    assert!(pages.can_next());
-}
-
-fn contoh_segmented_control() {
-    let mut segmented = SegmentedControl::from_labels(["Hari", "Minggu", "Bulan"]);
-    segmented.select(1);
-}
-
-fn contoh_dropdown() {
-    let mut dropdown = Dropdown::default();
-    dropdown.items = vec![MenuItem::new("Satu"), MenuItem::new("Dua")];
-    dropdown.show();
-}
-
-fn contoh_context_menu() {
-    let mut menu = ContextMenu::default();
-    menu.items = vec![
-        MenuItem::new("Salin"),
-        MenuItem::separator(),
-        MenuItem::new("Tempel"),
-    ];
-    menu.show();
-}
-
-fn contoh_popover() {
-    let mut popover = Popover::new("Isi panel");
-    popover.title = Some("Info".into());
-    popover.open = true;
-}
-
-fn contoh_modal() {
-    let mut modal = Modal::new("Konfirmasi", "Lanjutkan?");
-    assert!(modal.dismiss());
-}
-
-fn contoh_notification() {
-    let note = Notification::new("Tersimpan", "Berkas berhasil disimpan.");
-}
-
-fn contoh_banner() {
-    let mut banner = Banner::new("Ada pembaruan");
-    banner.tone = Tone::Warning;
-    banner.dismiss();
-}
-
-fn contoh_callout() {
-    let mut callout = Callout::new("Gunakan Ctrl+K.");
-    callout.title = Some("Tips".into());
-}
-
-fn contoh_data_table() {
-    let mut table = DataTable::default();
-    table.headers = vec!["Nama".into()];
-    table.rows = vec![vec!["b".into()], vec!["a".into()]];
-    table.sort_by(0);
-}
-
-fn contoh_text_field() {
-    let mut field = TextField::new("cari…");
-    field.insert('a');
-    assert_eq!(field.display(), "a");
-}
-
-fn contoh_progress_bar() {
-    let mut progress = ProgressBar::new(0.6);
-    assert_eq!(progress.percent_text(), "60%");
-}
-
-fn contoh_spinner() {
-    let mut spinner = Spinner::new();
-    spinner.start();
-    spinner.tick(0.25);
-}
-
-fn contoh_slider() {
-    let mut slider = Slider::new(25.0, 0.0, 100.0).with_step(5.0);
-    slider.increment();
-}
-
-fn contoh_radio_group() {
-    let mut radio = RadioGroup::from_labels(["Kecil", "Besar"]);
-    radio.select(0);
-}
-
-fn contoh_accordion() {
-    let mut accordion = Accordion::from_pairs([("Satu", "Isi satu"), ("Dua", "Isi dua")]);
-    accordion.expand(0);
-}
-
-fn contoh_splitter() {
-    let mut splitter = Splitter::new(0.3);
-    assert!((splitter.first_size(100.0) - 30.0).abs() < 0.01);
-}
-
-fn contoh_thumbnail() {
-    let mut thumb = Thumbnail::new("foto.png", "Foto");
-    thumb.select();
-}
-
-fn contoh_markdown_preview() {
-    let preview = MarkdownPreview::new("# Judul\n\nIsi **tebal**.");
-    assert_eq!(preview.headings().len(), 1);
-}
-
-fn contoh_facepile() {
-    let pile = Facepile::new(vec![
-        ParticipantAvatar::new("Ringga Mungo", 0),
-        ParticipantAvatar::new("Ayu B", 1),
-    ]);
-    assert_eq!(pile.total(), 2);
-}
-
-fn contoh_participant_avatar() {
-    let person = ParticipantAvatar::new("Ringga Mungo", 0);
-    assert_eq!(person.initials(), "RM");
-}
-
-fn contoh_agent_panel() {
-    let mut panel = AgentPanel::new();
-    panel.add_thread(AgentThread::new("1", "Utas baru"));
-}
-
-fn contoh_keybinding_display() {
-    let keys = KeybindingDisplay::parse("ctrl+k", Platform::Windows).unwrap();
-    assert_eq!(keys.format(), "Ctrl+K");
-}
-
-fn contoh_diagnostic_indicator() {
-    let counts =
-        DiagnosticCounts::from_severities([DiagnosticSeverity::Error, DiagnosticSeverity::Warning]);
-    let indicator = DiagnosticIndicator::new(counts);
-}
-
-fn contoh_git_status_indicator() {
-    let status = GitStatusIndicator::new("src/main.rs", GitFileStatus::Modified);
-    assert_eq!(status.file_name(), "main.rs");
-}
-
-fn contoh_gutter() {
-    let mut gutter = Gutter::new(100);
-    gutter.set_current_line(Some(0));
-    assert_eq!(gutter.line_number_label(0).as_deref(), Some("1"));
-}
-
-fn contoh_minimap() {
-    let mut minimap = Minimap::new(500, 50);
-    minimap.set_viewport(100, 40);
-}
-
-fn contoh_inline_diagnostics() {
-    let mut diagnostics = InlineDiagnostics::new();
-    diagnostics.add(Diagnostic::new(0, Severity::Warning, "tidak terpakai"));
-}
-
-fn contoh_completion_popup() {
-    let mut popup = CompletionPopup::new(vec![CompletionItem::new(
-        "println!",
-        CompletionKind::Snippet,
-    )]);
-    popup.open_with("print");
-}
-
-fn contoh_hover_popup() {
-    let mut hover = HoverPopup::new("Titik masuk").with_title("fn main()");
-    hover.show(0, 3);
-}
-
-fn contoh_find_replace_bar() {
-    let mut find = FindReplaceBar::new();
-    find.open(true);
-    find.set_query("teks");
-    assert_eq!(find.search("teks dan teks"), 2);
-}
-
-fn contoh_code_editor() {
-    let mut editor = EditorState::with_text("fn main() {}\n", Language::Rust);
-    editor.apply(Action::SelectAll);
-    assert!(!editor.selected_text().is_empty());
-}
+use nyawit_components::collab::{
+    AgentPanel, AgentThread, DiagnosticCounts, DiagnosticIndicator, DiagnosticSeverity, Facepile,
+    GitFileStatus, GitStatusIndicator, GitStatusSummary, KeybindingDisplay, ParticipantAvatar,
+    Platform, PresenceStatus,
+};
+use nyawit_components::editor_advanced::{
+    CompletionItem, CompletionKind, CompletionPopup, Diagnostic, FindReplaceBar, FoldMarker,
+    GitMarker, Gutter, HoverPopup, InlineDiagnostics, Minimap, Severity,
+};
+use nyawit_components::general::{
+    Accordion, Breadcrumb, BreadcrumbItem, Key, MarkdownPreview, Pagination, ProgressBar,
+    RadioGroup, SegmentedControl, Slider, Spinner, Splitter, Thumbnail,
+};
+use nyawit_components::{
+    Avatar, Banner, Button, Callout, Checkbox, Chip, ContextMenu, DataTable, Divider, Dropdown,
+    Icon, IconButton, Label, List, ListItem, MenuItem, Modal, Notification, Popover, Scrollbar,
+    Size, Switch, Tab, TabBar, TextField, Toggle, Tone, Tooltip, TreeNode,
+};
+use nyawit_editor::{Action, EditorState, Language, Position, Selection, Theme};
 
 fn main() {
+    // Dasar
     contoh_label();
     contoh_icon();
     contoh_divider();
     contoh_avatar();
     contoh_chip();
+
+    // Kontrol
     contoh_button();
     contoh_icon_button();
     contoh_toggle();
     contoh_switch();
     contoh_checkbox();
     contoh_tooltip();
+
+    // Navigasi
     contoh_tab();
     contoh_tab_bar();
     contoh_list();
@@ -304,6 +46,8 @@ fn main() {
     contoh_breadcrumb();
     contoh_pagination();
     contoh_segmented_control();
+
+    // Overlay
     contoh_dropdown();
     contoh_context_menu();
     contoh_popover();
@@ -311,6 +55,8 @@ fn main() {
     contoh_notification();
     contoh_banner();
     contoh_callout();
+
+    // Data & Input
     contoh_data_table();
     contoh_text_field();
     contoh_progress_bar();
@@ -321,12 +67,18 @@ fn main() {
     contoh_splitter();
     contoh_thumbnail();
     contoh_markdown_preview();
+
+    // Kolaborasi & Agen
     contoh_facepile();
     contoh_participant_avatar();
     contoh_agent_panel();
     contoh_keybinding_display();
+
+    // Diagnostik & Git
     contoh_diagnostic_indicator();
     contoh_git_status_indicator();
+
+    // Editor & CodeEditor
     contoh_gutter();
     contoh_minimap();
     contoh_inline_diagnostics();
@@ -334,5 +86,607 @@ fn main() {
     contoh_hover_popup();
     contoh_find_replace_bar();
     contoh_code_editor();
-    println!("49 contoh dokumentasi OK");
+
+    println!("Semua 49 contoh komponen di dokumentasi terverifikasi!");
+}
+
+// --- Dasar ---
+
+fn contoh_label() {
+    let judul = Label {
+        text: "Nyawit Editor".into(),
+        size: Size::Large,
+        tone: Tone::Success,
+        muted: false,
+    };
+    let catatan = Label {
+        text: "Terakhir disimpan 2 menit lalu".into(),
+        size: Size::Small,
+        tone: Tone::Neutral,
+        muted: true,
+    };
+    assert_eq!(judul.text, "Nyawit Editor");
+    assert!(catatan.muted);
+}
+
+fn contoh_icon() {
+    let ikon_cari = Icon {
+        name: "search".into(),
+        size: Size::Medium,
+    };
+    let ikon_peringatan = Icon {
+        name: "warning".into(),
+        size: Size::Small,
+    };
+    assert_eq!(ikon_cari.name, "search");
+    assert_eq!(ikon_peringatan.size, Size::Small);
+}
+
+fn contoh_divider() {
+    let pemisah_datar = Divider::horizontal();
+    let pemisah_tegak = Divider::vertical();
+    assert_ne!(pemisah_datar, pemisah_tegak);
+}
+
+fn contoh_avatar() {
+    let sari = Avatar::new("Sari Kusuma");
+    let adi = Avatar::new("Adi");
+    assert_eq!(sari.initials(), "SK");
+    assert_eq!(adi.initials(), "A");
+}
+
+fn contoh_chip() {
+    let tag = Chip {
+        label: "Rust 2024".into(),
+        tone: Tone::Accent,
+        removable: true,
+    };
+    assert_eq!(tag.label, "Rust 2024");
+    assert!(tag.removable);
+}
+
+// --- Kontrol ---
+
+fn contoh_button() {
+    let simpan = Button {
+        label: "Simpan".into(),
+        tone: Tone::Accent,
+        size: Size::Medium,
+        disabled: false,
+        loading: false,
+    };
+    let proses = Button {
+        loading: true,
+        ..Button::new("Mengirim")
+    };
+    assert!(simpan.is_enabled());
+    assert!(!proses.is_enabled());
+}
+
+fn contoh_icon_button() {
+    let tombol = IconButton {
+        icon: "search".into(),
+        tooltip: Some("Cari di berkas (Ctrl+F)".into()),
+        size: Size::Small,
+        disabled: false,
+    };
+    assert_eq!(tombol.icon, "search");
+    assert_eq!(tombol.tooltip.as_deref(), Some("Cari di berkas (Ctrl+F)"));
+}
+
+fn contoh_toggle() {
+    let mut simpan_otomatis = Toggle {
+        on: false,
+        disabled: false,
+    };
+    simpan_otomatis.flip();
+    assert!(simpan_otomatis.on);
+
+    let terkunci = Toggle {
+        on: true,
+        disabled: true,
+    };
+    assert!(terkunci.disabled);
+}
+
+fn contoh_switch() {
+    let mut mode_terang = Switch {
+        on: false,
+        disabled: false,
+    };
+    mode_terang.flip();
+    assert!(mode_terang.on);
+}
+
+fn contoh_checkbox() {
+    let mut pilih_semua = Checkbox {
+        checked: false,
+        indeterminate: true,
+        disabled: false,
+        label: Some("Tampilkan minimap".into()),
+    };
+    assert!(pilih_semua.indeterminate);
+    pilih_semua.toggle();
+    assert!(pilih_semua.checked);
+    assert!(!pilih_semua.indeterminate);
+
+    pilih_semua.set_indeterminate();
+    assert!(pilih_semua.indeterminate);
+}
+
+fn contoh_tooltip() {
+    let tip = Tooltip {
+        text: "Jalankan test workspace (Ctrl+Shift+T)".into(),
+        delay_ms: 400,
+    };
+    assert_eq!(tip.delay_ms, 400);
+}
+
+// --- Navigasi ---
+
+fn contoh_tab() {
+    let tab = Tab {
+        title: "main.rs".into(),
+        dirty: true,
+        closable: true,
+    };
+    assert!(tab.dirty);
+    assert!(tab.closable);
+}
+
+fn contoh_tab_bar() {
+    let mut bar = TabBar {
+        tabs: vec![
+            Tab::new("main.rs"),
+            Tab {
+                dirty: true,
+                ..Tab::new("lib.rs")
+            },
+        ],
+        active: 0,
+    };
+    bar.add(Tab::new("theme.rs"));
+    assert_eq!(bar.active, 2);
+    bar.activate_next();
+    assert_eq!(bar.active, 0);
+    bar.activate_previous();
+    assert_eq!(bar.active, 2);
+    bar.close(1);
+    assert_eq!(bar.tabs.len(), 2);
+}
+
+fn contoh_list() {
+    let mut daftar = List {
+        items: vec![
+            ListItem::new("main.rs"),
+            ListItem::new("lib.rs"),
+            ListItem::new("theme.rs"),
+        ],
+        highlighted: Some(0),
+    };
+    daftar.highlight_next();
+    assert_eq!(daftar.select_highlighted(), Some(1));
+    daftar.select(2);
+    assert_eq!(daftar.highlighted, Some(2));
+}
+
+fn contoh_tree_view() {
+    let mut akar = TreeNode::new("crates");
+    akar.expanded = true;
+    akar.children.push(TreeNode::new("nyawit-editor"));
+    akar.children.push(TreeNode::new("nyawit-components"));
+    assert_eq!(akar.visible_count(), 3);
+
+    let entri = akar.visible_entries();
+    assert_eq!(entri.len(), 3);
+    akar.toggle_visible_at(0);
+    assert_eq!(akar.visible_count(), 1);
+}
+
+fn contoh_scrollbar() {
+    let mut gulir = Scrollbar {
+        position: 0.0,
+        viewport_ratio: 0.25,
+        visible: true,
+    };
+    assert!(gulir.is_scrollable());
+    gulir.set_position(0.25);
+    gulir.scroll_by(0.15);
+    assert!((gulir.position - 0.40).abs() < 1e-4);
+    assert!((gulir.thumb_size(200.0) - 50.0).abs() < 1e-4);
+}
+
+fn contoh_breadcrumb() {
+    let mut jalur = Breadcrumb::from_labels(["nyawit", "crates", "editor", "lib.rs"]);
+    jalur.push(BreadcrumbItem::new("EditorState"));
+    assert_eq!(
+        jalur.path_text(),
+        "nyawit / crates / editor / lib.rs / EditorState"
+    );
+    jalur.navigate_to(2);
+    assert_eq!(jalur.path_text(), "nyawit / crates / editor");
+}
+
+fn contoh_pagination() {
+    let mut paginasi = Pagination::from_items(100, 10);
+    paginasi.next_page();
+    paginasi.next_page();
+    assert_eq!(paginasi.page, 3);
+    assert!(paginasi.item_range().is_some());
+    paginasi.handle_key(Key::Left);
+    assert_eq!(paginasi.page, 2);
+}
+
+fn contoh_segmented_control() {
+    let mut segmen = SegmentedControl::from_labels(["Ringkas", "Lengkap", "Diff"]);
+    segmen.select_next();
+    assert_eq!(segmen.selected, Some(1));
+    segmen.handle_key(Key::Right);
+    assert_eq!(segmen.selected, Some(2));
+}
+
+// --- Overlay ---
+
+fn contoh_dropdown() {
+    let mut menu = Dropdown {
+        items: vec![
+            MenuItem::new("Buka Berkas"),
+            MenuItem::new("Simpan"),
+            MenuItem::separator(),
+            MenuItem::new("Tutup"),
+        ],
+        open: false,
+        highlighted: 0,
+    };
+    menu.show();
+    menu.next();
+    assert!(menu.open);
+    assert_eq!(
+        menu.highlighted_item().map(|i| i.label.as_str()),
+        Some("Simpan")
+    );
+    menu.dismiss();
+    assert!(!menu.open);
+}
+
+fn contoh_context_menu() {
+    let mut menu = ContextMenu {
+        items: vec![
+            MenuItem::new("Salin"),
+            MenuItem::new("Potong"),
+            MenuItem::separator(),
+            MenuItem::new("Format Kode"),
+        ],
+        open: false,
+        highlighted: 0,
+    };
+    menu.show();
+    menu.next();
+    assert_eq!(
+        menu.highlighted_item().map(|i| i.label.as_str()),
+        Some("Potong")
+    );
+}
+
+fn contoh_popover() {
+    let pop = Popover {
+        title: Some("Pintasan Editor".into()),
+        body: "Tekan Ctrl+/ untuk komentar baris atau Ctrl+D untuk seleksi kata.".into(),
+        open: true,
+    };
+    assert!(pop.open);
+    assert_eq!(pop.title.as_deref(), Some("Pintasan Editor"));
+}
+
+fn contoh_modal() {
+    let mut modal = Modal {
+        title: "Simpan Perubahan?".into(),
+        body: "Berkas main.rs memiliki perubahan yang belum disimpan.".into(),
+        dismissible: true,
+        open: true,
+    };
+    assert!(modal.open);
+    modal.dismiss();
+    assert!(!modal.open);
+}
+
+fn contoh_notification() {
+    let notif = Notification {
+        title: "Berkas Tersimpan".into(),
+        body: "Perubahan di main.rs berhasil ditulis ke disk.".into(),
+        tone: Tone::Success,
+        timeout_ms: Some(3_000),
+    };
+    assert_eq!(notif.tone, Tone::Success);
+    assert_eq!(notif.timeout_ms, Some(3_000));
+}
+
+fn contoh_banner() {
+    let mut banner = Banner {
+        message: "Mode baca-saja aktif: sunting dinonaktifkan sementara.".into(),
+        tone: Tone::Warning,
+        dismissible: true,
+        dismissed: false,
+    };
+    banner.dismiss();
+    assert!(banner.dismissed);
+}
+
+fn contoh_callout() {
+    let callout = Callout {
+        title: Some("Catatan Keamanan".into()),
+        body: "Pastikan token akses tidak ikut di-commit ke repositori.".into(),
+        tone: Tone::Accent,
+    };
+    assert_eq!(callout.tone, Tone::Accent);
+}
+
+// --- Data & Input ---
+
+fn contoh_data_table() {
+    let mut tabel = DataTable {
+        headers: vec!["Berkas".into(), "Bahasa".into(), "Baris".into()],
+        rows: vec![
+            vec!["theme.rs".into(), "Rust".into(), "184".into()],
+            vec!["main.rs".into(), "Rust".into(), "312".into()],
+            vec!["Cargo.toml".into(), "TOML".into(), "41".into()],
+        ],
+        sort_column: None,
+        ascending: true,
+    };
+    tabel.sort_by(0);
+    assert_eq!(tabel.rows[0][0], "Cargo.toml");
+    assert_eq!(tabel.sort_column, Some(0));
+}
+
+fn contoh_text_field() {
+    let mut input = TextField {
+        value: String::new(),
+        placeholder: "Cari simbol atau ketik perintah...".into(),
+        secret: false,
+        disabled: false,
+        error: None,
+    };
+    input.set_value("EditorState");
+    assert_eq!(input.display(), "EditorState");
+    input.toggle_secret();
+    assert_eq!(input.display(), "•••••••••••");
+    input.clear();
+    assert_eq!(input.value, "");
+}
+
+fn contoh_progress_bar() {
+    let mut prog = ProgressBar::new(0.25);
+    prog.advance(0.45);
+    assert_eq!(prog.percent_text(), "70%");
+    prog.complete();
+    assert_eq!(prog.percent_text(), "100%");
+}
+
+fn contoh_spinner() {
+    let mut spin = Spinner::new();
+    spin.start();
+    spin.tick(0.1);
+    spin.tick(0.1);
+    assert!(spin.running);
+    assert!(spin.fraction() > 0.0);
+    spin.stop();
+    assert!(!spin.running);
+}
+
+fn contoh_slider() {
+    let mut ukuran_font = Slider::new(14.0, 10.0, 24.0).with_step(1.0);
+    ukuran_font.increment();
+    assert!((ukuran_font.value - 15.0).abs() < 1e-6);
+    ukuran_font.handle_key(Key::Home);
+    assert!((ukuran_font.value - 10.0).abs() < 1e-6);
+}
+
+fn contoh_radio_group() {
+    let mut pilih_tema = RadioGroup::from_labels(["Hutan Malam", "Hutan Siang", "Kontras Tinggi"]);
+    pilih_tema.select(1);
+    assert_eq!(pilih_tema.selected_value(), Some("Hutan Siang"));
+    pilih_tema.handle_key(Key::Down);
+    assert_eq!(pilih_tema.selected, Some(2));
+}
+
+fn contoh_accordion() {
+    let mut akordeon = Accordion::from_pairs([
+        (
+            "Tampilan Editor",
+            "Atur ukuran font, minimap, dan nomor baris relatif.",
+        ),
+        (
+            "Pintasan Keyboard",
+            "Ctrl+F cari, Ctrl+/ komentar, Ctrl+D seleksi kata.",
+        ),
+    ]);
+    akordeon.toggle(0);
+    assert!(akordeon.items[0].expanded);
+    akordeon.allow_multiple = true;
+    akordeon.expand_all();
+    assert!(akordeon.items.iter().all(|s| s.expanded));
+}
+
+fn contoh_splitter() {
+    let mut pemisah = Splitter::new(0.55);
+    let kiri = pemisah.first_size(1200.0);
+    let kanan = pemisah.second_size(1200.0);
+    assert!(kiri > kanan);
+    pemisah.nudge(0.05);
+    assert!((pemisah.ratio - 0.60).abs() < 1e-4);
+}
+
+fn contoh_thumbnail() {
+    let mut thumb = Thumbnail::new("docs/previews/code-editor.png", "Pratinjau CodeEditor");
+    thumb.toggle_selected();
+    assert!(thumb.selected);
+    assert!(thumb.edge() > 0.0);
+}
+
+fn contoh_markdown_preview() {
+    let mut preview = MarkdownPreview::new(
+        "# Panduan Nyawit\n\nGunakan `EditorState` dengan [tema Hutan](docs/README.md).",
+    );
+    assert_eq!(preview.headings().len(), 1);
+    assert_eq!(preview.links().len(), 1);
+    assert!(preview.word_count() >= 7);
+    preview.set_source("## Bagian Baru\nIsi ringkas");
+    assert_eq!(preview.headings()[0].0, 2);
+}
+
+// --- Kolaborasi & Agen ---
+
+fn contoh_facepile() {
+    let mut kolaborator = Facepile::new(vec![
+        ParticipantAvatar::new("Sari Kusuma", 0),
+        ParticipantAvatar::new("Budi Santoso", 1),
+        ParticipantAvatar::new("Rina Wijaya", 2),
+        ParticipantAvatar::new("Dewi Lestari", 3),
+    ]);
+    kolaborator.max_visible = 3;
+    assert_eq!(kolaborator.visible_participants().len(), 3);
+    assert_eq!(kolaborator.overflow_label().as_deref(), Some("+1"));
+}
+
+fn contoh_participant_avatar() {
+    let mut peserta = ParticipantAvatar::new("Budi Santoso", 1);
+    peserta.status = PresenceStatus::Online;
+    peserta.speaking = true;
+    assert!(peserta.ring_visible());
+    assert!(!peserta.accessibility_label().is_empty());
+}
+
+fn contoh_agent_panel() {
+    let mut panel = AgentPanel::new();
+    let thread = AgentThread::new("t1", "Refactor Highlighter");
+    panel.add_thread(thread);
+    panel.prompt.insert("Tambahkan contoh lengkap di docs");
+    let terkirim = panel.submit_prompt();
+    assert_eq!(
+        terkirim.as_deref(),
+        Some("Tambahkan contoh lengkap di docs")
+    );
+    assert!(panel.active_thread().is_some());
+}
+
+fn contoh_keybinding_display() {
+    let simpan = KeybindingDisplay::parse("Ctrl+S", Platform::Linux).unwrap();
+    let komentar = KeybindingDisplay::parse("Ctrl+/", Platform::Windows).unwrap();
+    assert_eq!(simpan.format(), "Ctrl+S");
+    assert_eq!(komentar.format(), "Ctrl+/");
+}
+
+// --- Diagnostik & Git ---
+
+fn contoh_diagnostic_indicator() {
+    let hitungan = DiagnosticCounts::from_severities([
+        DiagnosticSeverity::Error,
+        DiagnosticSeverity::Error,
+        DiagnosticSeverity::Warning,
+        DiagnosticSeverity::Info,
+    ]);
+    let indikator = DiagnosticIndicator::new(hitungan);
+    assert_eq!(indikator.counts.errors, 2);
+    assert_eq!(indikator.counts.warnings, 1);
+    assert!(!indikator.counts.compact_label().is_empty());
+}
+
+fn contoh_git_status_indicator() {
+    let mut berkas = GitStatusIndicator::new("src/view.rs", GitFileStatus::Modified);
+    berkas.staged = true;
+    berkas.additions = 48;
+    berkas.deletions = 12;
+    let ringkasan = GitStatusSummary::from_indicators(&[berkas.clone()]);
+    assert_eq!(berkas.file_name(), "view.rs");
+    assert_eq!(berkas.diff_label().as_deref(), Some("+48 −12"));
+    assert_eq!(ringkasan.modified, 1);
+}
+
+// --- Editor & CodeEditor ---
+
+fn contoh_gutter() {
+    let mut gutter = Gutter::new(20);
+    gutter.relative_line_numbers = true;
+    gutter.set_current_line(Some(5));
+    gutter.set_fold(3, Some(FoldMarker::Expanded));
+    gutter.set_git(5, Some(GitMarker::Modified));
+    gutter.raise_diagnostic(8, Severity::Error);
+    assert_eq!(gutter.line_number_label(5).as_deref(), Some("6"));
+    assert_eq!(gutter.line_number_label(7).as_deref(), Some("2"));
+    gutter.toggle_fold(3);
+}
+
+fn contoh_minimap() {
+    let mut minimap = Minimap::new(120, 24);
+    minimap.set_viewport(30, 24);
+    let target_baris = minimap.click_row(12);
+    assert!(target_baris.unwrap_or(0) > 0);
+    let _rect = minimap.viewport_rect();
+}
+
+fn contoh_inline_diagnostics() {
+    let mut diag = InlineDiagnostics::new();
+    diag.add(Diagnostic::new(
+        12,
+        Severity::Error,
+        "tipe tidak cocok: mengharapkan `u32`",
+    ));
+    diag.add(Diagnostic::new(
+        5,
+        Severity::Warning,
+        "variabel tidak pernah dibaca",
+    ));
+    assert_eq!(diag.for_line(12).len(), 1);
+    assert_eq!(diag.affected_lines(), vec![5, 12]);
+}
+
+fn contoh_completion_popup() {
+    let mut popup = CompletionPopup::new(vec![
+        CompletionItem::new("println!", CompletionKind::Snippet),
+        CompletionItem::new("EditorState", CompletionKind::Type),
+        CompletionItem::new("ensure_cursor_visible", CompletionKind::Method),
+    ]);
+    popup.open_with("ed");
+    popup.select_next();
+    let teks = popup.accept_insert_text();
+    assert!(teks.is_some());
+}
+
+fn contoh_hover_popup() {
+    let mut hover = HoverPopup::new("Menyimpan buffer aktif beserta riwayat undo.")
+        .with_title("fn EditorState::apply");
+    hover.show(12, 8);
+    assert!(hover.open);
+    let _posisi = hover.position_px(20.0, 8.5, 48.0, 400.0);
+}
+
+fn contoh_find_replace_bar() {
+    let teks = "let pohon = 10;\nlet pohon_baru = pohon + 5;";
+    let mut cari = FindReplaceBar::new();
+    cari.open(true);
+    cari.set_query("pohon");
+    cari.set_replacement("sawit");
+    cari.search(teks);
+    assert_eq!(cari.counter_label(), "1/3");
+    let (hasil, jumlah) = cari.replace_all(teks);
+    assert_eq!(jumlah, 3);
+    assert!(hasil.contains("let sawit = 10;"));
+}
+
+fn contoh_code_editor() {
+    let mut state = EditorState::with_text(
+        "fn main() {\n    let salam = \"Halo Nyawit\";\n    println!(\"{salam}\");\n}\n",
+        Language::Rust,
+    );
+    state.set_theme(Theme::hutan_malam());
+    state.set_selection(Selection::new(20, 25));
+    assert_eq!(state.selected_text(), "salam");
+
+    state.apply(Action::Insert("pesan".into()));
+    assert!(state.can_undo());
+    state.apply(Action::Undo);
+    assert_eq!(state.selected_text(), "salam");
+    assert_eq!(state.cursor_position(), Position::new(1, 13));
+    assert!(!state.highlights().is_empty());
 }

@@ -17,6 +17,7 @@
 
 use std::ops::Range;
 
+pub mod component_examples;
 pub mod paint;
 pub mod view;
 
@@ -106,6 +107,13 @@ impl GpuiEditorAdapter {
         self.scroll_line = line.min(self.state.buffer().line_count().saturating_sub(1));
     }
 
+    /// Menggulir viewport sebesar `delta` baris tanpa memindahkan kursor.
+    pub fn scroll_by(&mut self, delta: isize) {
+        let max_line = self.state.buffer().line_count().saturating_sub(1) as isize;
+        let next = (self.scroll_line as isize + delta).clamp(0, max_line);
+        self.scroll_line = next as usize;
+    }
+
     /// Mengatur jumlah baris yang muat di viewport.
     pub fn set_visible_line_count(&mut self, count: usize) {
         self.visible_line_count = count.max(1);
@@ -131,7 +139,6 @@ impl GpuiEditorAdapter {
 
 impl EditorElementModel for GpuiEditorAdapter {
     fn visible_lines(&mut self) -> Vec<VisibleLine> {
-        self.ensure_cursor_visible();
         let highlights = self.state.highlights().to_vec();
         let cursor_line = self.state.cursor_position().line;
         let last =

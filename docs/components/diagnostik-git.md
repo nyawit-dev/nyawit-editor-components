@@ -1,29 +1,57 @@
 # Komponen Diagnostik & Git
 
-Kelompok ini berisi 2 komponen. Semua komponen adalah model state/perilaku framework-agnostic bertema Hutan; adapter (GPUI/terminal) yang menggambarnya. Kustomisasi umum (ukuran, nada, tema) dijelaskan di [../kustomisasi.md](../kustomisasi.md).
+Dua komponen ringkas untuk menampilkan jumlah kesalahan/peringatan kode serta status perubahan Git di bilah status maupun penjelajah berkas. Semua contoh diverifikasi compiler lewat [docs_examples.rs](../../examples/demo/src/bin/docs_examples.rs).
+
+---
 
 ## DiagnosticIndicator
 
-![Preview DiagnosticIndicator](../previews/diagnostic-indicator.svg)
+Penghitung agregat galat (`Error`), peringatan (`Warning`), info (`Info`), dan petunjuk (`Hint`) yang dapat diklik untuk membuka daftar masalah.
 
-Ringkasan error/peringatan untuk bilah status.
+![Pratinjau DiagnosticIndicator](../previews/diagnostic-indicator.png)
 
 ```rust
-let counts = DiagnosticCounts::from_severities([DiagnosticSeverity::Error, DiagnosticSeverity::Warning]);
-let indicator = DiagnosticIndicator::new(counts);
+use nyawit_components::collab::{DiagnosticCounts, DiagnosticIndicator, DiagnosticSeverity};
+
+let hitungan = DiagnosticCounts::from_severities([
+    DiagnosticSeverity::Error,
+    DiagnosticSeverity::Error,
+    DiagnosticSeverity::Warning,
+    DiagnosticSeverity::Info,
+]);
+let indikator = DiagnosticIndicator::new(hitungan);
+assert_eq!(indikator.counts.errors, 2);
+assert_eq!(indikator.counts.warnings, 1);
+assert!(!indikator.counts.compact_label().is_empty());
 ```
 
-**Kustomisasi:** ubah field publik pada struct-nya (mis. `size`, `tone`, `disabled` bila ada) sebelum diserahkan ke adapter; warna mengikuti token tema aktif Hutan Malam/Hutan Siang, bukan warna hardcode. Contoh di atas diverifikasi compiler di `examples/demo/src/bin/docs_examples.rs`.
+**Kustomisasi & API:**
+- `DiagnosticCounts::from_severities([...])` — otomatis mengelompokkan daftar `DiagnosticSeverity::{Hint, Info, Warning, Error}`.
+- `summary()` & `compact_label()` — memformat teks ringkas (mis. `× 2 ⚠ 1`) untuk bilah status editor.
+
+---
 
 ## GitStatusIndicator
 
-![Preview GitStatusIndicator](../previews/git-status-indicator.svg)
+Penanda status perubahan per berkas (`Added`, `Modified`, `Deleted`, dsb.), status *staging*, serta ringkasan statistik baris proyek (`GitStatusSummary`).
 
-Status Git per berkas beserta label diff.
+![Pratinjau GitStatusIndicator](../previews/git-status-indicator.png)
 
 ```rust
-let status = GitStatusIndicator::new("src/main.rs", GitFileStatus::Modified);
-assert_eq!(status.file_name(), "main.rs");
+use nyawit_components::collab::{GitFileStatus, GitStatusIndicator, GitStatusSummary};
+
+let mut berkas = GitStatusIndicator::new("src/view.rs", GitFileStatus::Modified);
+berkas.staged = true;
+berkas.additions = 48;
+berkas.deletions = 12;
+
+let ringkasan = GitStatusSummary::from_indicators(&[berkas.clone()]);
+assert_eq!(berkas.file_name(), "view.rs");
+assert_eq!(berkas.diff_label().as_deref(), Some("+48 −12"));
+assert_eq!(ringkasan.modified, 1);
 ```
 
-**Kustomisasi:** ubah field publik pada struct-nya (mis. `size`, `tone`, `disabled` bila ada) sebelum diserahkan ke adapter; warna mengikuti token tema aktif Hutan Malam/Hutan Siang, bukan warna hardcode. Contoh di atas diverifikasi compiler di `examples/demo/src/bin/docs_examples.rs`.
+**Kustomisasi & API:**
+- `staged: bool`, `additions: usize`, `deletions: usize`.
+- `diff_label()` -> `Option<String>` (menggunakan tanda minus tipografis `−`, mis. `"+48 −12"`).
+- `GitStatusSummary::from_indicators(&[...])` — menjumlahkan berkas termodifikasi, baru, terhapus, dan belum terlacak dalam satu repositori.

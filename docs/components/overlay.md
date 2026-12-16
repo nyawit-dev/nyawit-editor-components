@@ -1,97 +1,188 @@
-# Komponen Overlay & pemberitahuan
+# Komponen Overlay & Pemberitahuan
 
-Kelompok ini berisi 7 komponen. Semua komponen adalah model state/perilaku framework-agnostic bertema Hutan; adapter (GPUI/terminal) yang menggambarnya. Kustomisasi umum (ukuran, nada, tema) dijelaskan di [../kustomisasi.md](../kustomisasi.md).
+Tujuh komponen mengambang dan blok peringatan untuk menu aksi, dialog konfirmasi, notifikasi toast, serta catatan penting. Semua contoh diverifikasi compiler lewat [docs_examples.rs](../../examples/demo/src/bin/docs_examples.rs).
+
+---
 
 ## Dropdown
 
-![Preview Dropdown](../previews/dropdown.svg)
+Menu daftar pilihan yang dibuka dari tombol pemicu, mendukung separator, pintasan, dan navigasi sorotan keyboard.
 
-Menu pilihan yang dibuka dari pemicu.
+![Pratinjau Dropdown](../previews/dropdown.png)
 
 ```rust
-let mut dropdown = Dropdown::default();
-dropdown.items = vec![MenuItem::new("Satu"), MenuItem::new("Dua")];
-dropdown.show();
+use nyawit_components::{Dropdown, MenuItem};
+
+let mut menu = Dropdown {
+    items: vec![
+        MenuItem::new("Buka Berkas"),
+        MenuItem::new("Simpan"),
+        MenuItem::separator(),
+        MenuItem::new("Tutup"),
+    ],
+    open: false,
+    highlighted: 0,
+};
+menu.show();
+menu.next();
+assert!(menu.open);
+assert_eq!(menu.highlighted_item().map(|i| i.label.as_str()), Some("Simpan"));
+menu.dismiss();
+assert!(!menu.open);
 ```
 
-**Kustomisasi:** ubah field publik pada struct-nya (mis. `size`, `tone`, `disabled` bila ada) sebelum diserahkan ke adapter; warna mengikuti token tema aktif Hutan Malam/Hutan Siang, bukan warna hardcode. Contoh di atas diverifikasi compiler di `examples/demo/src/bin/docs_examples.rs`.
+**Kustomisasi & API:**
+- `MenuItem::new(...)` & `MenuItem::separator()` — menyusun isi menu (tiap item mendukung `shortcut`, `disabled`, dan `checked`).
+- `show()`, `dismiss()`, `next()`, `previous()`, `highlighted_item()`.
+
+---
 
 ## ContextMenu
 
-![Preview ContextMenu](../previews/context-menu.svg)
+Menu klik-kanan (berbagi model `Menu` dengan `Dropdown`) untuk aksi kontekstual di editor atau daftar berkas.
 
-Menu klik kanan dengan shortcut dan separator.
+![Pratinjau ContextMenu](../previews/context-menu.png)
 
 ```rust
-let mut menu = ContextMenu::default();
-menu.items = vec![MenuItem::new("Salin"), MenuItem::separator(), MenuItem::new("Tempel")];
+use nyawit_components::{ContextMenu, MenuItem};
+
+let mut menu = ContextMenu {
+    items: vec![
+        MenuItem::new("Salin"),
+        MenuItem::new("Potong"),
+        MenuItem::separator(),
+        MenuItem::new("Format Kode"),
+    ],
+    open: false,
+    highlighted: 0,
+};
 menu.show();
+menu.next();
+assert_eq!(menu.highlighted_item().map(|i| i.label.as_str()), Some("Potong"));
 ```
 
-**Kustomisasi:** ubah field publik pada struct-nya (mis. `size`, `tone`, `disabled` bila ada) sebelum diserahkan ke adapter; warna mengikuti token tema aktif Hutan Malam/Hutan Siang, bukan warna hardcode. Contoh di atas diverifikasi compiler di `examples/demo/src/bin/docs_examples.rs`.
+**Kustomisasi & API:**
+- Memakai API `Menu`: `open`, `highlighted`, `show()`, `dismiss()`, `next()`, `previous()`, dan `highlighted_item()` yang otomatis melompati `separator` atau item `disabled`.
+
+---
 
 ## Popover
 
-![Preview Popover](../previews/popover.svg)
+Panel informasi melayang di sekitar elemen pemicu, cocok untuk kartu pintasan atau ringkasan pengaturan cepat.
 
-Panel kecil melayang menempel pada pemicu.
+![Pratinjau Popover](../previews/popover.png)
 
 ```rust
-let mut popover = Popover::new("Isi panel");
-popover.title = Some("Info".into());
-popover.open = true;
+use nyawit_components::Popover;
+
+let pop = Popover {
+    title: Some("Pintasan Editor".into()),
+    body: "Tekan Ctrl+/ untuk komentar baris atau Ctrl+D untuk seleksi kata.".into(),
+    open: true,
+};
+assert!(pop.open);
+assert_eq!(pop.title.as_deref(), Some("Pintasan Editor"));
 ```
 
-**Kustomisasi:** ubah field publik pada struct-nya (mis. `size`, `tone`, `disabled` bila ada) sebelum diserahkan ke adapter; warna mengikuti token tema aktif Hutan Malam/Hutan Siang, bukan warna hardcode. Contoh di atas diverifikasi compiler di `examples/demo/src/bin/docs_examples.rs`.
+**Kustomisasi & API:**
+- `title: Option<String>` — judul opsional di bagian atas panel.
+- `body: String` & `open: bool` — konten utama serta status tampil/sembunyi.
+
+---
 
 ## Modal
 
-![Preview Modal](../previews/modal.svg)
+Dialog tengah layar lengkap dengan backdrop gelap serta kontrol penutupan aman (`dismissible`).
 
-Dialog modal; bisa menolak ditutup bila tidak dismissible.
+![Pratinjau Modal](../previews/modal.png)
 
 ```rust
-let mut modal = Modal::new("Konfirmasi", "Lanjutkan?");
-assert!(modal.dismiss());
+use nyawit_components::Modal;
+
+let mut modal = Modal {
+    title: "Simpan Perubahan?".into(),
+    body: "Berkas main.rs memiliki perubahan yang belum disimpan.".into(),
+    dismissible: true,
+    open: true,
+};
+assert!(modal.open);
+modal.dismiss();
+assert!(!modal.open);
 ```
 
-**Kustomisasi:** ubah field publik pada struct-nya (mis. `size`, `tone`, `disabled` bila ada) sebelum diserahkan ke adapter; warna mengikuti token tema aktif Hutan Malam/Hutan Siang, bukan warna hardcode. Contoh di atas diverifikasi compiler di `examples/demo/src/bin/docs_examples.rs`.
+**Kustomisasi & API:**
+- `title: String`, `body: String`, `open: bool`.
+- `dismissible: bool` — bila `false`, `dismiss()` tidak menutup paksa dialog konfirmasi kritis.
+
+---
 
 ## Notification
 
-![Preview Notification](../previews/notification.svg)
+Pemberitahuan singkat (*toast*) untuk melaporkan keberhasilan simpan, galat jaringan, atau selesainya proses build.
 
-Toast sesaat dengan nada dan timeout.
+![Pratinjau Notification](../previews/notification.png)
 
 ```rust
-let note = Notification::new("Tersimpan", "Berkas berhasil disimpan.");
+use nyawit_components::{Notification, Tone};
+
+let notif = Notification {
+    title: "Berkas Tersimpan".into(),
+    body: "Perubahan di main.rs berhasil ditulis ke disk.".into(),
+    tone: Tone::Success,
+    timeout_ms: Some(3_000),
+};
+assert_eq!(notif.tone, Tone::Success);
+assert_eq!(notif.timeout_ms, Some(3_000));
 ```
 
-**Kustomisasi:** ubah field publik pada struct-nya (mis. `size`, `tone`, `disabled` bila ada) sebelum diserahkan ke adapter; warna mengikuti token tema aktif Hutan Malam/Hutan Siang, bukan warna hardcode. Contoh di atas diverifikasi compiler di `examples/demo/src/bin/docs_examples.rs`.
+**Kustomisasi & API:**
+- `tone: Tone` — memberi aksen warna (`Success`, `Warning`, `Danger`, `Accent`, `Neutral`).
+- `timeout_ms: Option<u32>` — durasi tutup otomatis (atau `None` agar tetap tampil hingga ditutup manual).
+
+---
 
 ## Banner
 
-![Preview Banner](../previews/banner.svg)
+Pita status penuh selebar panel untuk pengumuman penting (mis. mode *read-only* atau pembaruan tersedia).
 
-Spanduk menetap sampai ditutup pengguna.
+![Pratinjau Banner](../previews/banner.png)
 
 ```rust
-let mut banner = Banner::new("Ada pembaruan");
-banner.tone = Tone::Warning;
+use nyawit_components::{Banner, Tone};
+
+let mut banner = Banner {
+    message: "Mode baca-saja aktif: sunting dinonaktifkan sementara.".into(),
+    tone: Tone::Warning,
+    dismissible: true,
+    dismissed: false,
+};
 banner.dismiss();
+assert!(banner.dismissed);
 ```
 
-**Kustomisasi:** ubah field publik pada struct-nya (mis. `size`, `tone`, `disabled` bila ada) sebelum diserahkan ke adapter; warna mengikuti token tema aktif Hutan Malam/Hutan Siang, bukan warna hardcode. Contoh di atas diverifikasi compiler di `examples/demo/src/bin/docs_examples.rs`.
+**Kustomisasi & API:**
+- `message: String`, `tone: Tone`, `dismissible: bool`, `dismissed: bool`.
+- `dismiss()` — menyembunyikan banner jika `dismissible == true`.
+
+---
 
 ## Callout
 
-![Preview Callout](../previews/callout.svg)
+Blok sorotan informasi di dalam dokumentasi, panel detail, atau inspektor untuk mempertegas catatan, tips, maupun peringatan.
 
-Kotak sorotan catatan/tips di dalam isi.
+![Pratinjau Callout](../previews/callout.png)
 
 ```rust
-let mut callout = Callout::new("Gunakan Ctrl+K.");
-callout.title = Some("Tips".into());
+use nyawit_components::{Callout, Tone};
+
+let callout = Callout {
+    title: Some("Catatan Keamanan".into()),
+    body: "Pastikan token akses tidak ikut di-commit ke repositori.".into(),
+    tone: Tone::Accent,
+};
+assert_eq!(callout.tone, Tone::Accent);
 ```
 
-**Kustomisasi:** ubah field publik pada struct-nya (mis. `size`, `tone`, `disabled` bila ada) sebelum diserahkan ke adapter; warna mengikuti token tema aktif Hutan Malam/Hutan Siang, bukan warna hardcode. Contoh di atas diverifikasi compiler di `examples/demo/src/bin/docs_examples.rs`.
+**Kustomisasi & API:**
+- `title: Option<String>` — kepala blok (opsional).
+- `body: String` & `tone: Tone` — isi pesan dan garis aksen semantik di sisi kiri.

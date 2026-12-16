@@ -2,98 +2,75 @@
 
 ## Tema Hutan Malam & Hutan Siang
 
+Dua preset tema bawaan tersedia di `nyawit-editor-theme` (diekspor ulang di `nyawit_editor::Theme`):
+
 ```rust
 use nyawit_editor::{EditorState, Language, Theme};
 
 let mut editor = EditorState::with_text("fn main() {}\n", Language::Rust);
-editor.set_theme(Theme::hutan_malam()); // gelap, bawaan
-editor.set_theme(Theme::hutan_siang()); // terang
+editor.set_theme(Theme::hutan_malam()); // mode gelap (bawaan)
+editor.set_theme(Theme::hutan_siang()); // mode terang
 ```
 
-| Token | Hutan Malam | Hutan Siang |
+| Token Utama | Hutan Malam | Hutan Siang |
 | --- | --- | --- |
 | `background` | `#0b1410` | `#f7faf5` |
 | `foreground` | `#d8e6d9` | `#1c2b20` |
 | `accent` | `#57c76e` | `#1e7a34` |
 | `gutter_background` | `#09100c` | `#eef4ea` |
 
-Token lengkap pada `Theme`: `name`, `is_dark`, `background`, `foreground`,
-`current_line`, `selection`, `cursor`, `gutter_background`, `line_number`,
-`line_number_active`, `border`, `accent`, dan `syntax` (`SyntaxTheme`:
-`text`, `keyword`, `string`, `number`, `comment`, `function`, `type`,
-`variable`, `property`, `punctuation`, `operator`, `constant`, `attribute`,
-`tag`, `error`). Warna per token: `theme.color_for(TokenKind::Keyword)`.
+Daftar token pada `Theme`: `name`, `is_dark`, `background`, `foreground`, `current_line`, `selection`, `cursor`, `gutter_background`, `line_number`, `line_number_active`, `border`, `accent`, serta `syntax` (`SyntaxTheme`: `text`, `keyword`, `string`, `number`, `comment`, `function`, `type`, `variable`, `property`, `punctuation`, `operator`, `constant`, `attribute`, `tag`, `error`).
 
-### Tema sendiri
-
-Mulai dari tema bawaan lalu timpa token yang perlu:
+### Membuat Tema Turunan
 
 ```rust
 use nyawit_editor::{Color, Theme};
 
 let mut theme = Theme::hutan_malam();
-theme.name = "Hutan Saya".into();
+theme.name = "Hutan Senja".into();
 theme.accent = Color::from_hex("#e8c87a").unwrap();
 theme.syntax.keyword = Color::rgb(0x7f, 0xdb, 0x8a);
 assert!(theme.foreground.contrast_ratio(&theme.background) > 4.5);
 ```
 
-`Color::from_hex` menerima `#rgb`, `#rrggbb`, `#rrggbbaa`;
-`color.to_hex()`, `relative_luminance()`, dan `contrast_ratio()` membantu
-menjaga keterbacaan (target ≥ 4.5:1 untuk teks).
+`Color::from_hex` mendukung `#rgb`, `#rrggbb`, dan `#rrggbbaa`, disertai utilitas `to_hex()`, `relative_luminance()`, serta `contrast_ratio()`.
 
-## Ukuran dan nada komponen
+## Ukuran dan Nada Komponen
 
 ```rust
 use nyawit_components::{Button, Size, Tone};
 
-let mut button = Button::new("Hapus");
-button.size = Size::Small;   // Small 22px · Medium 28px · Large 34px
-button.tone = Tone::Danger;  // Neutral · Accent · Success · Warning · Danger
-button.disabled = true;
+let button = Button {
+    label: "Hapus".into(),
+    size: Size::Small,  // Small (22px), Medium (28px), Large (34px)
+    tone: Tone::Danger, // Neutral, Accent, Success, Warning, Danger
+    disabled: true,
+    loading: false,
+};
+assert!(!button.is_enabled());
 ```
 
-`Size` menyediakan `height()`, `padding_x()`, `font_size()`. `Tone::color(&theme)`
-memetakan nada ke token tema aktif, jadi ganti tema cukup sekali di adapter.
+`Size` menyediakan `.height()`, `.padding_x()`, dan `.font_size()`. `Tone::color(&theme)` memetakan nada semantik ke palet tema aktif secara otomatis.
 
-## Props & state
-
-Semua komponen adalah struct dengan field publik: buat dengan konstruktor
-(`Button::new`, `ProgressBar::new`, `RadioGroup::from_labels`, …), lalu ubah
-field (`disabled`, `loading`, `open`, `selected`, …) sebelum digambar.
-Perilaku lewat metode: `toggle.flip()`, `menu.next()`, `table.sort_by(0)`,
-`slider.handle_key(Key::Right)`. Contoh per komponen ada di
-[halaman katalog](README.md#katalog-komponen-49).
-
-## Keymap & action editor
+## Keymap & Action Editor
 
 ```rust
 use nyawit_editor::{Action, KeyCode, KeyEvent, Keymap, Modifiers};
 
 let mut keymap = Keymap::default_keymap();
 keymap.bind(
-    KeyEvent::new(KeyCode::Char('s'), Modifiers::CTRL),
+    KeyEvent::new(KeyCode::Char('a'), Modifiers::CTRL),
     Action::SelectAll,
 );
 assert_eq!(
-    keymap.resolve(KeyEvent::new(KeyCode::Char('s'), Modifiers::CTRL)),
+    keymap.resolve(KeyEvent::new(KeyCode::Char('a'), Modifiers::CTRL)),
     Some(Action::SelectAll)
 );
 ```
 
-`Keymap::empty()` untuk mulai dari nol. Karakter tercetak tanpa
-Ctrl/Alt/Meta selalu menjadi `Action::InsertChar`. Daftar `Action`:
-gerak kursor/kata/baris/dokumen (dengan `extend` untuk selection),
-`Insert`/`InsertChar`, `DeleteBackward`/`DeleteForward`, `Undo`, `Redo`,
-`SelectAll`, `SelectWord`.
+- Gunakan `Keymap::empty()` jika ingin menyusun pintasan dari awal.
+- Untuk menampilkan pintasan ke UI pengguna sesuai OS target, gunakan [`KeybindingDisplay`](components/kolaborasi-agen.md#keybindingdisplay).
 
-Tampilan pintasan untuk UI memakai `KeybindingDisplay` (macOS simbol,
-Windows/Linux nama tombol) — lihat
-[kolaborasi & agen](components/kolaborasi-agen.md#keybindingdisplay).
+## Pemilihan Bahasa & Highlighter
 
-## Bahasa & highlight
-
-`Language::Rust`, `Language::Json`, `Language::PlainText`;
-`Language::from_path(path)` / `from_extension("rs")` untuk deteksi.
-Fitur `tree-sitter` pada crate `nyawit-editor` mengaktifkan backend
-tree-sitter; tanpa fitur itu tokenizer fallback bawaan yang dipakai.
+`Language::Rust`, `Language::Json`, dan `Language::PlainText` dapat dideteksi otomatis lewat `Language::from_path(path)` atau `Language::from_extension("rs")`. Aktifkan fitur `tree-sitter` pada crate `nyawit-editor` bila menginginkan backend tree-sitter penuh.

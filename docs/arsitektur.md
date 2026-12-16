@@ -1,47 +1,40 @@
-# Arsitektur
+# Arsitektur Clean-Room
 
-Pola yang ditiru dari editor modern (cara Zed), implementasi clean-room
-sendiri:
+`nyawit-editor-components` menerapkan pola arsitektur editor modern yang dibangun **clean-room** oleh Nyawit Dev:
 
-1. **State sebagai entitas** — komponen dan `EditorState` menyimpan state;
-   render adalah fungsi dari state, bukan widget yang saling memegang
-   referensi.
-2. **Action sebagai kosakata bersama** — keyboard, menu, dan command
-   palette menghasilkan `Action` yang sama untuk editor; komponen katalog
-   menerima pemanggilan metode (`flip`, `select`, `handle_key`, …).
-3. **Tema sebagai token** — warna/ukuran dari `Theme` + `Size`/`Tone`,
-   komponen tidak meng-hardcode warna.
-4. **Adapter menggambar** — GPUI/terminal menerjemahkan input native,
-   menerapkan action, lalu menggambar ulang dari state.
+1. **State sebagai Entitas Mandiri** — Komponen (`nyawit-components`) dan buffer editor (`EditorState`) menyimpan seluruh state secara murni tanpa referensi silang ke widget UI.
+2. **Action & Method Terstruktur** — Keyboard, klik mouse, menu, maupun toolbar mengubah state editor lewat `Action`, dan mengubah state komponen lewat method spesifik (`flip()`, `toggle()`, `sort_by()`, `handle_key()`, `open(true)`).
+3. **Tema Berbasis Token** — Seluruh warna UI dan sintaks dipetakan melalui `Theme` (`nyawit-editor-theme`), `Size`, dan `Tone`; tidak ada warna statis terikat di model komponen.
+4. **Pemisahan Adapter Render** — `nyawit-editor-gpui` berperan sebagai adapter native GPUI 0.3 yang menerjemahkan pointer/keyboard ke aksi model, sementara crate inti tetap ringan dan bebas dependensi grafis.
 
-## Crate
+## Susunan Crate
 
-| Crate | Isi | Dependensi |
+| Crate | Tanggung Jawab | Dependensi Utama |
 | --- | --- | --- |
-| `nyawit-editor-core` | Rope, indeks baris, selection/multi-selection, transaksi, undo/redo | — |
-| `nyawit-editor-theme` | `Color`, `TokenKind`, `Theme` Hutan Malam/Siang | — |
-| `nyawit-editor-highlight` | Highlight Rust/JSON: tree-sitter opsional + fallback tokenizer | theme, tree-sitter (opsional) |
-| `nyawit-editor` | Facade `EditorState`, `Action`, `Keymap` | core, theme, highlight |
-| `nyawit-components` | Katalog 49 komponen (lihat [katalog](README.md#katalog-komponen-49)) | theme |
-| `nyawit-editor-gpui` | Render GPUI native (gpui 0.3): `ShowcaseView` katalog 49 komponen + panel editor, model element/viewport + perintah gambar; di luar default-members | editor, components, gpui |
+| `nyawit-editor-core` | Rope UTF-8, `LineIndex`, `Selection` / `SelectionSet`, `Transaction`, riwayat undo/redo | — |
+| `nyawit-editor-theme` | `Color` (kontras WCAG), `TokenKind`, preset `Theme::hutan_malam()` & `Theme::hutan_siang()` | — |
+| `nyawit-editor-highlight` | Penghasil `Vec<HighlightSpan>` untuk Rust & JSON (`tree-sitter` opsional + tokenizer bawaan) | theme, (opsional `tree-sitter`) |
+| `nyawit-editor` | Facade `EditorState`, `Action`, `Keymap`, dan `EditorEffect` | core, theme, highlight |
+| `nyawit-components` | 49 komponen katalog (`dasar`, `kontrol`, `navigasi`, `overlay`, `general`, `collab`, `editor_advanced`) | theme |
+| `nyawit-editor-gpui` | `ShowcaseView` (49 komponen interaktif + tombol contoh kode `</>` + `CodeEditor`), `GpuiEditorAdapter`, `component_examples` | editor, components, gpui |
 
-## Aliran data editor
+## Aliran Data Editor
 
 ```text
-input native ──adapter──▶ KeyEvent ──Keymap──▶ Action
-                                                  │
-                              EditorState.apply(action) ──▶ EditorEffect
-                                                  │
-adapter menggambar: buffer per baris + span highlight + selection + tema
+Input Native (Mouse / Keyboard)
+   │
+   ▼  (Adapter GPUI / Terminal)
+KeyEvent ──Keymap──▶ Action / Selection
+                        │
+                        ▼
+               EditorState.apply(action) ──▶ EditorEffect { text_changed, selection_changed }
+                        │
+                        ▼
+Adapter Render: baris terlihat + HighlightSpan + selection + Theme + Gutter + Minimap
 ```
 
-`EditorEffect { text_changed, selection_changed }` memberi tahu adapter
-apakah perlu menggambar ulang.
+## Status Proyek
 
-## Status
-
-Terverifikasi: build, tes workspace, demo terminal, 49 contoh dokumentasi,
-check/clippy crate GPUI + showcase di CI (dengan deps grafis Linux).
-Jendela GPUI native ada di `examples/showcase/` (`cargo run -p nyawit-showcase`).
-Belum: shaping teks tingkat lanjut, gulir halus editor, LSP. Preview
-dokumentasi adalah mockup SVG, bukan tangkapan layar.
+- **Tersedia & Teruji**: seluruh unit test workspace inti (`nyawit-editor-core`, `nyawit-editor-theme`, `nyawit-editor-highlight`, `nyawit-editor`, `nyawit-components`, `nyawit-editor-demo`), unit test & clippy `nyawit-editor-gpui` + `nyawit-showcase`, serta pemeriksaan compiler seluruh 49 contoh kode (`docs_examples`).
+- **Showcase Interaktif**: jendela native GPUI `nyawit-showcase` lengkap dengan seleksi mouse lintas baris, clipboard, komentar baris, lipat kode, cari/ganti, popup pelengkapan, minimap, dan pemuat contoh kode Rust (`</>`) per komponen.
+- **Gambar Dokumentasi**: seluruh 50 gambar di `docs/previews/*.png` merupakan tangkapan layar asli dari jendela `nyawit-showcase`.

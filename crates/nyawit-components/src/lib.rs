@@ -146,10 +146,7 @@ impl Avatar {
     pub fn initials(&self) -> String {
         let mut words = self.name.split_whitespace();
         let first = words.next().and_then(|word| word.chars().next());
-        let last = words
-            .last()
-            .and_then(|word| word.chars().next())
-            .filter(|_| self.name.split_whitespace().count() > 1);
+        let last = words.last().and_then(|word| word.chars().next());
         match (first, last) {
             (Some(first), Some(last)) => {
                 let mut initials = String::new();
@@ -275,6 +272,14 @@ impl Checkbox {
         }
         self.checked
     }
+
+    /// Tetapkan keadaan tak tentu (indeterminate); diabaikan bila nonaktif.
+    pub fn set_indeterminate(&mut self) {
+        if !self.disabled {
+            self.checked = false;
+            self.indeterminate = true;
+        }
+    }
 }
 
 /// Petunjuk kecil yang muncul saat komponen disorot.
@@ -351,6 +356,33 @@ impl TabBar {
         }
         true
     }
+
+    /// Tambahkan tab baru dan langsung aktifkan; mengembalikan indeksnya.
+    pub fn add(&mut self, tab: Tab) -> usize {
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+        self.active
+    }
+
+    /// Pindah ke tab berikutnya, berputar ke awal.
+    pub fn activate_next(&mut self) -> usize {
+        if !self.tabs.is_empty() {
+            self.active = (self.active + 1) % self.tabs.len();
+        }
+        self.active
+    }
+
+    /// Pindah ke tab sebelumnya, berputar ke akhir.
+    pub fn activate_previous(&mut self) -> usize {
+        if !self.tabs.is_empty() {
+            self.active = if self.active == 0 {
+                self.tabs.len() - 1
+            } else {
+                self.active - 1
+            };
+        }
+        self.active
+    }
 }
 
 /// Satu baris daftar.
@@ -391,6 +423,27 @@ impl List {
     /// dan berputar ke akhir. Mengembalikan indeks sorotan baru.
     pub fn highlight_previous(&mut self) -> Option<usize> {
         self.step(-1)
+    }
+
+    /// Pilih baris pada indeks `index` (sekaligus menyorotnya).
+    /// `false` bila di luar jangkauan atau nonaktif.
+    pub fn select(&mut self, index: usize) -> bool {
+        match self.items.get(index) {
+            Some(item) if !item.disabled => {
+                for (i, entry) in self.items.iter_mut().enumerate() {
+                    entry.selected = i == index;
+                }
+                self.highlighted = Some(index);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Pilih baris yang sedang disorot.
+    pub fn select_highlighted(&mut self) -> Option<usize> {
+        let index = self.highlighted?;
+        self.select(index).then_some(index)
     }
 
     fn step(&mut self, delta: isize) -> Option<usize> {
@@ -469,6 +522,52 @@ impl TreeNode {
         self.expanded = !self.expanded;
         self.expanded
     }
+
+    /// Daftar simpul terlihat beserta kedalamannya (0 untuk simpul ini),
+    /// sehingga adapter dapat mengetahui apakah tiap baris punya anak dan
+    /// sedang terbuka.
+    pub fn visible_entries(&self) -> Vec<(usize, &TreeNode)> {
+        let mut entries = Vec::new();
+        self.collect_entries(0, &mut entries);
+        entries
+    }
+
+    fn collect_entries<'a>(&'a self, depth: usize, entries: &mut Vec<(usize, &'a TreeNode)>) {
+        entries.push((depth, self));
+        if self.expanded {
+            for child in &self.children {
+                child.collect_entries(depth + 1, entries);
+            }
+        }
+    }
+
+    /// Buka/tutup simpul pada indeks baris terlihat `visible_index`.
+    /// Mengembalikan `None` bila indeks di luar jangkauan atau simpul
+    /// adalah daun (tidak punya anak).
+    pub fn toggle_visible_at(&mut self, visible_index: usize) -> Option<bool> {
+        let mut remaining = visible_index;
+        match self.toggle_visible_recursive(&mut remaining) {
+            std::ops::ControlFlow::Break(result) => result,
+            std::ops::ControlFlow::Continue(()) => None,
+        }
+    }
+
+    fn toggle_visible_recursive(
+        &mut self,
+        remaining: &mut usize,
+    ) -> std::ops::ControlFlow<Option<bool>> {
+        if *remaining == 0 {
+            let toggled = (!self.children.is_empty()).then(|| self.toggle_expanded());
+            return std::ops::ControlFlow::Break(toggled);
+        }
+        *remaining -= 1;
+        if self.expanded {
+            for child in &mut self.children {
+                child.toggle_visible_recursive(remaining)?;
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
 }
 
 /// Nama katalog untuk [`TreeNode`].
@@ -509,6 +608,22 @@ impl Scrollbar {
     /// Apakah isi lebih besar dari viewport sehingga perlu digulir.
     pub fn is_scrollable(&self) -> bool {
         self.viewport_ratio < 1.0
+    }
+
+    /// Tetapkan posisi gulir ternormalisasi (dijepit ke 0.0..=1.0).
+    pub fn set_position(&mut self, position: f32) -> f32 {
+        if position.is_finite() {
+            self.position = position.clamp(0.0, 1.0);
+        }
+        self.position
+    }
+
+    /// Geser posisi gulir sebesar `delta` (dijepit ke 0.0..=1.0).
+    pub fn scroll_by(&mut self, delta: f32) -> f32 {
+        if delta.is_finite() {
+            self.set_position(self.position + delta);
+        }
+        self.position
     }
 }
 
@@ -806,6 +921,26 @@ impl TextField {
             self.value.pop()
         }
     }
+
+    /// Kosongkan isi teks; diabaikan bila nonaktif.
+    pub fn clear(&mut self) {
+        if !self.disabled {
+            self.value.clear();
+        }
+    }
+
+    /// Tetapkan isi teks; diabaikan bila nonaktif.
+    pub fn set_value(&mut self, value: impl Into<String>) {
+        if !self.disabled {
+            self.value = value.into();
+        }
+    }
+
+    /// Balik mode rahasia (kata sandi) dan kembalikan keadaan barunya.
+    pub fn toggle_secret(&mut self) -> bool {
+        self.secret = !self.secret;
+        self.secret
+    }
 }
 
 /// Nama seluruh komponen dalam katalog, urut per gelombang pengerjaan.
@@ -948,6 +1083,54 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(field.display(), "•••••••");
+    }
+
+    #[test]
+    fn enhanced_component_helpers() {
+        let mut checkbox = Checkbox::new("Opsi");
+        checkbox.set_indeterminate();
+        assert!(checkbox.indeterminate && !checkbox.checked);
+        assert!(checkbox.toggle());
+        assert!(!checkbox.indeterminate);
+
+        let mut bar = TabBar::default();
+        assert_eq!(bar.add(Tab::new("a.rs")), 0);
+        assert_eq!(bar.add(Tab::new("b.rs")), 1);
+        assert_eq!(bar.activate_next(), 0);
+        assert_eq!(bar.activate_previous(), 1);
+
+        let mut list = List {
+            items: vec![ListItem::new("x"), ListItem::new("y")],
+            highlighted: Some(1),
+        };
+        assert_eq!(list.select_highlighted(), Some(1));
+        assert!(list.items[1].selected && !list.items[0].selected);
+
+        let mut tree = TreeNode::new("root");
+        tree.children.push(TreeNode::new("README.md"));
+        let mut sub = TreeNode::new("sub");
+        sub.children.push(TreeNode::new("leaf.rs"));
+        tree.children.push(sub);
+        assert_eq!(tree.toggle_visible_at(0), Some(true));
+        assert_eq!(tree.visible_entries().len(), 3);
+        assert_eq!(tree.toggle_visible_at(1), None);
+        assert_eq!(tree.toggle_visible_at(2), Some(true));
+        assert_eq!(tree.visible_entries().len(), 4);
+        assert_eq!(tree.toggle_visible_at(3), None);
+
+        let mut scroll = Scrollbar {
+            position: 0.2,
+            viewport_ratio: 0.5,
+            visible: true,
+        };
+        assert!((scroll.scroll_by(0.9) - 1.0).abs() < 0.001);
+
+        let mut input = TextField::new("placeholder");
+        input.set_value("halo");
+        assert!(input.toggle_secret());
+        assert_eq!(input.display(), "••••");
+        input.clear();
+        assert_eq!(input.value, "");
     }
 
     #[test]

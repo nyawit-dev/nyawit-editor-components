@@ -1,91 +1,55 @@
 # nyawit-editor-components
 
-Library komponen UI + editor kode Rust **clean-room** Nyawit Dev: katalog
-**49 komponen** dan editor kode (rope, selection, undo/redo, highlight
-tree-sitter, tema Hutan), dibangun sendiri dengan pola editor modern.
-Repo ini berisi komponen library, bukan aplikasi; program contohnya terpisah:
-demo terminal di `examples/demo/` dan **showcase jendela native GPUI** di
-`examples/showcase/` yang menggambar seluruh katalog + editor kode.
+Kumpulan **49 komponen UI** framework-agnostic dan **editor kode Rust clean-room** bertema **Hutan** (**Hutan Malam** & **Hutan Siang**), lengkap dengan renderer native **GPUI (`nyawit-editor-gpui`)** dan aplikasi sampel interaktif (**`nyawit-showcase`** & **`nyawit-editor-demo`**).
 
-![Katalog 49 komponen](docs/previews/katalog.svg)
+![Katalog 49 Komponen Nyawit](docs/previews/katalog.png)
 
-Dokumentasi lengkap: **[docs/](docs/README.md)** — preview, cara memakai,
-dan cara kustomisasi semua komponen.
+## Fitur Utama
 
-## Instalasi
+- **49 Komponen Katalog (`nyawit-components`)**: Dasar, Kontrol, Navigasi, Overlay & Pemberitahuan, Data & Input, Kolaborasi & Agen, Diagnostik & Git, serta Komponen Editor Lanjutan.
+- **Mesin Editor (`nyawit-editor` + `nyawit-editor-core`)**: Buffer *Rope*, indeks baris UTF-8, seleksi tunggal/ganda, transaksi undo/redo terstruktur, `Keymap`, dan pewarnaan sintaks (`tree-sitter` opsional atau tokenizer fallback bawaan untuk Rust & JSON).
+- **Tema Hutan (`nyawit-editor-theme`)**: Token warna UI + `SyntaxTheme` untuk **Hutan Malam** (gelap) dan **Hutan Siang** (terang) dengan rasio kontras terjaga.
+- **Render Native GPUI (`nyawit-editor-gpui`)**: `ShowcaseView` menggambar seluruh 49 komponen + `CodeEditor` interaktif lengkap (seleksi mouse presisi, gulir minimap & scrollbar, lipat blok, popup pelengkapan, cari/ganti, serta tombol **`</>`** pada tiap komponen untuk melihat contoh kode Rust-nya langsung di editor).
 
-Belum diterbitkan ke crates.io; pakai dependensi Git (Rust 1.90+):
+## Struktur Workspace
 
-```toml
-[dependencies]
-nyawit-components = { git = "https://github.com/nyawit-dev/nyawit-editor-components" }
-nyawit-editor = { git = "https://github.com/nyawit-dev/nyawit-editor-components" }
-```
-
-## Contoh cepat
-
-```rust
-use nyawit_components::{Button, Tone};
-use nyawit_editor::{Action, EditorState, Language, Theme};
-
-let mut button = Button::new("Simpan");
-button.tone = Tone::Accent;
-
-let mut editor = EditorState::with_text("fn main() {}\n", Language::Rust);
-editor.set_theme(Theme::hutan_malam());
-editor.apply(Action::SelectAll);
-assert!(!editor.highlights().is_empty());
-```
-
-## Katalog komponen
-
-| Kelompok | Isi |
+| Crate / Paket | Peran |
 | --- | --- |
-| [Dasar](docs/components/dasar.md) | Label, Icon, Divider, Avatar, Chip |
-| [Kontrol](docs/components/kontrol.md) | Button, IconButton, Toggle, Switch, Checkbox, Tooltip |
-| [Navigasi](docs/components/navigasi.md) | Tab, TabBar, List, TreeView, Scrollbar, Breadcrumb, Pagination, SegmentedControl |
-| [Overlay](docs/components/overlay.md) | Dropdown, ContextMenu, Popover, Modal, Notification, Banner, Callout |
-| [Data & masukan](docs/components/data-input.md) | DataTable, TextField, ProgressBar, Spinner, Slider, RadioGroup, Accordion, Splitter, Thumbnail, MarkdownPreview |
-| [Kolaborasi & agen](docs/components/kolaborasi-agen.md) | Facepile, ParticipantAvatar, AgentPanel, KeybindingDisplay |
-| [Diagnostik & Git](docs/components/diagnostik-git.md) | DiagnosticIndicator, GitStatusIndicator |
-| [Editor](docs/components/editor.md) | Gutter, Minimap, InlineDiagnostics, CompletionPopup, HoverPopup, FindReplaceBar, CodeEditor |
+| [`crates/nyawit-editor-core`](crates/nyawit-editor-core) | Struktur teks *Rope*, indeks baris, seleksi, transaksi undo/redo |
+| [`crates/nyawit-editor-theme`](crates/nyawit-editor-theme) | `Color`, `TokenKind`, `Theme` Hutan Malam & Hutan Siang |
+| [`crates/nyawit-editor-highlight`](crates/nyawit-editor-highlight) | Highlighter Rust & JSON (`tree-sitter` opsional + fallback tokenizer) |
+| [`crates/nyawit-editor`](crates/nyawit-editor) | Facade `EditorState`, `Action`, dan `Keymap` |
+| [`crates/nyawit-components`](crates/nyawit-components) | Model state dan perilaku untuk 49 komponen antarmuka |
+| [`crates/nyawit-editor-gpui`](crates/nyawit-editor-gpui) | Renderer GPUI native (`ShowcaseView`, `GpuiEditorAdapter`, `component_examples`) |
+| [`examples/showcase`](examples/showcase) | Aplikasi sampel GPUI interaktif: 49 komponen + CodeEditor + tombol `</>` & `--contoh` |
+| [`examples/demo`](examples/demo) | Demo editor terminal ANSI + biner verifikasi 49 contoh kode (`docs_examples`) |
 
-Setiap komponen punya preview SVG, contoh Rust terverifikasi compiler, dan
-catatan kustomisasi di halaman kelompoknya. Panduan:
-[memulai](docs/memulai.md) · [arsitektur](docs/arsitektur.md) ·
-[kustomisasi tema/keymap](docs/kustomisasi.md) · [editor](docs/editor.md).
-
-## Crate
-
-| Crate | Isi |
-| --- | --- |
-| `nyawit-editor-core` | Rope, indeks baris, selection, transaksi, undo/redo |
-| `nyawit-editor-theme` | Token tema Hutan Malam (gelap) & Hutan Siang (terang) |
-| `nyawit-editor-highlight` | Highlight Rust/JSON, tree-sitter opsional + fallback |
-| `nyawit-editor` | Facade `EditorState`, `Action`, `Keymap` |
-| `nyawit-components` | Katalog 49 komponen UI |
-| `nyawit-editor-gpui` | Render GPUI native (gpui 0.3) katalog 49 komponen + editor; di luar default-members |
-
-## Demo & pengembangan
+## Menjalankan Aplikasi Sampel & Contoh Kode
 
 ```sh
-cargo run -p nyawit-showcase                     # jendela native GPUI: 49 komponen + editor
-cargo run -p nyawit-editor-demo --bin nyawit-editor-demo  # demo terminal
-cargo run -p nyawit-editor-demo --bin nyawit-editor-demo -- --smoke  # headless
+# 1. Jalankan aplikasi showcase GPUI (klik komponen atau klik </> untuk lihat contoh kode Rust)
+cargo run -p nyawit-showcase
+
+# 2. Cetak contoh kode komponen lewat CLI showcase
+cargo run -p nyawit-showcase -- --list
+cargo run -p nyawit-showcase -- --contoh Button
+
+# 3. Jalankan demo terminal ANSI & pemeriksaan 49 contoh kode terverifikasi compiler
+cargo run -p nyawit-editor-demo
 cargo run -p nyawit-editor-demo --bin docs_examples
-cargo fmt --all && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
-Status jujur: model komponen tetap framework-agnostic, dan kini ada render
-GPUI native sungguhan (`nyawit-editor-gpui` + showcase): bentuk komponen
-digambar element GPUI bertema Hutan, interaktif (klik/ketik), editor dengan
-gutter, highlight, kursor, dan minimap. Preview di dokumentasi tetap mockup
-SVG bertema Hutan, bukan tangkapan layar. Showcase butuh pustaka sistem
-grafis (Linux: libwayland/libxkbcommon-x11/libvulkan/fontconfig, sama seperti
-CI) dan sengaja di luar `default-members` agar build inti tetap ringan.
+## Dokumentasi
 
-## Lisensi
+- [Pusat Dokumentasi & Indeks Katalog](docs/README.md)
+- [Panduan Memulai](docs/memulai.md)
+- [Arsitektur Clean-Room](docs/arsitektur.md)
+- [Kustomisasi Tema, Ukuran, & Keymap](docs/kustomisasi.md)
+- [Arsitektur & Rendering Editor Kode](docs/editor.md)
+- [Asal-Usul & Lisensi (`GPL-3.0-or-later`)](docs/PROVENANCE.md)
 
-GPL-3.0-or-later atas pilihan pemilik Nyawit Dev (copyright Nyawit Dev),
-dibangun clean-room tanpa menyalin kode Zed atau proyek GPL lain. Lihat
-[LICENSE](LICENSE) dan [docs/PROVENANCE.md](docs/PROVENANCE.md).
+## Lisensi & Provenance
+
+Repo ini berlisensi **GPL-3.0-or-later** atas pilihan pemilik Nyawit Dev. Seluruh komponen, mesin editor, dan renderer GPUI dibangun **clean-room** oleh Nyawit Dev tanpa menyalin kode proyek GPL pihak lain; lihat [docs/PROVENANCE.md](docs/PROVENANCE.md).
+
+> Catatan: Seluruh gambar pratinjau di `docs/previews/*.png` adalah tangkapan layar asli dari jendela aplikasi `nyawit-showcase` GPUI (bukan mockup SVG).

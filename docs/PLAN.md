@@ -1,140 +1,42 @@
-# Rencana nyawit-editor
+# Rencana & Catatan Teknis `nyawit-editor-components`
 
-Repo ini adalah komponen library editor kode, bukan aplikasi. Dokumen ini
-mencatat arsitektur, batas lisensi, dan roadmap fasenya.
+Dokumen ini merangkum arsitektur teknis clean-room dan batas desain proyek `nyawit-editor-components`.
 
-## Batas lisensi
+> **Lisensi & Provenance**: Seluruh kode dalam repositori ini ditulis **clean-room** oleh Nyawit Dev dengan lisensi **GPL-3.0-or-later** (lihat [PROVENANCE.md](PROVENANCE.md)). Dependensi eksternal memakai lisensi permisif/kompatibel (`tree-sitter` MIT, `gpui` Apache-2.0).
 
-- Implementasi ditulis sendiri, lisensi MIT.
-- Tidak ada kode GPL Zed yang disalin, diterjemahkan, atau diadaptasi.
-- Dependensi eksternal langsung hanya MIT atau Apache-2.0. Fase-1 memakai
-  `tree-sitter`, `tree-sitter-rust`, dan `tree-sitter-json` (MIT), semuanya
-  opsional di balik fitur `tree-sitter`. GPUI dari crates.io adalah
-  Apache-2.0 bila nanti dihubungkan.
-- Pola arsitektur element/entity/action adalah ide umum; yang dipakai adalah
-  polanya, bukan kode siapa pun.
-
-## Arsitektur
+## Garis Besar Lapisan
 
 ```text
-input native ──> Keymap ──> Action ──> EditorState (entity)
+Input Native ──▶ Keymap ──▶ Action ──▶ EditorState (entity)
                                           │
               ┌───────────────────────────┼───────────────────────────┐
               │                           │                           │
-        Buffer (text)               Highlighter                   Theme
-        rope + indeks baris         span TokenKind                warna token
-        selection + undo                                          + permukaan
+        Buffer (Rope)               Highlighter                     Theme
+        Indeks baris UTF-8          Span TokenKind             Hutan Malam/Siang
+        Selection & Undo/Redo                                   Kontras WCAG
               │                           │                           │
               └───────────────────────────┴───────────────────────────┘
                                           │
-                                   element model
-                        baris terlihat + span + kursor
+                                   GpuiEditorAdapter
+                            baris terlihat + span + selection
                                           │
-                          adapter gambar (GPUI / terminal)
+                           Renderer (`nyawit-editor-gpui` / Terminal)
 ```
 
-### Text system (`nyawit-editor-core`)
+### 1. Text System (`nyawit-editor-core`)
+- `Rope`: penyimpanan teks terpartisi dengan validasi batas karakter UTF-8 yang ketat.
+- `LineIndex`: pemetaan nomor baris dan offset byte awal baris (`Position { line, column }`).
+- `Selection` & `SelectionSet`: jangkar dan kepala dalam offset byte UTF-8, otomatis menggabungkan rentang tumpang tindih.
+- `Transaction` & `History`: tumpukan undo/redo terstruktur lengkap dengan pemulihan posisi kursor dan selection.
 
-- `Rope`: teks sebagai potongan string buatan sendiri. Fase-1 memilih
-  kebenaran dulu: insert/delete menyentuh potongan terkait lalu menormalkan
-  tetangganya. Belum ada pohon seimbang atau berbagi struktural.
-- `LineIndex`: offset awal tiap baris, dibangun ulang setelah edit (`O(n)`).
-  Fase berikutnya memindahkan ringkasan baris ke simpul rope.
-- `Selection`: jangkar dan kepala dalam offset byte UTF-8. `SelectionSet`
-  sudah menampung multi-selection dan menggabungkan yang tumpang tindih,
-  walaupun facade fase-1 memakai satu selection primer.
-- `Transaction`: beberapa edit terurut sebagai satu langkah undo, lengkap
-  dengan selection sebelum dan sesudah. `History` menyimpan tumpukan
-  undo/redo; edit baru membuang cabang redo.
-- Semua offset adalah byte UTF-8 di batas karakter. Kolom adalah offset byte
-  dari awal baris, bukan lebar visual; lebar visual urusan lapisan shaping.
+### 2. Theme System (`nyawit-editor-theme`)
+- `TokenKind`: kosakata warna bersama untuk sintaks (keyword, string, number, comment, function, type, variable, property, punctuation, operator, constant, attribute, tag, error, text).
+- Preset **Hutan Malam** (gelap) dan **Hutan Siang** (terang) dilengkapi pengujian rasio kontras keterbacaan teks.
 
-### Theme system (`nyawit-editor-theme`)
+### 3. Syntax Highlighting (`nyawit-editor-highlight`)
+- Output seragam berupa `Vec<HighlightSpan>` terurut dan bebas tumpang tindih di batas karakter.
+- Mendukung fitur opsional `tree-sitter` untuk grammar Rust & JSON serta tokenizer fallback bawaan agar workspace selalu dapat dikompilasi tanpa toolchain C.
 
-- `TokenKind` adalah kosakata bersama highlighter dan tema: keyword, string,
-  number, comment, function, type, variable, property, punctuation, operator,
-  constant, attribute, tag, error, text.
-- `Theme` adalah data murni: latar, teks, baris aktif, selection, kursor,
-  gutter, nomor baris, bingkai, aksen, dan `SyntaxTheme` per token.
-- Bawaan: **Hutan Malam** (gelap) dan **Hutan Siang** (terang), keduanya
-  diuji rasio kontras teks utamanya di atas 7:1.
-- `Color` mendukung heksadesimal `#RRGGBB[AA]`, luminansi relatif, dan rasio
-  kontras WCAG.
-
-### Highlight (`nyawit-editor-highlight`)
-
-- Keluaran selalu `Vec<HighlightSpan>`: rentang byte terurut, tidak tumpang
-  tindih, di batas karakter.
-- Fitur `tree-sitter`: parser tree-sitter dengan grammar Rust dan JSON;
-  simpul pohon dipetakan ke `TokenKind`, termasuk kunci JSON sebagai
-  `Property` dan nama fungsi sebagai `Function`.
-- Tanpa fitur: tokenizer fallback buatan sendiri untuk Rust dan JSON, supaya
-  komponen tetap berfungsi dan teruji tanpa membangun grammar C.
-- Bahasa fase-1: Rust, JSON, teks polos. Deteksi dari ekstensi atau nama.
-
-### Entity dan action (`nyawit-editor`)
-
-- `EditorState` adalah entity: buffer, selection, highlighter, tema, cache
-  highlight yang ditandai kotor saat teks atau bahasa berubah, dan kolom
-  tujuan untuk gerak vertikal.
-- `Action` adalah satu-satunya jalan mengubah state dari luar: gerak
-  (karakter, kata, baris, dokumen, dengan atau tanpa memperluas selection),
-  insert, hapus mundur/maju, undo, redo, pilih semua, pilih kata.
-- `apply` mengembalikan `EditorEffect` (`text_changed`, `selection_changed`)
-  supaya adapter tahu apakah perlu menggambar ulang.
-- `Keymap` memetakan `KeyEvent` logis (bebas toolkit) ke `Action`. Karakter
-  tercetak tanpa Ctrl/Alt/Meta menjadi insert. Ikatan bisa diganti pemakai.
-
-### Element dan adapter (`nyawit-editor-gpui`, demo)
-
-- `EditorElementModel` adalah kontrak element: baris yang terlihat beserta
-  span-nya, posisi kursor, dan penerapan action. Element menggambar state,
-  tidak memilikinya.
-- `GpuiEditorAdapter` menyediakan model itu plus viewport yang mengikuti
-  kursor dan pemetaan tombol. Dependensi `gpui` 0.3 kini terhubung:
-  `ShowcaseView` menggambar katalog 49 komponen + editor sebagai element
-  GPUI native interaktif, dijalankan lewat binary `nyawit-showcase`
-  (`examples/showcase/`). Crate adapter tetap di luar `default-members`
-  workspace agar build komponen inti tidak memberat; CI memasang deps
-  grafis Linux dan mengecek crate + showcase secara eksplisit.
-- Demo terminal di `examples/demo/` memakai kontrak yang sama untuk
-  menggambar ANSI truecolor. Demo bukan bagian library dan tidak diterbitkan.
-
-## Roadmap
-
-### Fase-1 (selesai)
-
-Rope, indeks baris, selection, transaksi undo/redo, tema dua varian,
-highlight Rust/JSON, `EditorState`, action, keymap, model element adapter,
-demo terminal interaktif dan smoke headless, CI fmt/clippy/test.
-
-### Fase-2: element GPUI sesungguhnya
-
-- Hubungkan `gpui` (Apache-2.0) di balik fitur `gpui`, verifikasi compile di
-  Linux, Windows, dan macOS.
-- Element editor: shaping teks, gutter nomor baris, kursor berkedip,
-  selection, gulir roda tetikus dan scrollbar, klik dan seret untuk memilih.
-- Input metode (IME) dan clipboard sistem.
-- Verifikasi visual lewat tangkapan layar jendela asli, bukan hanya tes.
-
-### Fase-3: text system yang skalabel
-
-- Rope pohon seimbang dengan ringkasan baris dan karakter per simpul.
-- Highlight inkremental: parse ulang hanya rentang yang berubah.
-- Multi-kursor aktif di facade, edit serentak di banyak selection.
-- Pengelompokan undo per ketikan dan riwayat yang bisa diserialisasi.
-
-### Fase-4: bahasa dan alat
-
-- Grammar tambahan (TOML, Markdown, Kotlin) sebagai fitur terpisah.
-- Query highlight tree-sitter resmi per bahasa menggantikan pemetaan simpul
-  manual.
-- Klien LSP minimal: diagnostik, hover, lompat ke definisi.
-- Pencarian dan penggantian, termasuk regex.
-
-### Fase-5: pemolesan komponen
-
-- Konfigurasi editor (tab, indentasi otomatis, bungkus baris) sebagai data.
-- Tema dari berkas, bukan hanya bawaan.
-- Aksesibilitas: pembaca layar, kontras tinggi, gerak dikurangi.
-- Benchmark rope, highlight, dan render; anggaran performa per frame.
+### 4. Katalog 49 Komponen & Showcase GPUI (`nyawit-components` & `nyawit-editor-gpui`)
+- 49 komponen framework-agnostic dengan field publik dan metode transisi state teruji.
+- Renderer GPUI (`ShowcaseView`) menyajikan seluruh 49 komponen secara interaktif beserta `CodeEditor` dan fitur pemuat contoh kode Rust (`</>`) per komponen.

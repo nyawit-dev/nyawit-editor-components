@@ -1,65 +1,64 @@
 # Memulai
 
-## Syarat
+## Prasyarat
 
-Rust 1.90+ (edition 2021). Tidak ada dependensi sistem untuk crate inti;
-highlight tree-sitter opsional di balik fitur `tree-sitter`.
+- **Rust 1.90+** (Edition 2021).
+- Crate inti (`nyawit-editor-core`, `nyawit-editor-theme`, `nyawit-editor-highlight`, `nyawit-editor`, `nyawit-components`) tidak membutuhkan dependensi sistem grafis apa pun.
+- Fitur `tree-sitter` bersifat opsional di crate `nyawit-editor` / `nyawit-editor-highlight`.
+- Showcase GPUI (`nyawit-editor-gpui` & `nyawit-showcase`) memakai `gpui 0.3` beserta library grafis platform (di Linux membutuhkan paket dev Wayland/X11/Vulkan/Fontconfig seperti di CI).
 
-## Instalasi
+## Instalasi di Proyek Anda
 
-Belum diterbitkan ke crates.io. Pakai dependensi Git:
+Tambahkan dependensi langsung dari repositori Git atau path lokal:
 
 ```toml
 [dependencies]
 nyawit-components = { git = "https://github.com/nyawit-dev/nyawit-editor-components" }
 nyawit-editor = { git = "https://github.com/nyawit-dev/nyawit-editor-components" }
-# highlight tree-sitter (opsional):
+
+# Opsional: aktifkan parser tree-sitter untuk Rust & JSON
 # nyawit-editor = { git = "https://github.com/nyawit-dev/nyawit-editor-components", features = ["tree-sitter"] }
 ```
 
-Atau clone dan pakai path lokal selama pengembangan:
-
-```sh
-git clone https://github.com/nyawit-dev/nyawit-editor-components
-cd nyawit-editor-components
-cargo test
-```
-
-## Contoh pertama
+## Contoh Pertama
 
 ```rust
 use nyawit_components::{Button, Size, Tone};
 use nyawit_editor::{Action, EditorState, Language, Theme};
 
-let mut button = Button::new("Simpan");
-button.tone = Tone::Accent;
-button.size = Size::Large;
-assert!(button.is_enabled());
+fn main() {
+    let simpan = Button {
+        label: "Simpan".into(),
+        tone: Tone::Accent,
+        size: Size::Large,
+        disabled: false,
+        loading: false,
+    };
+    assert!(simpan.is_enabled());
 
-let mut editor = EditorState::with_text("fn main() {}\n", Language::Rust);
-editor.set_theme(Theme::hutan_malam());
-editor.apply(Action::SelectAll);
-assert!(!editor.highlights().is_empty());
+    let mut editor = EditorState::with_text("fn main() {}\n", Language::Rust);
+    editor.set_theme(Theme::hutan_malam());
+    editor.apply(Action::SelectAll);
+    assert!(!editor.highlights().is_empty());
+}
 ```
 
-Komponen hanya menyimpan state dan perilaku. Adapter Anda (GPUI, terminal,
-web) membaca field publiknya, menggambar dengan token tema aktif, dan
-menerjemahkan input native menjadi pemanggilan metode komponen / `Action`
-editor. Lihat [arsitektur](arsitektur.md).
+Semua komponen di `nyawit-components` berbentuk struct data + metode state. Lapisan adapter Anda (baik **GPUI**, terminal, atau target UI lain) membaca field publiknya, mengambil warna dari `Theme`, lalu merender tampilan dari state terkini. Lanjut baca [arsitektur](arsitektur.md).
 
-## Demo
+## Menjalankan Proyek Sampel
 
 ```sh
-cargo run -p nyawit-showcase                    # jendela native GPUI: 49 komponen + editor
-cargo run -p nyawit-editor-demo --bin nyawit-editor-demo                 # demo terminal
-cargo run -p nyawit-editor-demo --bin nyawit-editor-demo -- --smoke      # headless
-cargo run -p nyawit-editor-demo --bin docs_examples  # 49 contoh dokumentasi
-```
+# 1. Showcase GPUI native: 49 komponen interaktif + CodeEditor + tombol </> contoh kode
+cargo run -p nyawit-showcase
 
-Demo/showcase terpisah dari library dan tidak diterbitkan. Showcase GPUI
-butuh pustaka sistem grafis; di Linux pasang misalnya
-`libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev
-libfontconfig1-dev libx11-dev libxcb1-dev` (sama seperti CI). Di dalam
-jendela: klik komponen untuk mencoba interaksinya, klik editor di kanan
-lalu ketik (Ctrl+Z/A/S bekerja), tombol tema di kanan atas berganti
-Hutan Malam/Siang.
+# 2. Cetak contoh kode komponen tertentu langsung dari showcase CLI
+cargo run -p nyawit-showcase -- --list
+cargo run -p nyawit-showcase -- --contoh CodeEditor
+
+# 3. Demo editor terminal ANSI truecolor
+cargo run -p nyawit-editor-demo
+cargo run -p nyawit-editor-demo -- --smoke
+
+# 4. Jalankan seluruh 49 contoh dokumentasi (diverifikasi compiler)
+cargo run -p nyawit-editor-demo --bin docs_examples
+```
