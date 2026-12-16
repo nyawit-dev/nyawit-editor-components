@@ -26,7 +26,7 @@ jobs:
 
       - name: Verifikasi test & contoh kode
         run: |
-          cargo test --workspace --exclude nyawit-showcase
+          cargo test
           cargo run -p nyawit-editor-demo --bin docs_examples
 
       - name: Kemas arsip .crate & bundle sumber library
