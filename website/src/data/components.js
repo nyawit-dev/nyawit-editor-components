@@ -834,7 +834,7 @@ assert_eq!(komentar.format(), "Ctrl+/");`,
     ],
   },
 
-  // --- DIAGNOSTIK & GIT (2) ---
+  // --- DIAGNOSTIK & GIT (3) ---
   {
     slug: 'diagnostic-indicator',
     name: 'DiagnosticIndicator',
@@ -876,6 +876,33 @@ assert_eq!(ringkasan.modified, 1);`,
     api: [
       { symbol: 'GitFileStatus::{Added, Modified, Deleted, ...}', desc: 'Status perubahan berkas.' },
       { symbol: 'diff_label() / file_name() / GitStatusSummary::from_indicators(...)', desc: 'Statistik perubahan per berkas dan keseluruhan repo.' },
+    ],
+  },
+
+  {
+    slug: 'git-log-graph',
+    name: 'GitLogGraph',
+    category: 'Diagnostik & Git',
+    categorySlug: 'diagnostik-git',
+    summary: 'Grafik lane branch Log Git: warna konsisten per branch, siku merge membulat, titik commit bercincin.',
+    code: `use nyawit_components::git_graph::{git_lane_color, GitGraphCommit, GitLogGraph};
+
+let commits = vec![
+    GitGraphCommit::new("merge", ["main", "feature"]).head(),
+    GitGraphCommit::new("main", ["base"]),
+    GitGraphCommit::new("feature", ["base"]),
+    GitGraphCommit::new("base", [] as [&str; 0]),
+];
+let grafik = GitLogGraph::new(&commits);
+assert_eq!(grafik.rows[0].lane, 0);
+assert_ne!(
+    git_lane_color(grafik.rows[0].color, true),
+    git_lane_color(grafik.rows[2].color, true)
+);`,
+    api: [
+      { symbol: 'GitLogGraph::new(&commits) / with_style(...)', desc: 'Tata letak lane dari daftar commit terbaru dulu; HEAD selalu lane 0.' },
+      { symbol: 'git_lane_color(color, dark)', desc: 'Palet sepuluh warna branch cerah, versi gelap dan terang.' },
+      { symbol: 'git_elbow_in_points / git_elbow_out_points', desc: 'Geometri siku membulat lane ke titik commit untuk adapter gambar.' },
     ],
   },
 

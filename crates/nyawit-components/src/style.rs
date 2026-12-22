@@ -785,7 +785,7 @@ fn apply_alpha(color: Color, alpha: f32) -> Color {
 }
 
 /// Komponen yang punya gaya dasar dari tema untuk dioverride.
-/// Diimplementasikan seluruh katalog 67 komponen.
+/// Diimplementasikan seluruh katalog 68 komponen.
 pub trait ComponentStyle {
     /// Gaya bawaan komponen ini pada tema + keadaan tertentu,
     /// geometri dalam dp/sp sebelum density.

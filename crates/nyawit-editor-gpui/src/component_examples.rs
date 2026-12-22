@@ -1,9 +1,9 @@
-//! Kumpulan contoh kode Rust untuk seluruh 67 komponen Nyawit.
+//! Kumpulan contoh kode Rust untuk seluruh 68 komponen Nyawit.
 //!
 //! Dipakai oleh showcase GPUI (`</>`) dan binary sampel `nyawit-showcase`
 //! agar setiap komponen langsung memiliki contoh penggunaan nyata.
 
-/// Daftar berurutan `(nama_komponen, cuplikan_rust)` untuk 67 komponen.
+/// Daftar berurutan `(nama_komponen, cuplikan_rust)` untuk 68 komponen.
 pub const COMPONENT_EXAMPLES: &[(&str, &str)] = &[
     (
         "Label",
@@ -493,6 +493,23 @@ berkas.deletions = 12;
 let ringkasan = GitStatusSummary::from_indicators(&[berkas.clone()]);
 assert_eq!(berkas.diff_label().as_deref(), Some("+48 −12"));
 assert_eq!(ringkasan.modified, 1);"#,
+    ),
+    (
+        "GitLogGraph",
+        r#"use nyawit_components::git_graph::{git_lane_color, GitGraphCommit, GitLogGraph};
+
+let commits = vec![
+    GitGraphCommit::new("merge", ["main", "feature"]).head(),
+    GitGraphCommit::new("main", ["base"]),
+    GitGraphCommit::new("feature", ["base"]),
+    GitGraphCommit::new("base", [] as [&str; 0]),
+];
+let grafik = GitLogGraph::new(&commits);
+assert_eq!(grafik.rows[0].lane, 0);
+assert_ne!(
+    git_lane_color(grafik.rows[0].color, true),
+    git_lane_color(grafik.rows[2].color, true)
+);"#,
     ),
     (
         "Gutter",

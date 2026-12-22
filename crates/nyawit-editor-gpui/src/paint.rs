@@ -123,6 +123,7 @@ pub const CATALOG: &[&str] = &[
     "KeybindingDisplay",
     "DiagnosticIndicator",
     "GitStatusIndicator",
+    "GitLogGraph",
     "Gutter",
     "Minimap",
     "InlineDiagnostics",

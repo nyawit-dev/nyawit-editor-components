@@ -26,7 +26,7 @@ const siblings = computed(() =>
   <div>
     <div class="breadcrumb">
       <button type="button" class="mini-btn" @click="emit('filter-category', 'all')">
-        ← Katalog 67 Komponen
+        ← Katalog 68 Komponen
       </button>
       <span>/</span>
       <button

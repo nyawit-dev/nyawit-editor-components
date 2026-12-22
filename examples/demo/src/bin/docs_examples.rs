@@ -14,6 +14,7 @@ use nyawit_components::general::{
     Accordion, Breadcrumb, BreadcrumbItem, Key, MarkdownPreview, Pagination, ProgressBar,
     RadioGroup, SegmentedControl, Slider, Spinner, Splitter, Thumbnail,
 };
+use nyawit_components::git_graph::{git_lane_color, GitGraphCommit, GitLogGraph};
 use nyawit_components::material3::{
     Badge, BottomAppBar, BottomSheet, Card, CardVariant, Carousel, CarouselItem, DatePicker,
     Dialog, ExtendedFab, Fab, FabSize, NavigationBar, NavigationDrawer, NavigationItem,
@@ -90,6 +91,7 @@ fn main() {
     // Diagnostik & Git
     contoh_diagnostic_indicator();
     contoh_git_status_indicator();
+    contoh_git_log_graph();
 
     // Editor & CodeEditor
     contoh_gutter();
@@ -105,7 +107,7 @@ fn main() {
     contoh_cari_ganti_regex();
     contoh_folding_bracket();
 
-    println!("Semua 67 contoh komponen di dokumentasi terverifikasi!");
+    println!("Semua 68 contoh komponen di dokumentasi terverifikasi!");
     // Material Design 3 (komponen baru)
     contoh_m3_badge();
     contoh_m3_fab();
@@ -649,6 +651,23 @@ fn contoh_git_status_indicator() {
     assert_eq!(berkas.file_name(), "view.rs");
     assert_eq!(berkas.diff_label().as_deref(), Some("+48 −12"));
     assert_eq!(ringkasan.modified, 1);
+}
+
+fn contoh_git_log_graph() {
+    let commits = vec![
+        GitGraphCommit::new("merge", ["main", "feature"]).head(),
+        GitGraphCommit::new("main", ["base"]),
+        GitGraphCommit::new("feature", ["base"]),
+        GitGraphCommit::new("base", [] as [&str; 0]),
+    ];
+    let grafik = GitLogGraph::new(&commits);
+    assert_eq!(grafik.rows[0].lane, 0, "HEAD selalu di lane 0");
+    assert_eq!(grafik.lanes(), 2);
+    assert_ne!(
+        git_lane_color(grafik.rows[0].color, true),
+        git_lane_color(grafik.rows[2].color, true),
+        "branch yang berdekatan berbeda warna"
+    );
 }
 
 // --- Editor & CodeEditor ---

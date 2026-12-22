@@ -1,4 +1,4 @@
-//! Render GPUI native: katalog 67 komponen + panel editor kode.
+//! Render GPUI native: katalog 68 komponen + panel editor kode.
 //!
 //! Semua bentuk digambar sebagai element GPUI sungguhan (`div` berlapis
 //! dengan warna tema Hutan), bukan mockup: setiap komponen terhubung ke
@@ -30,6 +30,7 @@ use nyawit_components::general::{
     PaginationItem, ProgressBar, RadioGroup, SegmentedControl, Slider, Spinner, Splitter,
     Thumbnail,
 };
+use nyawit_components::git_graph::{git_lane_color, GitGraphCommit, GitLogGraph};
 use nyawit_components::material3::{
     Badge, BottomAppBar, BottomSheet, Card, CardVariant, Carousel, CarouselItem, DatePicker,
     Dialog, ExtendedFab, Fab, NavigationBar, NavigationDrawer, NavigationItem, NavigationRail,
@@ -425,7 +426,7 @@ const SAMPLE_MAIN: &str = "// Nyawit Editor — ketik di sini!\nuse std::collect
 
 const SAMPLE_THEME: &str = "use nyawit_editor_theme::{Color, Theme};\n\npub fn pilih_tema(gelap: bool) -> Theme {\n    if gelap {\n        Theme::hutan_malam()\n    } else {\n        Theme::hutan_siang()\n    }\n}\n\npub fn aksen(theme: &Theme) -> Color {\n    theme.accent\n}\n";
 
-const SAMPLE_README: &str = "# nyawit-editor-components\n\nKatalog **67 komponen** UI dan editor kode clean-room.\n\n- Tema Hutan Malam (gelap) & Hutan Siang (terang)\n- Registry bahasa: Rust, Kotlin, TypeScript, Python, YAML, TOML, JSON\n- Multi-kursor, find/replace regex, folding, LSP dasar\n\n```rust\nfn main() {\n    println!(\"hutan tetap berdiri\");\n}\n```\n\n```python\ndef tanam(n: int) -> str:\n    return f\"{n} pohon\"\n```\n";
+const SAMPLE_README: &str = "# nyawit-editor-components\n\nKatalog **68 komponen** UI dan editor kode clean-room.\n\n- Tema Hutan Malam (gelap) & Hutan Siang (terang)\n- Registry bahasa: Rust, Kotlin, TypeScript, Python, YAML, TOML, JSON\n- Multi-kursor, find/replace regex, folding, LSP dasar\n\n```rust\nfn main() {\n    println!(\"hutan tetap berdiri\");\n}\n```\n\n```python\ndef tanam(n: int) -> str:\n    return f\"{n} pohon\"\n```\n";
 
 const SAMPLE_KOTLIN: &str = "// Kotlin — bahasa adalah data terdaftar\ndata class Pohon(val nama: String, val umur: Int = 3)\n\nfun tanam(pohon: Pohon): String {\n    return \"Menanam ${pohon.nama} umur ${pohon.umur}\"\n}\n\nfun main() {\n    val hutan = listOf(Pohon(\"rimba\"), Pohon(\"sawit\", 5))\n    hutan.forEach { println(tanam(it)) }\n}\n";
 
@@ -435,7 +436,7 @@ const SAMPLE_PYTHON: &str = "# Python — folding indentasi\nfrom dataclasses im
 
 const SAMPLE_TOML: &str = "# TOML — kunci dan tabel\n[paket]\nnama = \"nyawit-editor\"\nversi = \"0.2.0\"\n\n[dependensi]\nregex = \"1\"\nserde_json = \"1\"\n\n[fitur]\ntree-sitter-all = true\n";
 
-/// View showcase: katalog 67 komponen (kiri, bisa digulir) + editor
+/// View showcase: katalog 68 komponen (kiri, bisa digulir) + editor
 /// kode sungguhan (kanan) dalam satu jendela GPUI.
 pub struct ShowcaseView {
     focus_handle: FocusHandle,
@@ -559,7 +560,7 @@ impl ShowcaseView {
                     ..ListItem::new("nyawit-editor-core")
                 },
                 ListItem {
-                    detail: Some("67 komponen".into()),
+                    detail: Some("68 komponen".into()),
                     selected: true,
                     ..ListItem::new("nyawit-components")
                 },
@@ -649,7 +650,7 @@ impl ShowcaseView {
         let mut thread = AgentThread::new("thread-1", "Review Komponen");
         thread.add_message(AgentMessage::new(
             AgentRole::Assistant,
-            "✓ 67 komponen lulus & siap dipakai.",
+            "✓ 68 komponen lulus & siap dipakai.",
         ));
         agent_panel.add_thread(thread);
         agent_panel.prompt.placeholder = "Tanya agen…".into();
@@ -825,7 +826,7 @@ impl ShowcaseView {
             context_menu,
             popover,
             modal,
-            notification: Notification::new("Build berhasil", "67 komponen ter-render GPUI."),
+            notification: Notification::new("Build berhasil", "68 komponen ter-render GPUI."),
             notification_visible: true,
             banner,
             callout,
@@ -1197,7 +1198,7 @@ impl ShowcaseView {
 
     fn submit_agent_prompt(&mut self) {
         if let Some(prompt) = self.agent_panel.submit_prompt() {
-            let reply = format!("Menerima \"{}\" — 67 komponen aktif.", prompt);
+            let reply = format!("Menerima \"{}\" — 68 komponen aktif.", prompt);
             if let Some(thread) = self.agent_panel.active_thread_mut() {
                 thread.add_message(AgentMessage::new(AgentRole::Assistant, reply));
             }
@@ -4455,6 +4456,113 @@ impl ShowcaseView {
                         rows
                     }),
                 ),
+                card(
+                    pal,
+                    "GitLogGraph",
+                    self.active_code_component.as_deref() == Some("GitLogGraph"),
+                    self.code_btn(cx, pal, "GitLogGraph"),
+                    col(vec![{
+                        // Grafik lane Log Git dari model library: lane
+                        // berwarna per branch, siku merge, titik commit.
+                        let contoh = [
+                            (
+                                "merge",
+                                vec!["main", "fitur", "docs"],
+                                "Merge branch 'fitur'",
+                            ),
+                            ("main", vec!["base"], "fix(ui): panel notifikasi"),
+                            ("fitur", vec!["base"], "feat(ui): sidebar collection"),
+                            ("docs", vec!["base"], "docs: checklist paritas"),
+                            ("base", vec![], "chore: workspace awal"),
+                        ];
+                        let commits: Vec<GitGraphCommit> = contoh
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (id, parents, _))| {
+                                let commit = GitGraphCommit::new(*id, parents.iter().copied());
+                                if i == 0 {
+                                    commit.head()
+                                } else {
+                                    commit
+                                }
+                            })
+                            .collect();
+                        let grafik = GitLogGraph::new(&commits);
+                        let row_h = 24.0f32;
+                        let mut els: Vec<AnyElement> = Vec::new();
+                        for (i, row) in grafik.rows.iter().enumerate() {
+                            let cy = i as f32 * row_h + row_h / 2.0;
+                            let dot_x = grafik.style.lane_x(row.lane);
+                            let mut bar = |x: f32, y: f32, w: f32, h: f32, color: usize| {
+                                els.push(
+                                    div()
+                                        .absolute()
+                                        .left(px(x))
+                                        .top(px(y))
+                                        .w(px(w))
+                                        .h(px(h))
+                                        .rounded(px(1.0))
+                                        .bg(theme_color(git_lane_color(color, theme.is_dark)))
+                                        .into_any_element(),
+                                );
+                            };
+                            for seg in &row.passing {
+                                bar(
+                                    grafik.style.lane_x(seg.lane) - 1.0,
+                                    cy - row_h / 2.0,
+                                    2.0,
+                                    row_h,
+                                    seg.color,
+                                );
+                            }
+                            for seg in &row.incoming {
+                                let x = grafik.style.lane_x(seg.lane);
+                                if seg.lane == row.lane {
+                                    bar(x - 1.0, cy - row_h / 2.0, 2.0, row_h / 2.0, seg.color);
+                                } else {
+                                    bar(x - 1.0, cy - row_h / 2.0, 2.0, row_h / 2.0, seg.color);
+                                    bar(dot_x.min(x), cy - 1.0, (x - dot_x).abs(), 2.0, seg.color);
+                                }
+                            }
+                            for seg in &row.outgoing {
+                                let x = grafik.style.lane_x(seg.lane);
+                                if seg.lane == row.lane {
+                                    bar(x - 1.0, cy, 2.0, row_h / 2.0, seg.color);
+                                } else {
+                                    bar(dot_x.min(x), cy - 1.0, (x - dot_x).abs(), 2.0, seg.color);
+                                    bar(x - 1.0, cy, 2.0, row_h / 2.0, seg.color);
+                                }
+                            }
+                            els.push(
+                                div()
+                                    .absolute()
+                                    .left(px(dot_x - 4.0))
+                                    .top(px(cy - 4.0))
+                                    .w(px(8.0))
+                                    .h(px(8.0))
+                                    .rounded(px(999.0))
+                                    .bg(theme_color(git_lane_color(row.color, theme.is_dark)))
+                                    .border_2()
+                                    .border_color(pal.panel)
+                                    .into_any_element(),
+                            );
+                            els.push(
+                                div()
+                                    .absolute()
+                                    .left(px(grafik.width() + 8.0))
+                                    .top(px(cy - 8.0))
+                                    .child(label(contoh[i].2, 11.5, pal.muted))
+                                    .into_any_element(),
+                            );
+                        }
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(row_h * grafik.rows.len() as f32))
+                            .children(els)
+                            .into_any_element()
+                    }]),
+                ),
             ],
         )
     }
@@ -7103,7 +7211,7 @@ impl Render for ShowcaseView {
             .p(px(18.0))
             .overflow_y_scroll()
             .child(col(vec![
-                bold_label("Katalog 67 Komponen", 22.0, pal.fg),
+                bold_label("Katalog 68 Komponen", 22.0, pal.fg),
                 label(
                     "Bentuk GPUI sungguhan, tema Hutan — klik komponen untuk coba, klik </> untuk lihat contoh kode Rust.",
                     13.0,
@@ -7186,7 +7294,7 @@ impl Render for ShowcaseView {
     }
 }
 
-/// Membuka jendela showcase native (katalog 67 komponen + editor).
+/// Membuka jendela showcase native (katalog 68 komponen + editor).
 ///
 /// Dipakai binary `nyawit-showcase`; aplikasi lain bisa membuat
 /// [`ShowcaseView`] sendiri di jendelanya.

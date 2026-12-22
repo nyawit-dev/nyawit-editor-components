@@ -15,6 +15,7 @@ use nyawit_editor_theme::{Color, Theme};
 pub mod collab;
 pub mod editor_advanced;
 pub mod general;
+pub mod git_graph;
 pub mod material3;
 pub mod style;
 

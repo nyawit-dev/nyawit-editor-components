@@ -136,7 +136,7 @@ function onSearchInput() {
           :class="{ active: route === 'katalog' || selectedComponent }"
           @click="openCategory('all')"
         >
-          67 Komponen
+          68 Komponen
         </button>
         <button
           type="button"
@@ -335,7 +335,7 @@ function onSearchInput() {
         <!-- KATALOG 67 KOMPONEN -->
         <div v-else-if="route === 'katalog'">
           <div>
-            <h1 class="page-title">Katalog 67 Komponen Nyawit</h1>
+            <h1 class="page-title">Katalog 68 Komponen Nyawit</h1>
             <p class="page-lead">
               Klik <strong>&lt;/&gt; Contoh Kode</strong> untuk melihat kode Rust langsung, atau klik
               gambar/<strong>Detail &amp; API</strong> untuk dokumentasi penuh tiap komponen.
@@ -382,7 +382,7 @@ function onSearchInput() {
           <section class="hero">
             <div>
               <span class="brand-badge">Rust 1.90+ · GPUI Native · GPL-3.0-or-later</span>
-              <h1>67 Komponen UI &amp; Editor Kode Rust <span class="grad">Bertema Hutan</span></h1>
+              <h1>68 Komponen UI &amp; Editor Kode Rust <span class="grad">Bertema Hutan</span></h1>
               <p>
                 Library komponen antarmuka framework-agnostic dan mesin editor kode clean-room dengan
                 <em>Rope</em>, seleksi presisi, undo/redo transaksi, syntax highlighting, kustomisasi
@@ -391,7 +391,7 @@ function onSearchInput() {
               </p>
               <div class="hero-actions">
                 <button type="button" class="btn-primary" @click="openCategory('all')">
-                  Jelajahi 67 Komponen →
+                  Jelajahi 68 Komponen →
                 </button>
                 <button type="button" class="btn-secondary" @click="navigate('memulai')">
                   Panduan Memulai
@@ -403,7 +403,7 @@ function onSearchInput() {
             </div>
 
             <div class="hero-preview">
-              <img :src="`${base}previews/katalog.png`" alt="Showcase GPUI 67 Komponen Nyawit" />
+              <img :src="`${base}previews/katalog.png`" alt="Showcase GPUI 68 Komponen Nyawit" />
             </div>
           </section>
 
@@ -439,7 +439,7 @@ function onSearchInput() {
             <div class="comp-card-head" style="margin-bottom: 14px">
               <h2 style="margin: 0">Kelompok Komponen</h2>
               <button type="button" class="mini-btn" @click="openCategory('all')">
-                Lihat Semua 67 Komponen →
+                Lihat Semua 68 Komponen →
               </button>
             </div>
             <div class="swatch-grid">
