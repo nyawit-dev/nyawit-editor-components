@@ -47,7 +47,7 @@ const siblings = computed(() =>
       </div>
       <p style="margin: 0 0 18px; color: var(--muted)">{{ component.summary }}</p>
 
-      <h3>Pratinjau GPUI Asli</h3>
+      <h3>Pratinjau iced Asli</h3>
       <div class="preview-frame large" style="margin-bottom: 20px">
         <img
           :src="`${base}previews/${component.slug}.png`"

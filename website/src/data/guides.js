@@ -25,13 +25,13 @@ export const WORKSPACE_CRATES = [
   },
   {
     name: 'nyawit-components',
-    role: 'Model state & perilaku untuk 68 komponen antarmuka framework-agnostic',
+    role: 'Model state & perilaku untuk 68 komponen antarmuka iced native',
     deps: 'theme',
   },
   {
-    name: 'nyawit-editor-gpui',
-    role: 'Renderer GPUI 0.3 native (ShowcaseView, GpuiEditorAdapter, component_examples)',
-    deps: 'editor, components, gpui',
+    name: 'nyawit-components',
+    role: 'Renderer iced 0.14 native (showcase iced, CodeEditor, component_examples)',
+    deps: 'editor, components, iced',
   },
 ]
 
@@ -102,7 +102,7 @@ assert_eq!(
     Some(Action::SelectAll)
 );`
 
-export const SAMPLE_COMMANDS = `# 1. Showcase GPUI native: 68 komponen interaktif + tombol </> contoh kode
+export const SAMPLE_COMMANDS = `# 1. Showcase iced native: 68 komponen interaktif + tombol </> contoh kode
 cargo run -p nyawit-showcase
 
 # 2. Cetak daftar & contoh kode komponen langsung di terminal

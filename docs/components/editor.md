@@ -189,7 +189,7 @@ assert_eq!(state.cursor_position(), Position::new(1, 13));
 assert!(!state.highlights().is_empty());
 ```
 
-**Kontrol & Pintasan di GPUI (`nyawit-editor-gpui`):**
+**Kontrol & Pintasan di iced (`nyawit-components`):**
 - **Seleksi Mouse Presisi**: klik & seret untuk menyeleksi teks lintas baris, klik-ganda pilih kata, klik-tiga pilih baris, dan `Shift+Klik` memperluas seleksi.
 - **Sunting & Navigasi**: `Ctrl+C/X/V` papan klip, `Ctrl+/` komentar baris, `Ctrl+D` pilih kemunculan kata, `Ctrl+Shift+D/K` duplikat/hapus baris, `Ctrl+Z/Y` undo/redo, *smart Home*, *auto-indent*, dan *auto-closing pairs*.
 - **Toolbar & Status Bar**: Cari/Ganti (`🔍` / `Ctrl+F`), Pelengkapan (`✨` / `Ctrl+Space`), nomor baris `Rel`, `Map` minimap, zoom `A−`/`A+`, `↶`/`↷`, Simpan (`💾` / `Ctrl+S`), pemilih bahasa, dan penghitung diagnostik klik-untuk-lompat.

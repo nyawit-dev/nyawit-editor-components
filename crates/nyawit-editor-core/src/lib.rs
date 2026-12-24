@@ -2,7 +2,7 @@
 //!
 //! Crate ini tidak tahu apa pun soal jendela, GPU, atau rendering. Ia hanya
 //! menyediakan rope buffer, indeks baris, selection, transaksi edit, dan
-//! undo/redo yang bisa dipakai adapter UI mana pun. Semua offset adalah
+//! undo/redo yang dipakai widget iced CodeEditor. Semua offset adalah
 //! offset byte UTF-8 dan harus berada di batas karakter.
 
 #![warn(missing_docs)]
@@ -852,6 +852,17 @@ impl Buffer {
             next += 1;
         }
         next
+    }
+
+    /// Jepit offset ke batas karakter terdekat di bawahnya; offset
+    /// yang sudah di batas karakter dipertahankan.
+    pub fn snap_char_boundary(&self, offset: usize) -> usize {
+        let text = self.text();
+        let mut snapped = offset.min(text.len());
+        while snapped > 0 && !text.is_char_boundary(snapped) {
+            snapped -= 1;
+        }
+        snapped
     }
 
     /// Batas karakter sebelumnya sebelum offset.

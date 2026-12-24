@@ -13,14 +13,14 @@ env:
 
 jobs:
   publish:
-    name: Publish 6 Crates ke crates.io
+    name: Publish 5 Crates ke crates.io
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Install GPUI Linux dependencies (untuk verifikasi nyawit-editor-gpui)
+      - name: Install iced Linux dependencies (untuk verifikasi komponen iced)
         run: |
           sudo apt-get update
           sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libfontconfig1-dev libx11-dev libxcb1-dev
@@ -72,4 +72,3 @@ jobs:
           publish_and_wait nyawit-editor-highlight
           publish_and_wait nyawit-components
           publish_and_wait nyawit-editor
-          publish_and_wait nyawit-editor-gpui

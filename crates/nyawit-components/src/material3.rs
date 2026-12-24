@@ -5,7 +5,83 @@
 //! Tidak ada kode atau aset dari berkas Figma yang disalin; warna selalu
 //! dipetakan ke token tema Hutan Malam/Siang.
 
-use crate::Tone;
+use crate::native::{
+    accent_bg, faint, hover, iced_color, icon_glyph, muted, muted_text, on_accent, raised,
+    themed_text, tone_bg, ComponentEvent,
+};
+use crate::{Avatar, Tone};
+use iced::widget::{
+    button, column, container, progress_bar, row, space, stack, text, text_input, Space,
+};
+use iced::{Background, Border, Center, Font, Length, Shadow, Vector};
+
+/// Teks tebal/semibold bertema.
+fn bold_text<'a>(content: impl Into<String>, size: f32, color: Color, semibold: bool) -> El<'a> {
+    text(content.into())
+        .size(size)
+        .font(Font {
+            weight: if semibold {
+                iced::font::Weight::Semibold
+            } else {
+                iced::font::Weight::Bold
+            },
+            ..Font::DEFAULT
+        })
+        .color(iced_color(color))
+        .into()
+}
+
+/// Tombol kecil lama: tinggi 24, padding-x 8, radius 5, semibold 11.5.
+fn small_button<'a>(label: &str, active: bool, theme: &Theme, event: ComponentEvent) -> El<'a> {
+    let (bg, fg, border) = if active {
+        (accent_bg(theme), theme.accent, theme.accent)
+    } else {
+        (raised(theme), theme.foreground, theme.border)
+    };
+    let theme = theme.clone();
+    button(bold_text(label.to_owned(), 11.5, fg, true))
+        .padding([0.0, 8.0])
+        .height(24.0)
+        .on_press(event)
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(iced_color(match status {
+                button::Status::Hovered | button::Status::Pressed if !active => hover(&theme),
+                _ => bg,
+            }))),
+            text_color: iced_color(fg),
+            border: Border {
+                color: iced_color(border),
+                width: 1.0,
+                radius: 5.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        })
+        .into()
+}
+
+/// Pil tonal lama: padding 8x2 radius penuh semibold 11, klik opsional.
+fn tonal_pill<'a>(label: &str, theme: &Theme, event: Option<ComponentEvent>) -> El<'a> {
+    let theme = theme.clone();
+    button(bold_text(label.to_owned(), 11.0, theme.accent, true))
+        .padding([2.0, 8.0])
+        .on_press_maybe(event)
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(iced_color(match status {
+                button::Status::Hovered | button::Status::Pressed => hover(&theme),
+                _ => accent_bg(&theme),
+            }))),
+            text_color: iced_color(theme.accent),
+            border: Border {
+                color: iced_color(accent_bg(&theme)),
+                width: 0.0,
+                radius: 999.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        })
+        .into()
+}
 use nyawit_editor_theme::{Color, Theme};
 
 /// Keadaan interaksi standar Material 3.
@@ -683,11 +759,14 @@ impl DatePicker {
     /// Hari dalam seminggu tanggal 1 bulan ini, 0 = Minggu (algoritma Sakamoto).
     pub fn first_weekday(&self) -> u32 {
         let t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
-        let mut y = self.year;
-        if self.month < 3 {
+        let month = self.month.clamp(1, 12);
+        let mut y = i64::from(self.year);
+        if month < 3 {
             y -= 1;
         }
-        ((y + y / 4 - y / 100 + y / 400 + t[(self.month - 1) as usize] + 1) % 7) as u32
+        // rem_euclid: tahun negatif tidak menghasilkan weekday raksasa
+        // yang membuat view menggambar ribuan sel kosong.
+        (y + y / 4 - y / 100 + y / 400 + t[(month - 1) as usize] + 1).rem_euclid(7) as u32
     }
     pub fn select_day(&mut self, day: u32) -> bool {
         if (1..=self.days_in_month()).contains(&day) {
@@ -698,9 +777,10 @@ impl DatePicker {
         }
     }
     pub fn next_month(&mut self) {
+        self.month = self.month.clamp(1, 12);
         if self.month == 12 {
             self.month = 1;
-            self.year += 1;
+            self.year = self.year.saturating_add(1);
         } else {
             self.month += 1;
         }
@@ -711,9 +791,10 @@ impl DatePicker {
         }
     }
     pub fn previous_month(&mut self) {
+        self.month = self.month.clamp(1, 12);
         if self.month == 1 {
             self.month = 12;
-            self.year -= 1;
+            self.year = self.year.saturating_sub(1);
         } else {
             self.month -= 1;
         }
@@ -737,7 +818,7 @@ impl DatePicker {
             "Oktober",
             "November",
             "Desember",
-        ][(self.month - 1) as usize]
+        ][(self.month.clamp(1, 12) - 1) as usize]
     }
     pub fn selected_text(&self) -> Option<String> {
         self.selected_day
@@ -767,7 +848,10 @@ impl TimePicker {
         self.minute = minute % 60;
     }
     pub fn add_minutes(&mut self, delta: i32) {
-        let total = (self.hour as i32 * 60 + self.minute as i32 + delta).rem_euclid(24 * 60);
+        // Normalisasi dulu: field publik bisa berisi jam/menit raksasa
+        // yang overflow saat dikali 60.
+        let base = (self.hour % 24) as i32 * 60 + (self.minute % 60) as i32;
+        let total = base.saturating_add(delta).rem_euclid(24 * 60);
         self.hour = (total / 60) as u32;
         self.minute = (total % 60) as u32;
     }
@@ -871,11 +955,1186 @@ impl ProgressIndicator {
         Self { kind, value: None }
     }
     pub fn fraction(&self) -> f32 {
-        self.value.unwrap_or(0.0).clamp(0.0, 1.0)
+        match self.value {
+            Some(value) if value.is_finite() => value.clamp(0.0, 1.0),
+            _ => 0.0,
+        }
     }
     pub fn set_value(&mut self, value: f32) {
         if value.is_finite() {
             self.value = Some(value.clamp(0.0, 1.0));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// View iced native (tanpa adapter)
+//
+// Setiap komponen menggambar dirinya sendiri dari modelnya dan melaporkan
+// interaksi sebagai [`ComponentEvent`]. String identitas peristiwa adalah
+// label/nama yang terlihat (atau nama komponen bila tidak ada label), agar
+// aplikasi bisa membedakan beberapa instance sejenis.
+// ---------------------------------------------------------------------------
+
+type El<'a> = iced::Element<'a, ComponentEvent>;
+
+/// Gaya tombol M3: latar opsional (transparan untuk tombol teks/ikon),
+/// warna konten, garis tepi opsional, dan radius sudut.
+#[derive(Debug, Clone, Copy)]
+struct Btn {
+    bg: Option<Color>,
+    fg: Color,
+    border: Option<Color>,
+    radius: f32,
+}
+
+impl Btn {
+    fn filled(bg: Color, fg: Color, radius: f32) -> Self {
+        Self {
+            bg: Some(bg),
+            fg,
+            border: None,
+            radius,
+        }
+    }
+    fn text(fg: Color) -> Self {
+        Self {
+            bg: None,
+            fg,
+            border: None,
+            radius: 20.0,
+        }
+    }
+}
+
+/// Tombol bertema Hutan; `event: None` berarti nonaktif (disabled).
+/// `hover` adalah warna state layer saat hover/ditekan.
+fn m3_button<'a>(
+    content: El<'a>,
+    style: Btn,
+    hover: Color,
+    event: Option<ComponentEvent>,
+) -> button::Button<'a, ComponentEvent> {
+    let Btn {
+        bg,
+        fg,
+        border,
+        radius,
+    } = style;
+    button(content)
+        .padding(0.0)
+        .on_press_maybe(event)
+        .style(move |_, status| {
+            let background = match status {
+                button::Status::Hovered | button::Status::Pressed => {
+                    Some(Background::Color(iced_color(hover)))
+                }
+                button::Status::Active | button::Status::Disabled => {
+                    bg.map(|c| Background::Color(iced_color(c)))
+                }
+            };
+            button::Style {
+                background,
+                text_color: iced_color(fg),
+                border: Border {
+                    color: border.map_or(iced::Color::TRANSPARENT, iced_color),
+                    width: if border.is_some() { 1.0 } else { 0.0 },
+                    radius: radius.into(),
+                },
+                shadow: Shadow::default(),
+                snap: false,
+            }
+        })
+}
+
+/// Isi yang dipusatkan memenuhi wadahnya (untuk tombol/wadah berukuran tetap).
+fn centered<'a>(content: El<'a>) -> El<'a> {
+    container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Center)
+        .align_y(Center)
+        .into()
+}
+
+/// Glif ikon katalog sebagai teks bertema.
+fn glyph<'a>(name: &str, size: f32, color: Color) -> El<'a> {
+    themed_text(icon_glyph(name).to_owned(), size, color)
+}
+
+/// Wadah berwarna bebas (di luar permukaan/latar standar tema).
+fn boxed<'a>(
+    content: El<'a>,
+    fg: Color,
+    bg: Color,
+    border: Option<Color>,
+    radius: f32,
+) -> container::Container<'a, ComponentEvent> {
+    container(content).style(move |_| container::Style {
+        text_color: Some(iced_color(fg)),
+        background: Some(Background::Color(iced_color(bg))),
+        border: Border {
+            color: border.map_or(iced::Color::TRANSPARENT, iced_color),
+            width: if border.is_some() { 1.0 } else { 0.0 },
+            radius: radius.into(),
+        },
+        shadow: Shadow::default(),
+        snap: false,
+    })
+}
+
+/// Keadaan tertutup lama: label redup 12.5 + tombol kecil pembuka.
+/// `button_label` menyebut komponennya ("Buka dialog", "Buka laci",
+/// "Buka lembar") agar tidak semua berbunyi dialog.
+fn closed_state<'a>(
+    theme: &Theme,
+    label: String,
+    button_label: &str,
+    event: ComponentEvent,
+) -> El<'a> {
+    row(vec![
+        themed_text(label, 12.5, muted(theme)),
+        small_button(button_label, false, theme, event),
+    ])
+    .align_y(Center)
+    .spacing(8.0)
+    .into()
+}
+
+/// Isi tujuan lama: pil ikon 64x32 (terpilih aksen lembut, lain
+/// panel), ikon 17 (terpilih aksen, lain redup), badge melayang di
+/// kanan atas pil, label 11.5 (terpilih foreground, lain redup).
+fn nav_item_content<'a>(item: &'a NavigationItem, active: bool, theme: &Theme) -> El<'a> {
+    let icon_fg = if item.disabled {
+        faint(theme)
+    } else if active {
+        theme.accent
+    } else {
+        muted(theme)
+    };
+    let pill_bg = if active && !item.disabled {
+        accent_bg(theme)
+    } else {
+        theme.current_line
+    };
+    let label_color = if active && !item.disabled {
+        theme.foreground
+    } else {
+        muted(theme)
+    };
+    let mut layers: Vec<El<'a>> = vec![boxed(
+        centered(glyph(&item.icon, 17.0, icon_fg)),
+        icon_fg,
+        pill_bg,
+        None,
+        16.0,
+    )
+    .width(geometry::NAV_INDICATOR_W)
+    .height(geometry::NAV_INDICATOR_H)
+    .into()];
+    if let Some(badge) = &item.badge {
+        layers.push(
+            container(badge.view(theme))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Right)
+                .align_y(iced::alignment::Vertical::Top)
+                .padding([0.0, 8.0])
+                .into(),
+        );
+    }
+    column(vec![
+        stack(layers)
+            .width(geometry::NAV_INDICATOR_W)
+            .height(geometry::NAV_INDICATOR_H)
+            .into(),
+        themed_text(item.label.clone(), 11.5, label_color),
+    ])
+    .spacing(3.0)
+    .align_x(Center)
+    .into()
+}
+
+impl Badge {
+    /// Pil kecil berwarna error; titik 6px bila tanpa angka.
+    pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
+        let label = self.label().unwrap_or_default();
+        boxed(
+            centered(bold_text(label, 10.0, on_accent(theme), false)),
+            on_accent(theme),
+            self.background(theme),
+            None,
+            self.height() / 2.0,
+        )
+        .width(self.width())
+        .height(self.height())
+        .into()
+    }
+}
+
+impl Fab {
+    /// Tombol aksi utama; klik melaporkan `Pressed` (tooltip atau nama ikon).
+    pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
+        let (bg, fg) = self.colors(theme);
+        let diameter = self.size.diameter();
+        let glyph_size = match self.size {
+            FabSize::Small => 20.0,
+            FabSize::Medium => 24.0,
+            FabSize::Large => 36.0,
+        };
+        let identity = self.tooltip.clone().unwrap_or_else(|| self.icon.clone());
+        m3_button(
+            centered(glyph(&self.icon, glyph_size, fg)),
+            Btn::filled(bg, fg, self.size.radius()),
+            hover(theme),
+            (!self.disabled).then_some(ComponentEvent::Pressed(identity)),
+        )
+        .width(diameter)
+        .height(diameter)
+        .into()
+    }
+}
+
+impl ExtendedFab {
+    /// FAB memanjang ikon + label; ciut menjadi ikon saja bila tidak
+    /// `expanded`. Klik melaporkan `Pressed(label)`.
+    pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
+        let (bg, fg) = Fab {
+            icon: String::new(),
+            size: FabSize::Medium,
+            color: self.color,
+            disabled: self.disabled,
+            tooltip: None,
+        }
+        .colors(theme);
+        let event = (!self.disabled).then(|| ComponentEvent::Pressed(self.label.clone()));
+        if !self.expanded {
+            let icon = self.icon.as_deref().unwrap_or("add");
+            return m3_button(
+                centered(glyph(icon, 24.0, fg)),
+                Btn::filled(bg, fg, geometry::FAB_RADIUS),
+                hover(theme),
+                event,
+            )
+            .width(geometry::FAB_SIZE)
+            .height(geometry::FAB_SIZE)
+            .into();
+        }
+        let mut parts: Vec<El<'_>> = Vec::new();
+        if let Some(icon) = &self.icon {
+            parts.push(glyph(icon, 24.0, fg));
+        }
+        parts.push(bold_text(self.label.clone(), 14.0, fg, true));
+        m3_button(
+            row(parts).spacing(8.0).align_y(Center).into(),
+            Btn::filled(bg, fg, geometry::FAB_RADIUS),
+            hover(theme),
+            event,
+        )
+        .padding([0.0, 20.0])
+        .height(self.height())
+        .into()
+    }
+}
+
+impl Card {
+    /// Kartu lama: padding 16, radius 12, jarak 8; kepala avatar 40
+    /// aksen inisial penuh, judul tebal 14, subjudul redup 11.5, aksi
+    /// kepala "⋮" 16 redup di kanan; isi redup 12.5; aksi bawah pil
+    /// tonal. Klik isi `Pressed(title)`, aksi `Pressed(aksi)`.
+    pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
+        let (bg, border) = self.colors(theme);
+        let border = if self.selected && !self.disabled {
+            Some(theme.accent)
+        } else {
+            border
+        };
+        let mut parts: Vec<El<'_>> = Vec::new();
+        if self.header_avatar.is_some() || self.subtitle.is_some() || self.header_action.is_some() {
+            let mut header: Vec<El<'_>> = Vec::new();
+            if let Some(avatar) = &self.header_avatar {
+                header.push(Avatar::initials_element(
+                    Avatar::new(avatar.clone()).initials(),
+                    theme,
+                    40.0,
+                    theme.accent,
+                ));
+            }
+            let mut titles: Vec<El<'_>> =
+                vec![bold_text(self.title.clone(), 14.0, theme.foreground, false)];
+            if let Some(subtitle) = &self.subtitle {
+                titles.push(themed_text(subtitle.clone(), 11.5, muted(theme)));
+            }
+            header.push(column(titles).spacing(8.0).into());
+            header.push(space::horizontal().into());
+            if let Some(action) = &self.header_action {
+                header.push(glyph(action, 16.0, muted(theme)));
+            }
+            parts.push(row(header).spacing(8.0).align_y(Center).into());
+        } else {
+            parts.push(bold_text(self.title.clone(), 14.0, theme.foreground, false));
+        }
+        if let Some(media) = &self.media_label {
+            parts.push(
+                boxed(
+                    centered(muted_text(format!("▦ {media}"), 14.0, theme)),
+                    muted(theme),
+                    raised(theme),
+                    None,
+                    8.0,
+                )
+                .width(Length::Fill)
+                .height(120.0)
+                .into(),
+            );
+        }
+        if !self.body.is_empty() {
+            parts.push(themed_text(self.body.clone(), 12.5, muted(theme)));
+        }
+        let theme_owned = theme.clone();
+        let main = m3_button(
+            column(parts).spacing(8.0).width(Length::Fill).into(),
+            Btn {
+                bg: None,
+                fg: theme.foreground,
+                border: None,
+                radius: geometry::CARD_RADIUS,
+            },
+            hover(theme),
+            (!self.disabled).then(|| ComponentEvent::Pressed(self.title.clone())),
+        )
+        .width(Length::Fill);
+        let mut outer: Vec<El<'_>> = vec![main.into()];
+        if !self.actions.is_empty() {
+            let actions: Vec<El<'_>> = self
+                .actions
+                .iter()
+                .map(|action| {
+                    tonal_pill(
+                        action,
+                        theme,
+                        (!self.disabled).then(|| ComponentEvent::Pressed(action.clone())),
+                    )
+                })
+                .collect();
+            outer.push(row(actions).spacing(8.0).align_y(Center).into());
+        }
+        boxed(
+            column(outer).spacing(8.0).width(Length::Fill).into(),
+            theme_owned.foreground,
+            bg,
+            border,
+            geometry::CARD_RADIUS,
+        )
+        .padding(geometry::CARD_PADDING)
+        .width(Length::Fill)
+        .into()
+    }
+}
+
+impl NavigationBar {
+    /// Bar bawah tinggi 80; item klik melaporkan `Selected(label, indeks)`.
+    pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
+        if self.items.is_empty() {
+            return muted_text("NavigationBar kosong", 13.0, theme);
+        }
+        let items: Vec<El<'_>> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                m3_button(
+                    nav_item_content(item, index == self.selected, theme),
+                    Btn::text(theme.foreground),
+                    hover(theme),
+                    (!item.disabled).then(|| ComponentEvent::Selected(item.label.clone(), index)),
+                )
+                .width(Length::FillPortion(1))
+                .height(64.0)
+                .into()
+            })
+            .collect();
+        boxed(
+            row(items).spacing(8.0).align_y(Center).into(),
+            theme.foreground,
+            theme.current_line,
+            None,
+            12.0,
+        )
+        .padding([8.0, 8.0])
+        .width(Length::Fill)
+        .height(geometry::NAV_BAR_HEIGHT)
+        .align_y(Center)
+        .into()
+    }
+}
+
+impl NavigationRail {
+    /// Rel samping lebar 80; item klik melaporkan `Selected(label, indeks)`.
+    pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
+        if self.items.is_empty() {
+            return muted_text("NavigationRail kosong", 13.0, theme);
+        }
+        let items: Vec<El<'_>> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                m3_button(
+                    nav_item_content(item, index == self.selected, theme),
+                    Btn::text(theme.foreground),
+                    hover(theme),
+                    (!item.disabled).then(|| ComponentEvent::Selected(item.label.clone(), index)),
+                )
+                .width(Length::Fill)
+                .height(64.0)
+                .into()
+            })
+            .collect();
+        boxed(
+            column(items)
+                .spacing(14.0)
+                .align_x(Center)
+                .width(Length::Fill)
+                .into(),
+            theme.foreground,
+            theme.current_line,
+            None,
+            12.0,
+        )
+        .padding([12.0, 4.0])
+        .width(geometry::NAV_RAIL_WIDTH)
+        .into()
+    }
+}
+
+impl NavigationDrawer {
+    /// Laci lama tanpa wadah: judul tebal 14, item tinggi 56 padding-x
+    /// 16 radius 28 (terpilih aksen lembut, lain panel), ikon 17
+    /// redup, label 13, badge sesudah label. Klik
+    /// `Selected(label, indeks)`. Tertutup: label + tombol buka.
+    pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
+        let identity = self
+            .title
+            .clone()
+            .unwrap_or_else(|| "NavigationDrawer".to_owned());
+        if !self.open {
+            return closed_state(
+                theme,
+                format!("{identity} tertutup"),
+                "Buka laci",
+                ComponentEvent::Pressed(identity),
+            );
+        }
+        let title = self.title.clone().unwrap_or_else(|| "Menu".to_owned());
+        let mut parts: Vec<El<'_>> = vec![bold_text(title, 14.0, theme.foreground, false)];
+        if self.items.is_empty() {
+            parts.push(muted_text("Tidak ada tujuan navigasi", 13.0, theme));
+        }
+        for (index, item) in self.items.iter().enumerate() {
+            let active = index == self.selected && !item.disabled;
+            let mut row_parts: Vec<El<'_>> = vec![
+                glyph(&item.icon, 17.0, muted(theme)),
+                themed_text(item.label.clone(), 13.0, theme.foreground),
+            ];
+            if let Some(badge) = &item.badge {
+                row_parts.push(badge.view(theme));
+            }
+            let mut style = Btn::text(theme.foreground);
+            style.radius = self.item_radius();
+            style.bg = Some(if active {
+                accent_bg(theme)
+            } else {
+                theme.current_line
+            });
+            parts.push(
+                m3_button(
+                    row(row_parts).spacing(12.0).align_y(Center).into(),
+                    style,
+                    hover(theme),
+                    (!item.disabled).then(|| ComponentEvent::Selected(item.label.clone(), index)),
+                )
+                .padding([0.0, 16.0])
+                .width(Length::Fill)
+                .height(self.item_height())
+                .into(),
+            );
+        }
+        column(parts).spacing(8.0).width(Length::Fill).into()
+    }
+}
+
+impl TopAppBar {
+    /// Bilah atas lama: tinggi varian dibatasi maks 112, padding-x 16, radius
+    /// 12, panel, jarak 12; ikon nav 18 foreground, judul tebal 17,
+    /// aksi 17 redup sesudah judul. Klik ikon `Pressed(nama)`.
+    pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
+        let mut parts: Vec<El<'_>> = Vec::new();
+        if let Some(icon) = &self.navigation_icon {
+            parts.push(
+                m3_button(
+                    glyph(icon, 18.0, theme.foreground),
+                    Btn::text(theme.foreground),
+                    hover(theme),
+                    Some(ComponentEvent::Pressed(icon.clone())),
+                )
+                .padding([4.0, 4.0])
+                .into(),
+            );
+        }
+        parts.push(bold_text(self.title.clone(), 17.0, theme.foreground, false));
+        for action in &self.actions {
+            parts.push(
+                m3_button(
+                    glyph(action, 17.0, muted(theme)),
+                    Btn::text(muted(theme)),
+                    hover(theme),
+                    Some(ComponentEvent::Pressed(action.clone())),
+                )
+                .padding([4.0, 4.0])
+                .into(),
+            );
+        }
+        boxed(
+            row(parts).spacing(12.0).align_y(Center).into(),
+            theme.foreground,
+            theme.current_line,
+            None,
+            12.0,
+        )
+        .padding([0.0, 16.0])
+        .width(Length::Fill)
+        .height(self.variant.height().min(112.0))
+        .align_y(Center)
+        .into()
+    }
+}
+
+impl BottomAppBar {
+    /// Bilah bawah lama: aksi 19 redup jarak 18, tinggi 80 padding-x
+    /// 16 radius 12 panel, spacer, FAB 56 radius 16 glif 22.
+    pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
+        let mut parts: Vec<El<'_>> = self
+            .actions
+            .iter()
+            .map(|action| {
+                m3_button(
+                    glyph(action, 19.0, muted(theme)),
+                    Btn::text(muted(theme)),
+                    hover(theme),
+                    Some(ComponentEvent::Pressed(action.clone())),
+                )
+                .padding([4.0, 4.0])
+                .into()
+            })
+            .collect();
+        if parts.is_empty() && self.fab_icon.is_none() {
+            parts.push(muted_text("BottomAppBar kosong", 13.0, theme));
+        }
+        parts.push(space::horizontal().into());
+        if let Some(fab_icon) = &self.fab_icon {
+            let (bg, fg) = Fab {
+                icon: fab_icon.clone(),
+                size: FabSize::Medium,
+                color: FabColor::default(),
+                disabled: false,
+                tooltip: None,
+            }
+            .colors(theme);
+            parts.push(
+                m3_button(
+                    centered(glyph(fab_icon, 22.0, fg)),
+                    Btn::filled(bg, fg, 16.0),
+                    hover(theme),
+                    Some(ComponentEvent::Pressed(fab_icon.clone())),
+                )
+                .width(56.0)
+                .height(56.0)
+                .into(),
+            );
+        }
+        boxed(
+            row(parts).spacing(18.0).align_y(Center).into(),
+            theme.foreground,
+            theme.current_line,
+            None,
+            12.0,
+        )
+        .padding([0.0, 16.0])
+        .width(Length::Fill)
+        .height(self.height())
+        .align_y(Center)
+        .into()
+    }
+}
+
+/// Bilah pencarian bersama untuk [`SearchBar`] dan [`SearchView`];
+/// `id` menjadi identitas peristiwa teks.
+fn search_bar_view<'a>(bar: &SearchBar, theme: &Theme, id: &str) -> El<'a> {
+    let fg = if bar.disabled {
+        faint(theme)
+    } else {
+        theme.foreground
+    };
+    let input_id = id.to_owned();
+    let mut input = text_input(&bar.placeholder, &bar.query)
+        .padding(0.0)
+        .size(14.0)
+        .width(Length::Fill)
+        .style({
+            let (placeholder, value, selection) = (muted(theme), fg, theme.selection);
+            move |_, _| text_input::Style {
+                background: Background::Color(iced::Color::TRANSPARENT),
+                border: Border {
+                    color: iced::Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 28.0.into(),
+                },
+                icon: iced_color(placeholder),
+                placeholder: iced_color(placeholder),
+                value: iced_color(value),
+                selection: iced_color(selection),
+            }
+        });
+    if !bar.disabled {
+        input = input
+            .on_input(move |value| ComponentEvent::TextChanged(input_id.clone(), value))
+            .on_submit(ComponentEvent::Submitted(id.to_owned(), bar.query.clone()));
+    }
+    let mut parts: Vec<El<'a>> = vec![
+        glyph(&bar.leading_icon, 18.0, muted(theme)),
+        input.into(),
+        space::horizontal().into(),
+    ];
+    if !bar.query.is_empty() && !bar.disabled {
+        parts.push(
+            m3_button(
+                glyph("close", 13.0, muted(theme)),
+                Btn::text(muted(theme)),
+                hover(theme),
+                Some(ComponentEvent::Dismissed(id.to_owned())),
+            )
+            .padding([4.0, 6.0])
+            .into(),
+        );
+    }
+    if let Some(avatar) = &bar.trailing_avatar {
+        let initials = Avatar::new(avatar.clone()).initials();
+        parts.push(
+            m3_button(
+                Avatar::initials_element(initials, theme, 32.0, theme.accent),
+                Btn::text(theme.foreground),
+                hover(theme),
+                (!bar.disabled).then(|| ComponentEvent::Pressed(avatar.clone())),
+            )
+            .padding(0.0)
+            .into(),
+        );
+    }
+    boxed(
+        row(parts).spacing(12.0).align_y(Center).into(),
+        fg,
+        raised(theme),
+        None,
+        999.0,
+    )
+    .padding([0.0, 16.0])
+    .width(Length::Fill)
+    .height(geometry::SEARCH_BAR_HEIGHT)
+    .align_y(Center)
+    .into()
+}
+
+impl SearchBar {
+    /// Pill pencarian tinggi 56; ketik `TextChanged`, Enter `Submitted`,
+    /// tombol × (kueri tak kosong) `Dismissed`, avatar `Pressed`.
+    pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
+        search_bar_view(self, theme, "SearchBar")
+    }
+}
+
+impl SearchView {
+    /// Bilah pencarian + saran tombol kecil "⌕ {nama}" sebaris saat
+    /// aktif; klik saran `Selected(saran, indeks asal)`.
+    pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
+        let bar = search_bar_view(&self.bar, theme, "SearchView");
+        if !self.active {
+            return bar;
+        }
+        let query = self.bar.query.to_lowercase();
+        let mut suggestions: Vec<El<'_>> = Vec::new();
+        for (index, suggestion) in self.suggestions.iter().enumerate() {
+            if !query.is_empty() && !suggestion.to_lowercase().contains(&query) {
+                continue;
+            }
+            suggestions.push(small_button(
+                &format!("⌕ {suggestion}"),
+                false,
+                theme,
+                ComponentEvent::Selected(suggestion.clone(), index),
+            ));
+        }
+        if suggestions.is_empty() {
+            suggestions.push(muted_text("Tidak ada saran", 13.0, theme));
+        }
+        column(vec![
+            bar,
+            row(suggestions).spacing(8.0).align_y(Center).into(),
+        ])
+        .spacing(8.0)
+        .width(Length::Fill)
+        .into()
+    }
+}
+
+impl Dialog {
+    /// Dialog lama: tertutup label "Dialog tertutup" + tombol kecil
+    /// "Buka dialog"; terbuka padding 24 radius 28 `raised` bayangan
+    /// jarak 10, ikon 22 merah, judul tebal 17, isi redup 13, aksi
+    /// pil tonal. Konfirmasi `Pressed(label)`, batal `Dismissed(title)`.
+    pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
+        if !self.open {
+            return closed_state(
+                theme,
+                "Dialog tertutup".to_owned(),
+                "Buka dialog",
+                ComponentEvent::Pressed(self.title.clone()),
+            );
+        }
+        let mut parts: Vec<El<'_>> = Vec::new();
+        if let Some(icon) = &self.icon {
+            parts.push(glyph(icon, 22.0, theme.syntax.error));
+        }
+        parts.push(bold_text(self.title.clone(), 17.0, theme.foreground, false));
+        if !self.body.is_empty() {
+            parts.push(themed_text(self.body.clone(), 13.0, muted(theme)));
+        }
+        let mut actions: Vec<El<'_>> = Vec::new();
+        if let Some(dismiss) = &self.dismiss_label {
+            actions.push(tonal_pill(
+                dismiss,
+                theme,
+                Some(ComponentEvent::Dismissed(self.title.clone())),
+            ));
+        }
+        actions.push(tonal_pill(
+            &self.confirm_label,
+            theme,
+            Some(ComponentEvent::Pressed(self.confirm_label.clone())),
+        ));
+        parts.push(row(actions).spacing(8.0).align_y(Center).into());
+        let theme = theme.clone();
+        container(column(parts).spacing(10.0).width(Length::Fill))
+            .padding(24.0)
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                text_color: Some(iced_color(theme.foreground)),
+                background: Some(Background::Color(iced_color(raised(&theme)))),
+                border: Border {
+                    color: iced_color(raised(&theme)),
+                    width: 0.0,
+                    radius: 28.0.into(),
+                },
+                shadow: Shadow {
+                    color: iced::Color::from_rgba8(0, 0, 0, 0.35),
+                    offset: Vector::new(0.0, 8.0),
+                    blur_radius: 24.0,
+                },
+                snap: false,
+            })
+            .into()
+    }
+}
+
+impl BottomSheet {
+    /// Lembar lama: padding 16, radius atas 28, `raised` bayangan,
+    /// jarak 10, gagang 32x4 redup di tengah, judul tebal 14, isi
+    /// redup 12.5 rata tengah. Tertutup label + tombol buka.
+    pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
+        let identity = self
+            .title
+            .clone()
+            .unwrap_or_else(|| "BottomSheet".to_owned());
+        if !self.open {
+            return closed_state(
+                theme,
+                format!("{identity} tertutup"),
+                "Buka lembar",
+                ComponentEvent::Pressed(identity),
+            );
+        }
+        let handle = row(vec![
+            space::horizontal().into(),
+            boxed(
+                Space::new().width(32.0).height(4.0).into(),
+                muted(theme),
+                muted(theme),
+                None,
+                2.0,
+            )
+            .width(32.0)
+            .height(4.0)
+            .into(),
+            space::horizontal().into(),
+        ])
+        .align_y(Center);
+        let mut parts: Vec<El<'_>> = vec![handle.into()];
+        if let Some(title) = &self.title {
+            parts.push(
+                container(bold_text(title.clone(), 14.0, theme.foreground, false))
+                    .width(Length::Fill)
+                    .align_x(Center)
+                    .into(),
+            );
+        }
+        if !self.body.is_empty() {
+            parts.push(
+                container(themed_text(self.body.clone(), 12.5, muted(theme)))
+                    .width(Length::Fill)
+                    .align_x(Center)
+                    .into(),
+            );
+        }
+        let theme = theme.clone();
+        container(column(parts).spacing(10.0).width(Length::Fill))
+            .padding(16.0)
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                text_color: Some(iced_color(theme.foreground)),
+                background: Some(Background::Color(iced_color(raised(&theme)))),
+                border: Border {
+                    color: iced_color(raised(&theme)),
+                    width: 0.0,
+                    radius: iced::border::Radius {
+                        top_left: geometry::SHEET_RADIUS,
+                        top_right: geometry::SHEET_RADIUS,
+                        bottom_right: 0.0,
+                        bottom_left: 0.0,
+                    },
+                },
+                shadow: Shadow {
+                    color: iced::Color::from_rgba8(0, 0, 0, 0.35),
+                    offset: Vector::new(0.0, 8.0),
+                    blur_radius: 24.0,
+                },
+                snap: false,
+            })
+            .into()
+    }
+}
+
+impl Snackbar {
+    /// Snackbar lama: padding 16x12, radius 4, latar `hover`
+    /// bayangan, jarak 12, pesan 13 foreground, aksi pil tonal.
+    /// Aksi `Pressed(label)`, × `Dismissed(message)`.
+    pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
+        if !self.visible {
+            return muted_text("Snackbar tertutup".to_owned(), 12.5, theme);
+        }
+        let mut parts: Vec<El<'_>> = vec![
+            themed_text(self.message.clone(), 13.0, theme.foreground),
+            space::horizontal().into(),
+        ];
+        if let Some(action) = &self.action_label {
+            parts.push(tonal_pill(
+                action,
+                theme,
+                Some(ComponentEvent::Pressed(action.clone())),
+            ));
+        }
+        if self.show_close {
+            parts.push(
+                m3_button(
+                    glyph("close", 13.0, muted(theme)),
+                    Btn::text(muted(theme)),
+                    raised(theme),
+                    Some(ComponentEvent::Dismissed(self.message.clone())),
+                )
+                .padding([4.0, 6.0])
+                .into(),
+            );
+        }
+        let theme = theme.clone();
+        container(row(parts).spacing(12.0).align_y(Center))
+            .padding([12.0, 16.0])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                text_color: Some(iced_color(theme.foreground)),
+                background: Some(Background::Color(iced_color(hover(&theme)))),
+                border: Border {
+                    color: iced_color(hover(&theme)),
+                    width: 0.0,
+                    radius: 4.0.into(),
+                },
+                shadow: Shadow {
+                    color: iced::Color::from_rgba8(0, 0, 0, 0.35),
+                    offset: Vector::new(0.0, 4.0),
+                    blur_radius: 12.0,
+                },
+                snap: false,
+            })
+            .into()
+    }
+}
+
+impl SnackbarHost {
+    /// Snackbar yang sedang tampil + keterangan jumlah antrean.
+    pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
+        match &self.current {
+            None => muted_text("Tidak ada snackbar", 12.5, theme),
+            Some(current) => {
+                let mut parts: Vec<El<'_>> = vec![current.view(theme)];
+                if !self.queue.is_empty() {
+                    parts.push(muted_text(
+                        format!("+{} snackbar dalam antrean", self.queue.len()),
+                        12.0,
+                        theme,
+                    ));
+                }
+                column(parts).spacing(4.0).width(Length::Fill).into()
+            }
+        }
+    }
+}
+
+impl DatePicker {
+    /// Kalender lama: tombol kecil ‹, judul tebal 14 "{bulan} {tahun}",
+    /// tombol kecil ›; hari pekan lebar 36 11 redup; tanggal 36
+    /// lingkaran (terpilih aksen teks `on_accent`, lain panel
+    /// foreground) 12.5; teks terpilih aksen 12.5. Tanggal klik
+    /// `Selected("DatePicker:YYYY-MM", hari)`.
+    pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
+        let identity = format!("DatePicker:{}-{:02}", self.year, self.month);
+        let header = row(vec![
+            small_button(
+                "‹",
+                false,
+                theme,
+                ComponentEvent::Pressed("DatePicker:previous".to_owned()),
+            ),
+            bold_text(
+                format!("{} {}", self.month_name(), self.year),
+                14.0,
+                theme.foreground,
+                false,
+            ),
+            small_button(
+                "›",
+                false,
+                theme,
+                ComponentEvent::Pressed("DatePicker:next".to_owned()),
+            ),
+        ])
+        .align_y(Center)
+        .spacing(8.0);
+        let weekdays: Vec<El<'_>> = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"]
+            .iter()
+            .map(|day| {
+                container(themed_text((*day).to_owned(), 11.0, muted(theme)))
+                    .width(36.0)
+                    .align_x(Center)
+                    .into()
+            })
+            .collect();
+        let mut weeks: Vec<El<'_>> = vec![header.into(), row(weekdays).spacing(0.0).into()];
+        let blanks = self.first_weekday();
+        let days = self.days_in_month();
+        let cells = blanks + days;
+        let mut day = 1_u32;
+        for week in 0..cells.div_ceil(7) {
+            let mut row_cells: Vec<El<'_>> = Vec::new();
+            for weekday in 0..7 {
+                let cell = week * 7 + weekday;
+                if cell < blanks || day > days {
+                    row_cells.push(Space::new().width(36.0).height(36.0).into());
+                } else {
+                    let selected = self.selected_day == Some(day);
+                    let (bg, fg) = if selected {
+                        (theme.accent, on_accent(theme))
+                    } else {
+                        (theme.current_line, theme.foreground)
+                    };
+                    row_cells.push(
+                        m3_button(
+                            centered(themed_text(day.to_string(), 12.5, fg)),
+                            Btn::filled(bg, fg, 18.0),
+                            hover(theme),
+                            Some(ComponentEvent::Selected(identity.clone(), day as usize)),
+                        )
+                        .width(36.0)
+                        .height(36.0)
+                        .into(),
+                    );
+                    day += 1;
+                }
+            }
+            weeks.push(row(row_cells).spacing(0.0).into());
+        }
+        if let Some(text) = self.selected_text() {
+            weeks.push(themed_text(text, 12.5, theme.accent));
+        }
+        column(weeks).spacing(8.0).into()
+    }
+}
+
+impl TimePicker {
+    /// Jam lama: lingkaran 180 `raised` teks tebal 30 di tengah.
+    pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
+        boxed(
+            centered(bold_text(self.text(), 30.0, theme.foreground, false)),
+            theme.foreground,
+            raised(theme),
+            None,
+            90.0,
+        )
+        .width(180.0)
+        .height(180.0)
+        .into()
+    }
+}
+
+impl Carousel {
+    /// Carousel lama: kartu utama 220x140 padding 14 radius 20 aksen
+    /// lembut judul tebal 17 kiri-bawah, intipan 44x140 radius 20
+    /// `raised`; bawah tombol kecil ‹ Sebelumnya, "1 / 3" redup 12,
+    /// Berikutnya ›. Klik melaporkan `Selected(judul tujuan, indeks)`.
+    pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
+        if self.items.is_empty() {
+            return muted_text("Carousel kosong", 12.5, theme);
+        }
+        let index = self.index.min(self.items.len() - 1);
+        let current = &self.items[index];
+        let len = self.items.len();
+        let previous = if index == 0 { len - 1 } else { index - 1 };
+        let next = (index + 1) % len;
+        let main = m3_button(
+            container(bold_text(
+                current.title.clone(),
+                17.0,
+                theme.foreground,
+                false,
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Left)
+            .align_y(iced::alignment::Vertical::Bottom)
+            .into(),
+            Btn::filled(tone_bg(theme, theme.accent), theme.foreground, 20.0),
+            hover(theme),
+            Some(ComponentEvent::Selected(current.title.clone(), index)),
+        )
+        .padding(14.0)
+        .width(220.0)
+        .height(140.0);
+        let mut top: Vec<El<'_>> = vec![main.into()];
+        if len > 1 {
+            top.push(
+                boxed(
+                    Space::new().width(44.0).height(140.0).into(),
+                    theme.foreground,
+                    raised(theme),
+                    None,
+                    20.0,
+                )
+                .width(44.0)
+                .height(140.0)
+                .into(),
+            );
+        }
+        column(vec![
+            row(top).spacing(8.0).align_y(Center).into(),
+            row(vec![
+                small_button(
+                    "‹ Sebelumnya",
+                    false,
+                    theme,
+                    ComponentEvent::Selected(self.items[previous].title.clone(), previous),
+                ),
+                themed_text(format!("{} / {}", index + 1, len), 12.0, muted(theme)),
+                small_button(
+                    "Berikutnya ›",
+                    false,
+                    theme,
+                    ComponentEvent::Selected(self.items[next].title.clone(), next),
+                ),
+            ])
+            .spacing(8.0)
+            .align_y(Center)
+            .into(),
+        ])
+        .spacing(8.0)
+        .into()
+    }
+}
+
+impl ProgressIndicator {
+    /// Indikator lama: batang tinggi 4 radius penuh trek `hover` isi
+    /// aksen; label "Linear {persen}%" redup 12 di atasnya. Sirkular
+    /// lingkaran berbingkai aksen berisi persen.
+    pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
+        let fraction = self.fraction();
+        let percent = (fraction * 100.0).round() as i32;
+        match self.kind {
+            ProgressKind::Linear => {
+                let (track, bar) = (hover(theme), theme.accent);
+                let shown = if self.value.is_some() { fraction } else { 0.35 };
+                column(vec![
+                    themed_text(
+                        if self.value.is_some() {
+                            format!("Linear {percent}%")
+                        } else {
+                            "Linear tak tentu".to_owned()
+                        },
+                        12.0,
+                        muted(theme),
+                    ),
+                    progress_bar(0.0..=1.0, shown)
+                        .girth(4.0)
+                        .style(move |_| progress_bar::Style {
+                            background: Background::Color(iced_color(track)),
+                            bar: Background::Color(iced_color(bar)),
+                            border: Border {
+                                color: iced::Color::TRANSPARENT,
+                                width: 0.0,
+                                radius: 2.0.into(),
+                            },
+                        })
+                        .into(),
+                ])
+                .spacing(8.0)
+                .width(Length::Fill)
+                .into()
+            }
+            ProgressKind::Circular => {
+                let glyph_label = match self.value {
+                    Some(_) => format!("{percent}%"),
+                    None => "↻".to_owned(),
+                };
+                column(vec![
+                    boxed(
+                        centered(themed_text(glyph_label, 14.0, theme.accent)),
+                        theme.accent,
+                        theme.background.with_alpha(0),
+                        Some(theme.accent),
+                        28.0,
+                    )
+                    .width(56.0)
+                    .height(56.0)
+                    .into(),
+                    themed_text(
+                        if self.value.is_some() {
+                            format!("Sirkular {percent}%")
+                        } else {
+                            "Sirkular tak tentu".to_owned()
+                        },
+                        12.0,
+                        muted(theme),
+                    ),
+                ])
+                .spacing(8.0)
+                .align_x(Center)
+                .into()
+            }
         }
     }
 }

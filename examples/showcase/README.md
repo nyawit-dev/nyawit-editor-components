@@ -1,6 +1,6 @@
 # Showcase Sampel (`nyawit-showcase`)
 
-Aplikasi contoh native GPUI yang menampilkan seluruh **68 komponen Nyawit** (interaktif) bersama **CodeEditor** bertema **Hutan Malam / Hutan Siang**.
+Aplikasi contoh native iced yang menampilkan seluruh **68 komponen Nyawit** (interaktif) bersama **CodeEditor** bertema **Hutan Malam / Hutan Siang**.
 
 ## Menjalankan Showcase
 

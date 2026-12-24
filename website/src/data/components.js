@@ -200,7 +200,7 @@ mode_terang.flip();
 assert!(mode_terang.on);`,
     api: [
       { symbol: 'Switch = Toggle', desc: 'Berbagi seluruh field dan metode (on, disabled, flip()).' },
-      { symbol: 'Showcase GPUI', desc: 'Terhubung langsung ke pengalih tema Hutan Malam ↔ Hutan Siang.' },
+      { symbol: 'Showcase iced', desc: 'Terhubung langsung ke pengalih tema Hutan Malam ↔ Hutan Siang.' },
     ],
   },
   {
@@ -647,7 +647,7 @@ assert!(spin.fraction() > 0.0);
 spin.stop();`,
     api: [
       { symbol: 'start() / stop() / toggle()', desc: 'Kendali aktif atau jeda animasi.' },
-      { symbol: 'tick(delta_s) / fraction()', desc: 'Memajukan sudut putar secara mulus dari timer GPUI.' },
+      { symbol: 'tick(delta_s) / fraction()', desc: 'Memajukan sudut putar secara mulus dari timer iced.' },
     ],
   },
   {
@@ -902,7 +902,7 @@ assert_ne!(
     api: [
       { symbol: 'GitLogGraph::new(&commits) / with_style(...)', desc: 'Tata letak lane dari daftar commit terbaru dulu; HEAD selalu lane 0.' },
       { symbol: 'git_lane_color(color, dark)', desc: 'Palet sepuluh warna branch cerah, versi gelap dan terang.' },
-      { symbol: 'git_elbow_in_points / git_elbow_out_points', desc: 'Geometri siku membulat lane ke titik commit untuk adapter gambar.' },
+      { symbol: 'git_elbow_in_points / git_elbow_out_points', desc: 'Geometri siku membulat lane ke titik commit untuk geometri canvas iced.' },
     ],
   },
 
@@ -1029,7 +1029,7 @@ assert_eq!(jumlah, 3);`,
     name: 'CodeEditor',
     category: 'Editor & CodeEditor',
     categorySlug: 'editor',
-    summary: 'Editor kode terpadu berbasis EditorState (Rope + Undo/Redo + Highlight + Theme Hutan) beserta kontrol mouse & keyboard GPUI.',
+    summary: 'Editor kode terpadu berbasis EditorState (Rope + Undo/Redo + Highlight + Theme Hutan) beserta kontrol mouse & keyboard iced.',
     code: `use nyawit_editor::{Action, EditorState, Language, Position, Selection, Theme};
 
 let mut state = EditorState::with_text(
@@ -1046,7 +1046,7 @@ assert_eq!(state.cursor_position(), Position::new(1, 13));`,
     api: [
       { symbol: 'EditorState::with_text(s, Language)', desc: 'Menginisialisasi buffer Rope dengan deteksi bahasa Rust/Json/PlainText.' },
       { symbol: 'apply(Action) / set_selection(Selection) / selected_text()', desc: 'Manipulasi kursor, seleksi lintas baris, clipboard, dan undo/redo.' },
-      { symbol: 'GPUI Interaktif (ShowcaseView)', desc: 'Mendukung seleksi drag mouse, double/triple-click, Ctrl+C/X/V, Ctrl+/, Ctrl+D, Find/Replace, Completion, Gutter & Minimap.' },
+      { symbol: 'iced Interaktif (showcase iced)', desc: 'Mendukung seleksi drag mouse, double/triple-click, Ctrl+C/X/V, Ctrl+/, Ctrl+D, Find/Replace, Completion, Gutter & Minimap.' },
     ],
   },
   {
@@ -1064,7 +1064,7 @@ assert!(titik.is_dot());
 assert_eq!(angka.label().as_deref(), Some("24"));
 assert_eq!(penuh.label().as_deref(), Some("999+"));`,
     api: [
-      { symbol: 'nyawit_components::material3::Badge', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+      { symbol: 'nyawit_components::material3::Badge', desc: 'Model state & perilaku clean-room; render iced di seksi Material Design 3 showcase.' },
     ],
   },
   {
@@ -1079,7 +1079,7 @@ let mut fab = Fab::new("+");
 fab.size = FabSize::Large;
 assert_eq!(fab.size.diameter(), 96.0);`,
     api: [
-      { symbol: 'nyawit_components::material3::Fab', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+      { symbol: 'nyawit_components::material3::Fab', desc: 'Model state & perilaku clean-room; render iced di seksi Material Design 3 showcase.' },
     ],
   },
   {
@@ -1094,7 +1094,7 @@ let mut fab = ExtendedFab::new("Tulis").with_icon("✎");
 assert!(fab.expanded);
 assert!(!fab.toggle_expanded());`,
     api: [
-      { symbol: 'nyawit_components::material3::ExtendedFab', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+      { symbol: 'nyawit_components::material3::ExtendedFab', desc: 'Model state & perilaku clean-room; render iced di seksi Material Design 3 showcase.' },
     ],
   },
   {
@@ -1110,7 +1110,7 @@ kartu.variant = CardVariant::Outlined;
 kartu.actions = vec!["Bagikan".into(), "Jelajahi".into()];
 assert_eq!(kartu.actions.len(), 2);`,
     api: [
-      { symbol: 'nyawit_components::material3::Card', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+      { symbol: 'nyawit_components::material3::Card', desc: 'Model state & perilaku clean-room; render iced di seksi Material Design 3 showcase.' },
     ],
   },
   {
@@ -1128,7 +1128,7 @@ let mut bar = NavigationBar::new(vec![
 assert!(bar.select(1));
 assert_eq!(bar.selected_item().unwrap().label, "Pesan");`,
     api: [
-      { symbol: 'nyawit_components::material3::NavigationBar', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+      { symbol: 'nyawit_components::material3::NavigationBar', desc: 'Model state & perilaku clean-room; render iced di seksi Material Design 3 showcase.' },
     ],
   },
   {
@@ -1145,7 +1145,7 @@ let mut rail = NavigationRail::new(vec![
 ]);
 assert!(rail.select(1));`,
     api: [
-      { symbol: 'nyawit_components::material3::NavigationRail', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+      { symbol: 'nyawit_components::material3::NavigationRail', desc: 'Model state & perilaku clean-room; render iced di seksi Material Design 3 showcase.' },
     ],
   },
   {
@@ -1164,7 +1164,7 @@ drawer.title = Some("Surat".into());
 drawer.open = true;
 assert!(drawer.select(1));`,
     api: [
-      { symbol: 'nyawit_components::material3::NavigationDrawer', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+      { symbol: 'nyawit_components::material3::NavigationDrawer', desc: 'Model state & perilaku clean-room; render iced di seksi Material Design 3 showcase.' },
     ],
   },
   {
@@ -1180,7 +1180,7 @@ bar.variant = TopAppBarVariant::Large;
 bar.actions = vec!["⌕".into(), "⋮".into()];
 assert_eq!(bar.variant.height(), 152.0);`,
     api: [
-      { symbol: 'nyawit_components::material3::TopAppBar', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+      { symbol: 'nyawit_components::material3::TopAppBar', desc: 'Model state & perilaku clean-room; render iced di seksi Material Design 3 showcase.' },
     ],
   },
   {
@@ -1195,7 +1195,7 @@ let mut bar = BottomAppBar::new(vec!["☰".into(), "⌕".into(), "★".into()]);
 bar.fab_icon = Some("+".into());
 assert_eq!(bar.height(), 80.0);`,
     api: [
-      { symbol: 'nyawit_components::material3::BottomAppBar', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+      { symbol: 'nyawit_components::material3::BottomAppBar', desc: 'Model state & perilaku clean-room; render iced di seksi Material Design 3 showcase.' },
     ],
   },
   {
@@ -1212,7 +1212,7 @@ assert_eq!(cari.query, "sawit");
 cari.clear();
 assert!(cari.query.is_empty());`,
     api: [
-      { symbol: 'nyawit_components::material3::SearchBar', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+      { symbol: 'nyawit_components::material3::SearchBar', desc: 'Model state & perilaku clean-room; render iced di seksi Material Design 3 showcase.' },
     ],
   },
   {
@@ -1228,7 +1228,7 @@ view.activate();
 view.bar.set_query("sa");
 assert_eq!(view.filtered().len(), 2);`,
     api: [
-      { symbol: 'nyawit_components::material3::SearchView', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+      { symbol: 'nyawit_components::material3::SearchView', desc: 'Model state & perilaku clean-room; render iced di seksi Material Design 3 showcase.' },
     ],
   },
   {
@@ -1244,7 +1244,7 @@ dialog.open = true;
 dialog.confirm();
 assert!(!dialog.open);`,
     api: [
-      { symbol: 'nyawit_components::material3::Dialog', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+      { symbol: 'nyawit_components::material3::Dialog', desc: 'Model state & perilaku clean-room; render iced di seksi Material Design 3 showcase.' },
     ],
   },
   {
@@ -1261,7 +1261,7 @@ assert!(sheet.open);
 sheet.dismiss();
 assert!(!sheet.open);`,
     api: [
-      { symbol: 'nyawit_components::material3::BottomSheet', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+      { symbol: 'nyawit_components::material3::BottomSheet', desc: 'Model state & perilaku clean-room; render iced di seksi Material Design 3 showcase.' },
     ],
   },
   {
@@ -1278,7 +1278,7 @@ assert!(host.current.is_some());
 host.dismiss_current();
 assert!(host.current.is_none());`,
     api: [
-      { symbol: 'nyawit_components::material3::Snackbar', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+      { symbol: 'nyawit_components::material3::Snackbar', desc: 'Model state & perilaku clean-room; render iced di seksi Material Design 3 showcase.' },
     ],
   },
   {
@@ -1294,7 +1294,7 @@ assert_eq!(tanggal.days_in_month(), 31);
 assert!(tanggal.select_day(16));
 assert_eq!(tanggal.selected_text().as_deref(), Some("16 Desember 2026"));`,
     api: [
-      { symbol: 'nyawit_components::material3::DatePicker', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+      { symbol: 'nyawit_components::material3::DatePicker', desc: 'Model state & perilaku clean-room; render iced di seksi Material Design 3 showcase.' },
     ],
   },
   {
@@ -1309,7 +1309,7 @@ let mut waktu = TimePicker::new(22, 45);
 waktu.add_minutes(30);
 assert_eq!(waktu.text(), "23:15");`,
     api: [
-      { symbol: 'nyawit_components::material3::TimePicker', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+      { symbol: 'nyawit_components::material3::TimePicker', desc: 'Model state & perilaku clean-room; render iced di seksi Material Design 3 showcase.' },
     ],
   },
   {
@@ -1327,7 +1327,7 @@ let mut carousel = Carousel::new(vec![
 assert_eq!(carousel.next_item(), 1);
 assert_eq!(carousel.current().unwrap().title, "Sungai");`,
     api: [
-      { symbol: 'nyawit_components::material3::Carousel', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+      { symbol: 'nyawit_components::material3::Carousel', desc: 'Model state & perilaku clean-room; render iced di seksi Material Design 3 showcase.' },
     ],
   },
   {
@@ -1343,7 +1343,7 @@ let circular = ProgressIndicator::circular(0.25);
 assert_eq!(linear.fraction(), 0.7);
 assert_eq!(circular.fraction(), 0.25);`,
     api: [
-      { symbol: 'nyawit_components::material3::ProgressIndicator', desc: 'Model state & perilaku clean-room; render GPUI di seksi Material Design 3 showcase.' },
+      { symbol: 'nyawit_components::material3::ProgressIndicator', desc: 'Model state & perilaku clean-room; render iced di seksi Material Design 3 showcase.' },
     ],
   },
 ]

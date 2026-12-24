@@ -12,6 +12,7 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 [dependencies]
+iced.workspace = true
 nyawit-editor-theme.workspace = true
 [lints]
 workspace = true

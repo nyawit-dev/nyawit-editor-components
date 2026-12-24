@@ -8,8 +8,8 @@ Pusat dokumentasi resmi **68 komponen UI** dan **editor kode Rust** bertema **Hu
 
 | Dokumen | Topik |
 | --- | --- |
-| [Memulai](memulai.md) | Instalasi dependensi, contoh pertama, dan cara menjalankan sampel GPUI/CLI |
-| [Arsitektur](arsitektur.md) | Aliran data entity/action/tema, susunan crate, dan lapisan adapter |
+| [Memulai](memulai.md) | Instalasi dependensi, contoh pertama, dan cara menjalankan sampel iced/CLI |
+| [Arsitektur](arsitektur.md) | Aliran data entity/action/tema, susunan crate, dan widget iced |
 | [Kustomisasi](kustomisasi.md) | Token tema Hutan Malam/Siang, membuat tema sendiri, `Size`, `Tone`, `Keymap` |
 | [Editor Kode](editor.md) | Cara kerja `EditorState`, rendering buffer, selection, gutter, dan minimap |
 | [Provenance](PROVENANCE.md) | Status clean-room dan lisensi `GPL-3.0-or-later` |
@@ -34,4 +34,4 @@ Pusat dokumentasi resmi **68 komponen UI** dan **editor kode Rust** bertema **Hu
 - **Lewat Terminal Showcase**: jalankan `cargo run -p nyawit-showcase -- --contoh TabBar` (atau `--list` untuk daftar seluruh 68 komponen).
 - **Verifikasi Seluruh Contoh**: jalankan `cargo run -p nyawit-editor-demo --bin docs_examples`.
 
-> Seluruh gambar pada `docs/previews/*.png` merupakan tangkapan layar asli dari jendela `nyawit-showcase` GPUI.
+> Seluruh gambar pada `docs/previews/*.png` merupakan tangkapan layar asli dari jendela `nyawit-showcase` iced.

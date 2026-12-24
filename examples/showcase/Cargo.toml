@@ -1,6 +1,6 @@
 [package]
 name = "nyawit-showcase"
-description = "Showcase jendela native GPUI: katalog 68 komponen + editor Nyawit (bukan bagian library)"
+description = "Showcase jendela native iced: katalog 68 komponen + editor Nyawit (bukan bagian library)"
 publish = false
 version.workspace = true
 edition.workspace = true
@@ -14,7 +14,10 @@ name = "nyawit-showcase"
 path = "src/main.rs"
 
 [dependencies]
-nyawit-editor-gpui.workspace = true
+nyawit-components.workspace = true
+nyawit-editor.workspace = true
+nyawit-editor-theme.workspace = true
+iced.workspace = true
 
 [lints]
 workspace = true

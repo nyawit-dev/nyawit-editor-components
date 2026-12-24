@@ -131,7 +131,7 @@ impl FindState {
         &self.matches
     }
 
-    /// Range semua kecocokan, untuk highlight di adapter UI.
+    /// Range semua kecocokan, untuk highlight di widget iced CodeEditor.
     pub fn match_ranges(&self) -> Vec<Range<usize>> {
         self.matches
             .iter()

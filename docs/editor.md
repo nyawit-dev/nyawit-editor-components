@@ -197,9 +197,9 @@ Contoh di atas menjalankan proses eksternal sehingga tidak ikut `docs_examples`;
 | Tab, TabBar, TreeView, Scrollbar | [components/navigasi.md](components/navigasi.md) |
 | DiagnosticIndicator & GitStatusIndicator | [components/diagnostik-git.md](components/diagnostik-git.md) |
 
-## Rendering di Adapter GPUI (`nyawit-editor-gpui`)
+## Rendering di Widget iced iced (`nyawit-components`)
 
-Di `ShowcaseView`, `GpuiEditorAdapter` membungkus `EditorState` dan memaparkan:
+Di `showcase iced`, `CodeEditor` membungkus `EditorState` dan memaparkan:
 - Tab contoh multi-bahasa (Rust, Kotlin, TypeScript, Python, TOML, Markdown) dan tombol ganti bahasa yang mengitari semua bahasa bawaan.
 - Baris terlihat beserta `HighlightSpan` hasil pemetaan capture ke tema, kursor dan selection multi-kursor, highlight semua kecocokan find, dan baris tersembunyi lipatan dari `FoldState` model asli.
 - Find/replace bar yang memakai `FindState` editor asli (regex, case, kata utuh, replace satu/semua sebagai satu langkah undo).

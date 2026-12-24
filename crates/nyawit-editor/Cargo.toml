@@ -13,6 +13,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+iced.workspace = true
 nyawit-editor-core.workspace = true
 nyawit-editor-theme.workspace = true
 nyawit-editor-highlight.workspace = true

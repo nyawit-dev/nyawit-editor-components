@@ -110,7 +110,7 @@ assert!(mode_terang.on);
 ```
 
 **Kustomisasi & API:**
-- Memakai struktur dan method yang sama persis dengan `Toggle` (`on`, `disabled`, `flip()`). Di showcase GPUI, `Switch` terhubung langsung ke pengalih tema **Hutan Malam / Hutan Siang**.
+- Memakai struktur dan method yang sama persis dengan `Toggle` (`on`, `disabled`, `flip()`). Di showcase iced, `Switch` terhubung langsung ke pengalih tema **Hutan Malam / Hutan Siang**.
 
 ---
 

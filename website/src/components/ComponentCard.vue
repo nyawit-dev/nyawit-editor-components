@@ -29,7 +29,7 @@ const base = import.meta.env.BASE_URL
     >
       <img
         :src="`${base}previews/${component.slug}.png`"
-        :alt="`Pratinjau ${component.name} GPUI`"
+        :alt="`Pratinjau ${component.name} iced`"
         loading="lazy"
       />
     </button>

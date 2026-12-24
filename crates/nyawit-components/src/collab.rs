@@ -7,11 +7,50 @@
 //! ([`DiagnosticCounts`]), dan indikator status Git
 //! ([`GitStatusIndicator`]).
 //!
-//! Seperti katalog utama, semuanya framework-agnostic: hanya state,
-//! perilaku, dan token tampilan (nama ikon, [`Tone`], label Bahasa
-//! Indonesia). Menggambarnya adalah tugas adapter GPUI/terminal.
+//! Seperti katalog utama, setiap komponen menyimpan state dan
+//! perilakunya sekaligus menggambar dirinya sendiri secara native di
+//! iced lewat metode `view(&self, theme)` yang mengembalikan
+//! `iced::Element<'_, ComponentEvent>` bertema Hutan, tanpa lapisan
+//! perantara.
 
+use iced::widget::{button, column, container, row, scrollable, stack, text, text_input, Space};
+use iced::{Alignment, Background, Border, Element, Font, Length, Shadow};
+use nyawit_editor_theme::{Color, Theme};
+
+use crate::native::{
+    accent_bg, faint, hover, iced_color, icon_glyph, muted, muted_text, raised, surface_style,
+    themed_text, ComponentEvent,
+};
 use crate::{Avatar, Size, Tone};
+
+/// Teks tebal/semibold bertema.
+fn bold_text<'a>(
+    content: impl Into<String>,
+    size: f32,
+    color: Color,
+    semibold: bool,
+) -> Element<'a, ComponentEvent> {
+    text(content.into())
+        .size(size)
+        .font(Font {
+            weight: if semibold {
+                iced::font::Weight::Semibold
+            } else {
+                iced::font::Weight::Bold
+            },
+            ..Font::DEFAULT
+        })
+        .color(iced_color(color))
+        .into()
+}
+
+/// Pil lama: padding 8x2, radius penuh, teks semibold 11px.
+fn pill<'a>(label: String, fg: Color, bg: Color) -> Element<'a, ComponentEvent> {
+    container(bold_text(label, 11.0, fg, true))
+        .padding([2.0, 8.0])
+        .style(move |_theme| flat_container(bg, fg, bg, 0.0, 999.0))
+        .into()
+}
 
 /// Status kehadiran seorang peserta kolaborasi.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -48,7 +87,7 @@ impl PresenceStatus {
         }
     }
 
-    /// Nama ikon status untuk adapter.
+    /// Nama ikon status untuk tampilan.
     pub const fn icon_name(self) -> &'static str {
         match self {
             PresenceStatus::Online => "presence-online",
@@ -107,7 +146,7 @@ impl ParticipantColor {
         Self::PALETTE[index % Self::PALETTE.len()]
     }
 
-    /// Nilai heksadesimal warna ini, untuk adapter yang menggambar sendiri.
+    /// Nilai heksadesimal warna ini, dipakai cincin dan latar avatar.
     pub const fn hex(self) -> &'static str {
         match self {
             ParticipantColor::Green => "#3d9970",
@@ -144,7 +183,7 @@ pub struct ParticipantAvatar {
     pub name: String,
     /// Status kehadiran peserta.
     pub status: PresenceStatus,
-    /// Apakah peserta sedang berbicara; adapter menggambar cincin
+    /// Apakah peserta sedang berbicara; `view` menggambar cincin
     /// berwarna [`ParticipantAvatar::color`] di sekeliling avatar.
     pub speaking: bool,
     /// Warna penanda peserta ini di seluruh sesi.
@@ -200,8 +239,7 @@ impl ParticipantAvatar {
 /// Tumpukan avatar peserta yang saling tumpang tindih.
 ///
 /// Hanya `max_visible` avatar pertama yang digambar; sisanya diringkas
-/// menjadi chip luapan `+N` oleh adapter memakai
-/// [`Facepile::overflow_label`].
+/// `view` menjadi chip luapan `+N` memakai [`Facepile::overflow_label`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facepile {
     /// Seluruh peserta, urut sesuai urutan tampil.
@@ -317,7 +355,7 @@ impl AgentRole {
         }
     }
 
-    /// Nama ikon peran untuk adapter.
+    /// Nama ikon peran untuk tampilan.
     pub const fn icon_name(self) -> &'static str {
         match self {
             AgentRole::User => "user",
@@ -382,7 +420,7 @@ impl ToolCallStatus {
         }
     }
 
-    /// Nama ikon keadaan untuk adapter.
+    /// Nama ikon keadaan untuk tampilan.
     pub const fn icon_name(self) -> &'static str {
         match self {
             ToolCallStatus::Pending => "clock",
@@ -1023,7 +1061,7 @@ pub struct KeybindingDisplay {
     pub chords: Vec<KeyChord>,
     /// Platform yang menentukan gaya tampilan.
     pub platform: Platform,
-    /// Ukuran lencana tombol (keycap) yang digambar adapter.
+    /// Ukuran lencana tombol (keycap) yang digambar `view`.
     pub size: Size,
 }
 
@@ -1151,7 +1189,7 @@ impl DiagnosticSeverity {
         }
     }
 
-    /// Nama ikon tingkat ini untuk adapter.
+    /// Nama ikon tingkat ini untuk tampilan.
     pub const fn icon_name(self) -> &'static str {
         match self {
             DiagnosticSeverity::Error => "circle-x",
@@ -1383,7 +1421,7 @@ impl GitFileStatus {
         }
     }
 
-    /// Nama ikon status untuk adapter.
+    /// Nama ikon status untuk tampilan.
     pub const fn icon_name(self) -> &'static str {
         match self {
             GitFileStatus::Clean => "check",
@@ -1587,6 +1625,669 @@ impl GitStatusSummary {
             .map(|status| format!("{} {}", self.count(status), status.label()))
             .collect::<Vec<_>>()
             .join(", ")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tampilan native iced
+// ---------------------------------------------------------------------------
+
+/// Gaya container polos: latar, teks, dan bingkai berwarna tema.
+fn flat_container(
+    background: Color,
+    foreground: Color,
+    border: Color,
+    border_width: f32,
+    radius: f32,
+) -> container::Style {
+    container::Style {
+        text_color: Some(iced_color(foreground)),
+        background: Some(Background::Color(iced_color(background))),
+        border: Border {
+            color: iced_color(border),
+            width: border_width,
+            radius: radius.into(),
+        },
+        shadow: Shadow::default(),
+        snap: false,
+    }
+}
+
+/// Gaya tombol datar bertema; bingkai menonjol saat hover/tekan.
+fn flat_button(
+    background: Color,
+    foreground: Color,
+    border: Color,
+    hover_border: Color,
+    radius: f32,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let (background, border, border_width) = match status {
+            button::Status::Hovered | button::Status::Pressed => (background, hover_border, 1.5),
+            button::Status::Disabled => (background, border, 1.0),
+            button::Status::Active => (background, border, 1.0),
+        };
+        button::Style {
+            background: Some(Background::Color(iced_color(background))),
+            text_color: iced_color(foreground),
+            border: Border {
+                color: iced_color(border),
+                width: border_width,
+                radius: radius.into(),
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        }
+    }
+}
+
+/// Diameter avatar untuk ukuran komponen tertentu.
+fn avatar_diameter(size: Size) -> f32 {
+    match size {
+        Size::Small => 24.0,
+        Size::Medium => 32.0,
+        Size::Large => 40.0,
+    }
+}
+
+/// Lingkaran berlabel (inisial avatar / chip luapan) di tengah kotak tetap.
+fn circle_label<'a>(
+    label: String,
+    diameter: f32,
+    font_size: f32,
+    background: Color,
+    foreground: Color,
+    border: Color,
+    border_width: f32,
+) -> Element<'a, ComponentEvent> {
+    container(themed_text(label, font_size, foreground))
+        .width(Length::Fixed(diameter))
+        .height(Length::Fixed(diameter))
+        .center_x(Length::Fixed(diameter))
+        .center_y(Length::Fixed(diameter))
+        .style(move |_theme| {
+            flat_container(background, foreground, border, border_width, diameter / 2.0)
+        })
+        .into()
+}
+
+/// Chip kecil berlabel, mis. status alat atau "terindeks".
+fn chip<'a>(
+    label: String,
+    font_size: f32,
+    background: Color,
+    foreground: Color,
+    border: Color,
+) -> Element<'a, ComponentEvent> {
+    container(themed_text(label, font_size, foreground))
+        .padding([2.0, 8.0])
+        .style(move |_theme| flat_container(background, foreground, border, 1.0, 999.0))
+        .into()
+}
+
+impl ParticipantAvatar {
+    /// Gambar peserta lama: avatar 38 aksen berinisial gelap, cincin
+    /// padding 2 (aksen saat berbicara, panel selain itu), titik
+    /// kehadiran 12px di kanan bawah, nama tebal 13px dan
+    /// "{status} · klik ubah status" redup 11.5px. Klik melaporkan
+    /// `Pressed(name)`.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let ring = if self.ring_visible() {
+            theme.accent
+        } else {
+            theme.current_line
+        };
+        let dot_color = self.status_tone().color(theme);
+        let panel = theme.current_line;
+        let avatar = Avatar::initials_element(self.initials(), theme, 38.0, theme.accent);
+        let framed = container(stack![
+            avatar,
+            container(
+                container(Space::new().width(12.0).height(12.0))
+                    .width(12.0)
+                    .height(12.0)
+                    .style(move |_theme| flat_container(dot_color, dot_color, panel, 1.0, 999.0,)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Right)
+            .align_y(iced::alignment::Vertical::Bottom),
+        ])
+        .padding(2.0)
+        .style(move |_theme| flat_container(panel.with_alpha(0), panel, ring, 1.0, 999.0));
+        button(
+            row(vec![
+                framed.into(),
+                column(vec![
+                    bold_text(self.name.clone(), 13.0, theme.foreground, false),
+                    themed_text(
+                        format!("{} · klik ubah status", self.status.label()),
+                        11.5,
+                        muted(theme),
+                    ),
+                ])
+                .spacing(8)
+                .into(),
+            ])
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .padding(0)
+        .on_press(ComponentEvent::Pressed(self.name.clone()))
+        .style(|_theme, _status| button::Style {
+            background: None,
+            text_color: iced::Color::WHITE,
+            border: Border::default(),
+            shadow: Shadow::default(),
+            snap: false,
+        })
+        .into()
+    }
+
+    /// Avatar saja (tanpa nama) untuk tumpukan Facepile: diameter
+    /// menurut ukuran, warna aksen/info/peringatan bergilir menurut
+    /// indeks peserta bila `color_index` diberikan lewat Facepile.
+    pub fn view_sized(&self, theme: &Theme, size: Size) -> Element<'_, ComponentEvent> {
+        Avatar::initials_element(self.initials(), theme, avatar_diameter(size), theme.accent)
+    }
+}
+
+impl Facepile {
+    /// Gambar tumpukan lama: avatar 32 warna bergilir
+    /// aksen/info/peringatan tumpang tindih -9px, luapan lingkaran
+    /// 32 `hover` teks tebal 11px, ringkasan redup 12px di kanan.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        if self.participants.is_empty() {
+            return muted_text(self.summary(), 12.0, theme);
+        }
+        let mut children: Vec<Element<'_, ComponentEvent>> = self
+            .visible_participants()
+            .iter()
+            .enumerate()
+            .map(|(index, participant)| {
+                let color = match index % 3 {
+                    0 => theme.accent,
+                    1 => theme.syntax.function,
+                    _ => theme.syntax.number,
+                };
+                Avatar::initials_element(participant.initials(), theme, 32.0, color)
+            })
+            .collect();
+        if let Some(overflow) = self.overflow_label() {
+            children.push(circle_label(
+                overflow,
+                32.0,
+                11.0,
+                hover(theme),
+                theme.foreground,
+                hover(theme),
+                0.0,
+            ));
+        }
+        row(vec![
+            row(children)
+                .spacing(-9.0)
+                .align_y(Alignment::Center)
+                .into(),
+            themed_text(self.summary(), 12.0, muted(theme)),
+        ])
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
+    }
+}
+
+impl ToolCallCard {
+    /// Kartu pemanggilan alat: kepala bisa ditekan untuk membuka detail
+    /// ([`ComponentEvent::Pressed`] berisi nama alat), plus tombol aksi
+    /// batal/ulangi saat relevan.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let tone_color = self.status.tone().color(theme);
+        let mut header: Vec<Element<'_, ComponentEvent>> = vec![
+            themed_text(
+                icon_glyph(self.status.icon_name()).to_string(),
+                13.0,
+                tone_color,
+            ),
+            themed_text(self.name.clone(), 13.0, theme.foreground),
+        ];
+        if let Some(detail) = &self.detail {
+            if !self.expanded && !detail.is_empty() {
+                header.push(muted_text(detail.clone(), 12.0, theme));
+            }
+        }
+        header.push(Space::new().width(Length::Fill).into());
+        if let Some(duration) = self.duration_label() {
+            header.push(muted_text(duration, 11.0, theme));
+        }
+        header.push(chip(
+            self.status.label().to_string(),
+            11.0,
+            theme.background,
+            tone_color,
+            tone_color,
+        ));
+        header.push(themed_text(
+            if self.expanded { "▾" } else { "▸" }.to_string(),
+            13.0,
+            theme.line_number,
+        ));
+
+        let mut body: Vec<Element<'_, ComponentEvent>> =
+            vec![button(row(header).spacing(8.0).align_y(Alignment::Center))
+                .width(Length::Fill)
+                .padding([6.0, 8.0])
+                .on_press(ComponentEvent::Pressed(self.name.clone()))
+                .style(flat_button(
+                    theme.current_line,
+                    theme.foreground,
+                    theme.current_line,
+                    theme.accent,
+                    6.0,
+                ))
+                .into()];
+
+        if self.expanded {
+            if let Some(detail) = &self.detail {
+                if !detail.is_empty() {
+                    body.push(themed_text(detail.clone(), 12.0, theme.foreground));
+                }
+            }
+            let mut meta = format!("Status: {}", self.status.label());
+            if let Some(duration) = self.duration_label() {
+                meta.push_str(&format!(" · {duration}"));
+            }
+            body.push(muted_text(meta, 11.0, theme));
+            let action = if self.status.is_active() {
+                Some((
+                    "Batalkan",
+                    format!("tool-call-cancel:{}", self.name),
+                    theme.syntax.error,
+                ))
+            } else if matches!(
+                self.status,
+                ToolCallStatus::Failed | ToolCallStatus::Cancelled
+            ) {
+                Some((
+                    "Jalankan lagi",
+                    format!("tool-call-retry:{}", self.name),
+                    theme.accent,
+                ))
+            } else {
+                None
+            };
+            if let Some((label, identity, accent)) = action {
+                body.push(
+                    button(themed_text(label.to_string(), 12.0, accent))
+                        .padding([4.0, 10.0])
+                        .on_press(ComponentEvent::Pressed(identity))
+                        .style(flat_button(theme.background, accent, accent, accent, 6.0))
+                        .into(),
+                );
+            }
+        }
+
+        let theme = theme.clone();
+        container(column(body).spacing(6.0))
+            .width(Length::Fill)
+            .padding(6.0)
+            .style(move |_theme| surface_style(&theme, 8.0))
+            .into()
+    }
+}
+
+impl AgentMessage {
+    /// Gelembung pesan: pengguna rata kanan berwarna kontainer primer,
+    /// agen/sistem/alat rata kiri, lengkap kartu alat dan galat aliran.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let (background, foreground, border) = match self.role {
+            AgentRole::User => (accent_bg(theme), theme.foreground, theme.accent),
+            AgentRole::Assistant => (raised(theme), theme.foreground, theme.border),
+            AgentRole::System => (raised(theme), muted(theme), theme.border),
+            AgentRole::Tool => (
+                theme.current_line,
+                theme.foreground,
+                Tone::Success.color(theme),
+            ),
+        };
+        let mut body: Vec<Element<'_, ComponentEvent>> = vec![row(vec![
+            themed_text(
+                icon_glyph(self.role.icon_name()).to_string(),
+                12.0,
+                self.role.tone().color(theme),
+            ),
+            muted_text(self.status_label().to_string(), 11.0, theme),
+        ])
+        .spacing(6.0)
+        .align_y(Alignment::Center)
+        .into()];
+        if !self.content.trim().is_empty() {
+            body.push(themed_text(self.content.clone(), 13.0, foreground));
+        } else if self.streaming {
+            body.push(muted_text("…".to_string(), 13.0, theme));
+        }
+        for card in &self.tool_calls {
+            body.push(card.view(theme));
+        }
+        if let Some(error) = &self.error {
+            body.push(themed_text(format!("✕ {error}"), 12.0, theme.syntax.error));
+        }
+
+        let bubble = container(column(body).spacing(6.0))
+            .width(Length::FillPortion(4))
+            .padding([8.0, 12.0])
+            .style(move |_theme| flat_container(background, foreground, border, 1.0, 12.0));
+        let spacer: Element<'_, ComponentEvent> = Space::new().width(Length::FillPortion(1)).into();
+        if self.role.is_human() {
+            row(vec![spacer, bubble.into()]).into()
+        } else {
+            row(vec![bubble.into(), spacer]).into()
+        }
+    }
+}
+
+impl AgentThread {
+    /// Judul utas di atas daftar pesan yang bisa digulir.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let mut header: Vec<Element<'_, ComponentEvent>> = vec![themed_text(
+            self.display_title().to_string(),
+            15.0,
+            theme.foreground,
+        )];
+        if self.is_busy() {
+            header.push(themed_text("●".to_string(), 11.0, theme.accent));
+            header.push(muted_text("Agen bekerja…".to_string(), 11.0, theme));
+        }
+        if self.archived {
+            header.push(chip(
+                "Terarsip".to_string(),
+                11.0,
+                theme.surface_variant,
+                theme.line_number,
+                theme.border,
+            ));
+        }
+        let messages: Element<'_, ComponentEvent> = if self.messages.is_empty() {
+            container(muted_text("Belum ada pesan".to_string(), 13.0, theme))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .into()
+        } else {
+            scrollable(
+                column(
+                    self.messages
+                        .iter()
+                        .map(|message| message.view(theme))
+                        .collect::<Vec<_>>(),
+                )
+                .spacing(10.0)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+        };
+        column(vec![
+            row(header).spacing(8.0).align_y(Alignment::Center).into(),
+            messages,
+        ])
+        .spacing(10.0)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    }
+}
+
+impl PromptInput {
+    /// Kotak prompt lama: padding 10x6, radius 8, latar background
+    /// berbingkai (aksen saat fokus), teks 12px, tombol kecil "➤" di
+    /// kanan. Ketikan `TextChanged("prompt-input", nilai)`, Enter dan
+    /// tombol kirim `Submitted("prompt-input", nilai)`.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let input_theme = theme.clone();
+        let input = text_input(&self.placeholder, &self.value)
+            .width(Length::Fill)
+            .padding(0)
+            .size(12.0)
+            .on_input_maybe((!self.disabled).then_some(|value: String| {
+                ComponentEvent::TextChanged("prompt-input".to_string(), value)
+            }))
+            .on_submit_maybe(
+                self.can_submit().then(|| {
+                    ComponentEvent::Submitted("prompt-input".to_string(), self.value.clone())
+                }),
+            )
+            .style(move |_theme, status| {
+                let border = match status {
+                    text_input::Status::Focused { .. } => input_theme.accent,
+                    _ => input_theme.background.with_alpha(0),
+                };
+                text_input::Style {
+                    background: Background::Color(iced_color(input_theme.background.with_alpha(0))),
+                    border: Border {
+                        color: iced_color(border),
+                        width: 0.0,
+                        radius: 0.0.into(),
+                    },
+                    icon: iced_color(faint(&input_theme)),
+                    placeholder: iced_color(faint(&input_theme)),
+                    value: iced_color(input_theme.foreground),
+                    selection: iced_color(input_theme.selection),
+                }
+            });
+        let theme_send = theme.clone();
+        let send =
+            button(bold_text("➤", 11.5, theme.foreground, true))
+                .padding([0.0, 8.0])
+                .height(24.0)
+                // Sama seperti Enter: prompt kosong tidak dikirim.
+                .on_press_maybe(self.can_submit().then(|| {
+                    ComponentEvent::Submitted("prompt-input".to_string(), self.value.clone())
+                }))
+                .style(move |_theme, status| button::Style {
+                    background: Some(Background::Color(iced_color(match status {
+                        button::Status::Hovered | button::Status::Pressed => hover(&theme_send),
+                        _ => raised(&theme_send),
+                    }))),
+                    text_color: iced_color(theme_send.foreground),
+                    border: Border {
+                        color: iced_color(theme_send.border),
+                        width: 1.0,
+                        radius: 5.0.into(),
+                    },
+                    shadow: Shadow::default(),
+                    snap: false,
+                });
+        let theme_box = theme.clone();
+        let focused = self.focused;
+        container(
+            row(vec![input.into(), send.into()])
+                .spacing(8)
+                .align_y(Alignment::Center),
+        )
+        .padding([6.0, 10.0])
+        .width(Length::Fill)
+        .style(move |_theme| {
+            flat_container(
+                theme_box.background,
+                theme_box.foreground,
+                if focused {
+                    theme_box.accent
+                } else {
+                    theme_box.border
+                },
+                1.0,
+                8.0,
+            )
+        })
+        .into()
+    }
+}
+
+impl AgentPanel {
+    /// Panel agen lama: kepala "🤖" aksen 14px + "Agen Nyawit" tebal
+    /// 12.5px + pil "siap"; kotak pesan `raised` padding 9 radius 8
+    /// berisi dua pesan terakhir "{peran}: {isi}" 11.5px (pengguna
+    /// foreground, agen aksen); kotak prompt di bawahnya.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let mut messages: Vec<Element<'_, ComponentEvent>> = Vec::new();
+        if let Some(thread) = self.active_thread() {
+            let start = thread.messages.len().saturating_sub(2);
+            for message in &thread.messages[start..] {
+                let color = if message.role == AgentRole::User {
+                    theme.foreground
+                } else {
+                    theme.accent
+                };
+                messages.push(themed_text(
+                    format!("{}: {}", message.role.label(), message.content),
+                    11.5,
+                    color,
+                ));
+            }
+        }
+        let theme_box = theme.clone();
+        column(vec![
+            row(vec![
+                themed_text("🤖", 14.0, theme.accent),
+                bold_text("Agen Nyawit", 12.5, theme.foreground, false),
+                pill("siap".to_string(), theme.accent, accent_bg(theme)),
+            ])
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+            container(column(messages).spacing(8).width(Length::Fill))
+                .padding(9.0)
+                .width(Length::Fill)
+                .style(move |_theme| {
+                    flat_container(
+                        raised(&theme_box),
+                        theme_box.foreground,
+                        theme_box.border,
+                        1.0,
+                        8.0,
+                    )
+                })
+                .into(),
+            self.prompt.view(theme),
+        ])
+        .spacing(8)
+        .width(Length::Fill)
+        .into()
+    }
+}
+
+impl KeybindingDisplay {
+    /// Satu chip kbd lama berisi format utuh: padding 6x2, radius 5,
+    /// latar `raised` berbingkai, mono 11px foreground.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let theme = theme.clone();
+        container(
+            text(self.format())
+                .size(11)
+                .font(Font::MONOSPACE)
+                .color(iced_color(theme.foreground)),
+        )
+        .padding([2.0, 6.0])
+        .style(move |_theme| {
+            flat_container(raised(&theme), theme.foreground, theme.border, 1.0, 5.0)
+        })
+        .into()
+    }
+}
+
+impl DiagnosticIndicator {
+    /// Pil lama per tingkat ("✕ 2 Error" merah, "⚠ 1 Warning"
+    /// peringatan, "ℹ 1 Info" biru) di atas latar `raised`, ringkasan
+    /// redup 11.5px di bawahnya.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let pills = row(vec![
+            pill(
+                format!(
+                    "{} {} {}",
+                    DiagnosticSeverity::Error.symbol(),
+                    self.counts.errors,
+                    DiagnosticSeverity::Error.label()
+                ),
+                theme.syntax.error,
+                raised(theme),
+            ),
+            pill(
+                format!(
+                    "{} {} {}",
+                    DiagnosticSeverity::Warning.symbol(),
+                    self.counts.warnings,
+                    DiagnosticSeverity::Warning.label()
+                ),
+                theme.syntax.number,
+                raised(theme),
+            ),
+            pill(
+                format!(
+                    "{} {} {}",
+                    DiagnosticSeverity::Info.symbol(),
+                    self.counts.infos,
+                    DiagnosticSeverity::Info.label()
+                ),
+                theme.syntax.function,
+                raised(theme),
+            ),
+        ])
+        .spacing(8)
+        .align_y(Alignment::Center);
+        column(vec![
+            pills.into(),
+            themed_text(self.counts.summary(), 11.5, muted(theme)),
+        ])
+        .spacing(8)
+        .into()
+    }
+}
+
+impl GitStatusIndicator {
+    /// Baris lama: pil huruf nada di atas `raised`, jalur redup 12px,
+    /// kanan selisih aksen 11px atau "staged". Klik melaporkan
+    /// `Pressed(path)`.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let tone_color = self.tone().color(theme);
+        let right = self.diff_label().unwrap_or_else(|| {
+            if self.staged {
+                "staged".to_string()
+            } else {
+                String::new()
+            }
+        });
+        button(
+            row(vec![
+                pill(self.status.letter().to_string(), tone_color, raised(theme)),
+                themed_text(self.path.clone(), 12.0, muted(theme)),
+                Space::new().width(Length::Fill).into(),
+                themed_text(right, 11.0, theme.accent),
+            ])
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
+        .padding(0)
+        .width(Length::Fill)
+        .on_press(ComponentEvent::Pressed(self.path.clone()))
+        .style(|_theme, _status| button::Style {
+            background: None,
+            text_color: iced::Color::WHITE,
+            border: Border::default(),
+            shadow: Shadow::default(),
+            snap: false,
+        })
+        .into()
+    }
+}
+
+impl GitStatusSummary {
+    /// Ringkasan lama: teks pudar 11px.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        themed_text(self.summary(), 11.0, faint(theme))
     }
 }
 

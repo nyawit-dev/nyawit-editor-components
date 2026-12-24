@@ -1,7 +1,7 @@
 //! Struktur kode: folding, bracket matching, dan indent guides.
 //!
 //! Semua model di sini murni dari teks dan konfigurasi bahasa, jadi
-//! adapter UI mana pun bisa menggambarnya tanpa logika sendiri.
+//! widget iced CodeEditor menggambarnya tanpa logika sendiri.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -339,7 +339,7 @@ pub fn matching_bracket(
     None
 }
 
-/// Satu garis panduan indentasi untuk digambar adapter UI.
+/// Satu garis panduan indentasi untuk digambar widget iced CodeEditor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct IndentGuide {
     /// Baris tempat panduan digambar.

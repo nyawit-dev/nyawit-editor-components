@@ -3,8 +3,8 @@
 //! [`EditorState`] menggabungkan buffer, multi-kursor, undo/redo
 //! transaksional, highlight dari [`LanguageRegistry`], cari/ganti,
 //! folding, bracket matching, diagnostik LSP, dan tema menjadi satu
-//! entitas yang digerakkan oleh [`Action`]. Adapter UI (GPUI,
-//! terminal, atau lainnya) menerjemahkan input native menjadi action,
+//! entitas yang digerakkan oleh [`Action`]. Widget iced native
+//! [`CodeEditor`] menerjemahkan input menjadi action/event,
 //! menerapkan action ke state, lalu menggambar ulang dari state.
 //! Bahasa adalah data terdaftar; editor tidak bercabang per bahasa.
 //! Crate ini adalah library komponen, bukan aplikasi.
@@ -15,9 +15,12 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
+pub mod code_editor;
 pub mod find;
 pub mod lsp;
 pub mod structure;
+
+pub use code_editor::{CodeEditor, CodeEditorEvent, CompletionKey, EditorDiagnostic};
 
 pub use find::{expand_replacement, find_all, FindError, FindMatch, FindQuery, FindState};
 pub use lsp::{
@@ -40,7 +43,7 @@ pub use structure::{
 /// Perintah tingkat editor yang diterapkan ke [`EditorState`].
 ///
 /// Action adalah kosakata bersama antara keymap, menu, command palette, dan
-/// adapter UI: semuanya menghasilkan action yang sama.
+/// widget [`CodeEditor`]: semuanya menghasilkan action yang sama.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Geser kursor satu karakter ke kiri.
@@ -279,8 +282,12 @@ impl EditorState {
     }
 
     fn clamp_selection(&self, selection: Selection) -> Selection {
+        // Jepit ke dokumen sekaligus ke batas karakter: offset di
+        // tengah karakter multi-byte membuat slice teks panik saat
+        // salin/hapus berikutnya.
         let len = self.buffer.len_bytes();
-        Selection::new(selection.anchor.min(len), selection.head.min(len))
+        let snap = |offset: usize| self.buffer.snap_char_boundary(offset.min(len));
+        Selection::new(snap(selection.anchor), snap(selection.head))
     }
 
     /// Mengatur selection primer dan menghapus kursor lain, dijepit
@@ -588,7 +595,7 @@ impl EditorState {
         self.folds.visible_lines(total)
     }
 
-    /// Indent guides dokumen untuk digambar adapter UI.
+    /// Indent guides dokumen untuk digambar widget editor.
     pub fn indent_guides(&self) -> Vec<IndentGuide> {
         let text = self.buffer.text();
         let size = self
@@ -743,8 +750,7 @@ impl EditorState {
                     .selections()
                     .iter()
                     .map(|selection| {
-                        let start = self.word_boundary_before(selection.head);
-                        let end = self.word_boundary_after(selection.head);
+                        let (start, end) = self.word_range_at(selection.head);
                         if start < end {
                             Selection::new(start, end)
                         } else {
@@ -931,8 +937,7 @@ impl EditorState {
     fn add_next_occurrence(&mut self) {
         let primary = self.selection();
         if primary.is_empty() {
-            let start = self.word_boundary_before(primary.head);
-            let end = self.word_boundary_after(primary.head);
+            let (start, end) = self.word_range_at(primary.head);
             if start < end {
                 self.set_selection(Selection::new(start, end));
             }
@@ -1292,6 +1297,58 @@ impl EditorState {
             }
         }
         index
+    }
+
+    /// Rentang kata persis di `offset` untuk SelectWord/klik ganda:
+    /// kelas karakter yang disentuh (kata, spasi sebaris, atau tanda
+    /// baca) diperluas sejauh kelas yang sama, tidak melompat ke kata
+    /// tetangga seperti batas gerak kata. Offset tepat di akhir kata
+    /// tetap memilih kata itu.
+    fn word_range_at(&self, offset: usize) -> (usize, usize) {
+        let text = self.buffer.text();
+        let offset = self.buffer.snap_char_boundary(offset.min(text.len()));
+        #[derive(PartialEq, Clone, Copy)]
+        enum Class {
+            Word,
+            Space,
+            Other,
+        }
+        let class_of = |ch: char| {
+            if is_word_char(ch) {
+                Class::Word
+            } else if ch == ' ' || ch == '\t' {
+                Class::Space
+            } else {
+                Class::Other
+            }
+        };
+        let before = text[..offset].chars().next_back();
+        let after = text[offset..].chars().next();
+        let class = match (before, after) {
+            (_, Some(ch)) if is_word_char(ch) => Class::Word,
+            (Some(ch), _) if is_word_char(ch) => Class::Word,
+            (_, Some(ch)) if ch != '\n' && ch != '\r' => class_of(ch),
+            (Some(ch), _) if ch != '\n' && ch != '\r' => class_of(ch),
+            _ => return (offset, offset),
+        };
+        let mut start = offset;
+        while start > 0 {
+            let prev = self.buffer.prev_char_boundary(start);
+            let ch = text[prev..start].chars().next().unwrap_or('\0');
+            if class_of(ch) != class {
+                break;
+            }
+            start = prev;
+        }
+        let mut end = offset;
+        while end < text.len() {
+            let ch = text[end..].chars().next().unwrap_or('\0');
+            if class_of(ch) != class {
+                break;
+            }
+            end += ch.len_utf8();
+        }
+        (start, end)
     }
 
     fn word_boundary_after(&self, offset: usize) -> usize {

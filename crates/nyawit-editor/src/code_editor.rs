@@ -1,0 +1,2413 @@
+//! Widget editor kode iced native, tanpa adapter.
+//!
+//! [`CodeEditor`] adalah widget iced sungguhan
+//! (`iced::advanced::widget::Widget`): ia menggambar gutter nomor
+//! baris, highlight sintaksis, kursor multi, selection, baris aktif,
+//! penanda lipatan, titik diagnostik, dan bilah gulir langsung dari
+//! [`EditorState`], lalu menerjemahkan keyboard/mouse menjadi
+//! [`CodeEditorEvent`]. Aplikasi menerapkan event itu ke state-nya:
+//!
+//! ```ignore
+//! match event {
+//!     CodeEditorEvent::Action(action) => { state.apply(action); }
+//!     CodeEditorEvent::SetSelection(selection) => state.set_selection(selection),
+//!     CodeEditorEvent::Scroll(delta) => {
+//!         scroll_line = (scroll_line as f32 + delta).max(0.0) as usize;
+//!     }
+//! }
+//! ```
+//!
+//! Tampilan dan perilaku mengikuti panel editor GPUI sebelum migrasi
+//! (acuan `docs/previews/code-editor.png`): font monospace 13px,
+//! tinggi baris `font * 1.55`, gutter selebar 66px berisi batang git,
+//! titik diagnostik, nomor baris 11px, dan penanda lipatan `▾`/`▸`,
+//! padding teks 10px, kursor 2px setinggi `font + 3`, chip `…` pada
+//! baris terlipat, chip pesan diagnostik di ujung baris, smart-home,
+//! Tab/Shift+Tab indent-outdent, Ctrl+Shift+D duplikat baris,
+//! Ctrl+Shift+K hapus baris, salin/potong baris penuh saat selection
+//! kosong, klik ganda pilih kata, klik tiga kali pilih baris, drag
+//! per karakter/kata/baris, dan roda mouse 3 baris per takik.
+//!
+//! `scroll_line` bersifat terkendali (controlled) seperti adapter
+//! lama: widget tidak menggesernya sendiri, melainkan menerbitkan
+//! [`CodeEditorEvent::Scroll`]. Sesudah menerapkan
+//! [`CodeEditorEvent::Action`] atau [`CodeEditorEvent::SetSelection`],
+//! aplikasi wajib menjaga kursor tetap terlihat, persis
+//! `ensure_cursor_visible` adapter lama; pakai
+//! [`ensure_visible_scroll`] dengan jumlah baris dari
+//! [`CodeEditor::visible_rows`].
+//!
+//! Yang tidak bisa sama persis dengan panel lama, karena widget ini
+//! hanya area kode (bukan panel showcase utuh): bilah tab, toolbar,
+//! bilah cari/ganti, popup penyelesaian, dan bilah status adalah
+//! tanggung jawab aplikasi; Ctrl+S/Ctrl+F/Ctrl+H/Ctrl+Space dan
+//! Ctrl+=/Ctrl+- diteruskan tanpa ditangkap supaya aplikasi yang
+//! menanganinya. Minimap tersedia lewat
+//! [`CodeEditor::show_minimap`] (bawaan mati). Kursor digambar
+//! sebagai overlay, bukan menyisip di aliran teks seperti GPUI lama
+//! (teks sesudah kursor tidak bergeser 2px), dan tidak berkedip,
+//! sama seperti lama. Font kode memakai `Font::MONOSPACE` bawaan
+//! iced (font bernama JetBrains Mono/Inter tidak terdaftar di semua
+//! mesin sehingga fallback proporsional membuat teks renggang);
+//! lebar karakter tetap `0.6 * font_size`, bukan shaping per glyph, jadi
+//! karakter lebar ganda dihitung 2 sel dan emoji/karakter gabungan
+//! bisa meleset satu sel. Keadaan terlipat dilacak internal dari
+//! klik penanda lipatan karena [`EditorState::fold_state`] hanya
+//! bisa diakses dengan `&mut`; melipat lewat jalur lain (menu,
+//! `Action::FoldAll` dari aplikasi) tidak terlihat widget sampai
+//! ada akses baca `&self` untuk keadaan lipatan.
+
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::ops::Range;
+use std::sync::Arc;
+
+use iced::advanced::clipboard::{self, Clipboard};
+use iced::advanced::input_method::{self, InputMethod};
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::mouse;
+use iced::advanced::renderer::{self, Renderer as _};
+use iced::advanced::text::{self, Renderer as _};
+use iced::advanced::widget::operation::Focusable;
+use iced::advanced::widget::tree::{self, Tree};
+use iced::advanced::widget::{Id, Operation, Widget};
+use iced::advanced::Shell;
+use iced::font::{Style as FontStyle, Weight};
+use iced::keyboard::{key, Event as KeyboardEvent, Key, Modifiers as IcedModifiers};
+use iced::time::Instant;
+use iced::{
+    alignment, Border, Color as IcedColor, Element, Event, Font, Length, Pixels, Point, Rectangle,
+    Size,
+};
+
+use crate::{
+    compute_fold_ranges, Action, BracketPair, Color, DiagnosticSeverity, EditorState, FoldRange,
+    HighlightSpan, KeyCode, KeyEvent, Keymap, LanguageRegistry, Modifiers, Selection,
+};
+
+/// Peristiwa yang diterbitkan [`CodeEditor`] ke aplikasi.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CodeEditorEvent {
+    /// Terapkan action ini dengan [`EditorState::apply`].
+    Action(Action),
+    /// Atur selection primer dengan [`EditorState::set_selection`]
+    /// (klik, drag, smart-home, dan persiapan indent/duplikat/hapus
+    /// baris yang disusul [`CodeEditorEvent::Action`]).
+    SetSelection(Selection),
+    /// Gulir viewport sebesar delta baris ini (positif ke bawah),
+    /// dijepit aplikasi ke `0..=baris_terakhir`.
+    Scroll(f32),
+    /// Tombol navigasi popup penyelesaian saat
+    /// [`CodeEditor::completion_mode`] aktif; aplikasi yang
+    /// menggerakkan popup-nya (editor tidak ikut bergerak/terisi).
+    CompletionKey(CompletionKey),
+}
+
+/// Tombol yang diteruskan ke popup penyelesaian aplikasi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompletionKey {
+    /// Panah atas: saran sebelumnya.
+    Previous,
+    /// Panah bawah: saran berikutnya.
+    Next,
+    /// Enter/Tab: terima saran terpilih.
+    Accept,
+    /// Escape: tutup popup tanpa menerima.
+    Dismiss,
+}
+
+/// Diagnostik tampilan yang dipasok aplikasi ke widget (titik gutter
+/// dan chip pesan di ujung baris), seperti daftar diagnostik panel
+/// lama. Tanpa ini widget membaca diagnostik LSP dari state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorDiagnostic {
+    /// Baris berbasis nol.
+    pub line: usize,
+    /// Tingkat keparahan diagnostik.
+    pub severity: DiagnosticSeverity,
+    /// Pesan diagnostik yang ditampilkan pada chip.
+    pub message: String,
+}
+
+/// Widget editor kode iced native di atas satu [`EditorState`].
+///
+/// Dibangun per frame seperti widget iced lain:
+/// `CodeEditor::new(&state).scroll_line(scroll).height(Length::Fill)`,
+/// lalu `.view()` atau langsung `.into()` menjadi [`Element`].
+pub struct CodeEditor<'a> {
+    state: &'a EditorState,
+    keymap: Keymap,
+    scroll_line: usize,
+    width: Length,
+    height: Length,
+    font_size: f32,
+    autofocus: bool,
+    id: Option<Id>,
+    relative_numbers: bool,
+    base_lines: Option<&'a [String]>,
+    show_find_highlights: bool,
+    show_scrollbar: bool,
+    show_minimap: bool,
+    completion_mode: bool,
+    diagnostics: Option<&'a [EditorDiagnostic]>,
+}
+
+impl<'a> CodeEditor<'a> {
+    /// Membuat editor untuk `state` dengan keymap bawaan, font 13px
+    /// (sama seperti panel lama), lebar dan tinggi `Length::Fill`.
+    pub fn new(state: &'a EditorState) -> Self {
+        Self {
+            state,
+            keymap: Keymap::default_keymap(),
+            scroll_line: 0,
+            width: Length::Fill,
+            height: Length::Fill,
+            font_size: 13.0,
+            autofocus: false,
+            id: None,
+            relative_numbers: false,
+            base_lines: None,
+            show_find_highlights: true,
+            show_scrollbar: true,
+            show_minimap: false,
+            completion_mode: false,
+            diagnostics: None,
+        }
+    }
+
+    /// Memakai keymap khusus menggantikan keymap bawaan.
+    pub fn with_keymap(mut self, keymap: Keymap) -> Self {
+        self.keymap = keymap;
+        self
+    }
+
+    /// Baris dokumen pertama yang ditampilkan (terkendali aplikasi).
+    pub fn scroll_line(mut self, scroll_line: usize) -> Self {
+        self.scroll_line = scroll_line;
+        self
+    }
+
+    /// Lebar widget.
+    pub fn width(mut self, width: impl Into<Length>) -> Self {
+        self.width = width.into();
+        self
+    }
+
+    /// Tinggi widget.
+    pub fn height(mut self, height: impl Into<Length>) -> Self {
+        self.height = height.into();
+        self
+    }
+
+    /// Ukuran font kode; dijepit ke 11..=18 seperti zoom panel lama.
+    pub fn font_size(mut self, font_size: f32) -> Self {
+        self.font_size = if font_size.is_finite() {
+            font_size.clamp(11.0, 18.0)
+        } else {
+            13.0
+        };
+        self
+    }
+
+    /// Fokus keyboard sejak pertama tampil, seperti showcase lama
+    /// yang membuka panel editor dalam keadaan fokus.
+    pub fn autofocus(mut self, autofocus: bool) -> Self {
+        self.autofocus = autofocus;
+        self
+    }
+
+    /// Identitas widget untuk operasi fokus iced
+    /// (`iced::advanced::widget::operate`).
+    pub fn id(mut self, id: impl Into<Id>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// Nomor baris relatif terhadap baris kursor (tombol Rel lama).
+    pub fn relative_numbers(mut self, relative: bool) -> Self {
+        self.relative_numbers = relative;
+        self
+    }
+
+    /// Baris dasar pembanding batang git di gutter: baris yang
+    /// berubah berwarna peringatan, baris baru berwarna aksen,
+    /// persis `editor_base_lines` panel lama. Tanpa ini batang git
+    /// tidak digambar.
+    pub fn with_base_lines(mut self, base_lines: &'a [String]) -> Self {
+        self.base_lines = Some(base_lines);
+        self
+    }
+
+    /// Tampilkan highlight kecocokan pencarian dari
+    /// [`EditorState::find_state`]; panel lama hanya menampilkannya
+    /// saat bilah cari terbuka, jadi aplikasi bisa mematikannya
+    /// saat bilah cari tertutup.
+    pub fn show_find_highlights(mut self, show: bool) -> Self {
+        self.show_find_highlights = show;
+        self
+    }
+
+    /// Tampilkan bilah gulir 6px di tepi kanan seperti panel lama.
+    pub fn show_scrollbar(mut self, show: bool) -> Self {
+        self.show_scrollbar = show;
+        self
+    }
+
+    /// Tampilkan minimap 64px di tepi kanan seperti panel lama
+    /// (klik batang minimap menggulir ke baris itu).
+    pub fn show_minimap(mut self, show: bool) -> Self {
+        self.show_minimap = show;
+        self
+    }
+
+    /// Mode popup penyelesaian: saat aktif, ↑/↓/Enter/Tab/Escape
+    /// diteruskan sebagai [`CodeEditorEvent::CompletionKey`] dan
+    /// tidak menggerakkan kursor/menyisipkan baris baru, persis
+    /// intersepsi popup pada panel lama.
+    pub fn completion_mode(mut self, active: bool) -> Self {
+        self.completion_mode = active;
+        self
+    }
+
+    /// Diagnostik tampilan dari aplikasi (titik gutter + chip pesan),
+    /// menggantikan diagnostik LSP state bila diberikan.
+    pub fn diagnostics(mut self, diagnostics: &'a [EditorDiagnostic]) -> Self {
+        self.diagnostics = Some(diagnostics);
+        self
+    }
+
+    /// Jumlah baris yang muat pada tinggi dan ukuran font tertentu,
+    /// untuk [`ensure_visible_scroll`] di sisi aplikasi.
+    pub fn visible_rows(height: f32, font_size: f32) -> usize {
+        let font_size = if font_size.is_finite() {
+            font_size.clamp(11.0, 18.0)
+        } else {
+            13.0
+        };
+        let height = if height.is_finite() { height } else { 0.0 };
+        let line_height = (font_size * 1.55).round();
+        (((height - 16.0) / line_height).floor() as usize).max(1)
+    }
+
+    /// Mengubah widget menjadi [`Element`] iced.
+    pub fn view(self) -> Element<'a, CodeEditorEvent> {
+        Element::new(self)
+    }
+
+    fn metrics(&self) -> Metrics {
+        let density = self.state.theme().density;
+        let font_size = density.sp(self.font_size);
+        let line_height = (font_size * 1.55).round();
+        let gutter_width = density.dp(66.0);
+        let digits = self.state.buffer().line_count().to_string().len().max(2) as f32;
+        let number_font = density.sp(11.0);
+        let number_width = digits * number_font * 0.6;
+        let git_width = density.dp(3.0);
+        let dot_diameter = density.dp(6.0);
+        let fold_width = density.dp(12.0);
+        let inner = gutter_width - density.dp(5.0);
+        let gap = ((inner - (git_width + dot_diameter + number_width + fold_width)) / 3.0)
+            .max(density.dp(2.0));
+        let dot_center_x = git_width + gap + dot_diameter / 2.0;
+        let number_right_x = git_width + gap + dot_diameter + gap + number_width;
+        let fold_x = number_right_x + gap;
+        Metrics {
+            font_size,
+            line_height,
+            char_width: font_size * 0.6,
+            gutter_width,
+            text_x: gutter_width + density.dp(10.0),
+            pad_top: density.dp(8.0),
+            number_font,
+            small_font: density.sp(10.5),
+            git_width,
+            dot_diameter,
+            dot_center_x,
+            number_right_x,
+            fold_x,
+            fold_width,
+            scrollbar_width: if self.show_scrollbar {
+                density.dp(6.0)
+            } else {
+                0.0
+            },
+            minimap_width: if self.show_minimap {
+                density.dp(64.0)
+            } else {
+                0.0
+            },
+            dp: density.density,
+        }
+    }
+
+    fn cache_valid(&self, cache: &Cache) -> bool {
+        cache.language == self.state.language_id().as_str()
+            && Arc::ptr_eq(&cache.registry, self.state.registry())
+            && cache.text.len() == self.state.buffer().len_bytes()
+            && chunks_equal(&cache.text, self.state)
+    }
+
+    fn build_cache(&self) -> Cache {
+        let text = self.state.text();
+        let highlights = self
+            .state
+            .registry()
+            .highlight(&text, self.state.language_id());
+        let (pairs, tab_size) = match self.state.language_config() {
+            Some(config) => (config.brackets.clone(), config.indent.size),
+            None => (BracketPair::DEFAULTS.to_vec(), 4),
+        };
+        let folds = compute_fold_ranges(&text, &pairs, tab_size, &highlights);
+        let mut line_starts = vec![0_usize];
+        for (index, byte) in text.bytes().enumerate() {
+            if byte == b'\n' {
+                line_starts.push(index + 1);
+            }
+        }
+        Cache {
+            language: self.state.language_id().as_str().to_owned(),
+            registry: Arc::clone(self.state.registry()),
+            text,
+            highlights,
+            folds,
+            line_starts,
+        }
+    }
+
+    fn document<'b>(&self, cache: Option<&'b Cache>) -> Document<'b> {
+        if let Some(cache) = cache.filter(|cache| self.cache_valid(cache)) {
+            return Document {
+                text: Cow::Borrowed(&cache.text),
+                highlights: Cow::Borrowed(cache.highlights.as_slice()),
+                folds: Cow::Borrowed(cache.folds.as_slice()),
+                line_starts: Cow::Borrowed(cache.line_starts.as_slice()),
+            };
+        }
+        let built = self.build_cache();
+        Document {
+            text: Cow::Owned(built.text),
+            highlights: Cow::Owned(built.highlights),
+            folds: Cow::Owned(built.folds),
+            line_starts: Cow::Owned(built.line_starts),
+        }
+    }
+
+    fn refresh_cache(&self, internal: &mut Internal) {
+        let valid = internal
+            .cache
+            .as_ref()
+            .is_some_and(|cache| self.cache_valid(cache));
+        if !valid {
+            internal.cache = Some(self.build_cache());
+        }
+    }
+}
+
+impl<'a> From<CodeEditor<'a>> for Element<'a, CodeEditorEvent> {
+    fn from(editor: CodeEditor<'a>) -> Self {
+        editor.view()
+    }
+}
+
+/// Menjaga baris kursor tetap terlihat, persis
+/// `ensure_cursor_visible` adapter lama: mengembalikan
+/// `scroll_line` baru untuk aplikasi terapkan sesudah action.
+pub fn ensure_visible_scroll(scroll_line: usize, cursor_line: usize, visible_rows: usize) -> usize {
+    let visible_rows = visible_rows.max(1);
+    if cursor_line < scroll_line {
+        cursor_line
+    } else if cursor_line >= scroll_line + visible_rows {
+        cursor_line + 1 - visible_rows
+    } else {
+        scroll_line
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Metrics {
+    font_size: f32,
+    line_height: f32,
+    char_width: f32,
+    gutter_width: f32,
+    text_x: f32,
+    pad_top: f32,
+    number_font: f32,
+    small_font: f32,
+    git_width: f32,
+    dot_diameter: f32,
+    dot_center_x: f32,
+    number_right_x: f32,
+    fold_x: f32,
+    fold_width: f32,
+    scrollbar_width: f32,
+    minimap_width: f32,
+    dp: f32,
+}
+
+impl Metrics {
+    fn dp(&self, value: f32) -> f32 {
+        value * self.dp
+    }
+
+    fn rows_for_height(&self, height: f32) -> usize {
+        (((height - self.pad_top * 2.0) / self.line_height).ceil() as usize).max(1)
+    }
+
+    fn code_right(&self, bounds: Rectangle) -> f32 {
+        bounds.x + bounds.width - self.scrollbar_width - self.minimap_width
+    }
+}
+
+struct Cache {
+    language: String,
+    registry: Arc<LanguageRegistry>,
+    text: String,
+    highlights: Vec<HighlightSpan>,
+    folds: Vec<FoldRange>,
+    line_starts: Vec<usize>,
+}
+
+struct Document<'a> {
+    text: Cow<'a, str>,
+    highlights: Cow<'a, [HighlightSpan]>,
+    folds: Cow<'a, [FoldRange]>,
+    line_starts: Cow<'a, [usize]>,
+}
+
+impl Document<'_> {
+    fn line_count(&self) -> usize {
+        self.line_starts.len()
+    }
+
+    fn line_range(&self, line: usize) -> Range<usize> {
+        let start = self
+            .line_starts
+            .get(line)
+            .copied()
+            .unwrap_or(self.text.len());
+        let mut end = self
+            .line_starts
+            .get(line + 1)
+            .map_or(self.text.len(), |next| next.saturating_sub(1));
+        if end > start && self.text.as_bytes().get(end - 1) == Some(&b'\r') {
+            end -= 1;
+        }
+        start..end.max(start)
+    }
+
+    fn line_text(&self, line: usize) -> &str {
+        &self.text[self.line_range(line)]
+    }
+
+    fn line_of(&self, offset: usize) -> usize {
+        match self.line_starts.binary_search(&offset) {
+            Ok(line) => line,
+            Err(next) => next.saturating_sub(1),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum DragMode {
+    Char {
+        anchor: usize,
+    },
+    Word {
+        anchor_start: usize,
+        anchor_end: usize,
+    },
+    Line {
+        anchor_start: usize,
+        anchor_end: usize,
+    },
+}
+
+struct Internal {
+    focused: bool,
+    window_focused: bool,
+    dragging: Option<DragMode>,
+    last_click: Option<(Instant, Point, u8)>,
+    modifiers: IcedModifiers,
+    folded: BTreeSet<usize>,
+    h_offset: usize,
+    preedit: Option<String>,
+    cache: Option<Cache>,
+    wheel_accum: f32,
+    h_wheel_accum: f32,
+    scrollbar_dragging: bool,
+}
+
+impl Default for Internal {
+    fn default() -> Self {
+        Self {
+            focused: false,
+            window_focused: true,
+            dragging: None,
+            last_click: None,
+            modifiers: IcedModifiers::empty(),
+            folded: BTreeSet::new(),
+            h_offset: 0,
+            preedit: None,
+            cache: None,
+            wheel_accum: 0.0,
+            h_wheel_accum: 0.0,
+            scrollbar_dragging: false,
+        }
+    }
+}
+
+impl Focusable for Internal {
+    fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    fn focus(&mut self) {
+        self.focused = true;
+    }
+
+    fn unfocus(&mut self) {
+        self.focused = false;
+        self.dragging = None;
+        self.scrollbar_dragging = false;
+    }
+}
+
+fn chunks_equal(cached: &str, state: &EditorState) -> bool {
+    let mut rest = cached;
+    for chunk in state.buffer().rope().chunks() {
+        match rest.strip_prefix(chunk) {
+            Some(next) => rest = next,
+            None => return false,
+        }
+    }
+    rest.is_empty()
+}
+
+fn iced_color(color: Color) -> IcedColor {
+    IcedColor::from_rgba8(color.r, color.g, color.b, f32::from(color.a) / 255.0)
+}
+
+fn blend(a: Color, b: Color, amount: f32) -> Color {
+    let mix = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * amount).round() as u8;
+    Color::rgba(mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), a.a)
+}
+
+fn with_alpha(color: IcedColor, alpha: f32) -> IcedColor {
+    IcedColor { a: alpha, ..color }
+}
+
+fn severity_color(severity: DiagnosticSeverity, theme: &crate::Theme) -> Color {
+    match severity {
+        DiagnosticSeverity::Error => theme.syntax.error,
+        DiagnosticSeverity::Warning => theme.syntax.number,
+        DiagnosticSeverity::Information => theme.accent,
+        DiagnosticSeverity::Hint => theme.foreground,
+    }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    if max_chars == 1 {
+        return "…".to_owned();
+    }
+    let mut truncated: String = text.chars().take(max_chars - 1).collect();
+    while truncated.ends_with(char::is_whitespace) {
+        truncated.pop();
+    }
+    truncated.push('…');
+    truncated
+}
+
+/// Sel visual satu karakter: tab selalu 4 sel seperti panel lama,
+/// karakter lebar (CJK, emoji) 2 sel, sisanya 1 sel.
+fn char_cells(ch: char) -> usize {
+    match ch {
+        '\t' => 4,
+        '\r' => 0,
+        ch if is_wide(ch) => 2,
+        _ => 1,
+    }
+}
+
+fn is_wide(ch: char) -> bool {
+    matches!(ch as u32,
+        0x1100..=0x115F
+        | 0x2E80..=0xA4CF
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE6F
+        | 0xFF00..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x1F300..=0x1F64F
+        | 0x1F900..=0x1F9FF
+        | 0x20000..=0x3FFFD)
+}
+
+/// Kolom visual offset byte di dalam satu baris.
+fn visual_column(line: &str, byte_in_line: usize) -> usize {
+    let mut column = 0;
+    for (index, ch) in line.char_indices() {
+        if index >= byte_in_line {
+            break;
+        }
+        column += char_cells(ch);
+    }
+    column
+}
+
+/// Offset byte terdekat untuk kolom visual target di dalam baris,
+/// meniru `closest_index_for_x` panel lama.
+fn byte_at_visual(line: &str, target_column: usize) -> usize {
+    let mut column = 0;
+    for (index, ch) in line.char_indices() {
+        let cells = char_cells(ch);
+        if target_column <= column + cells / 2 {
+            return index;
+        }
+        column += cells;
+    }
+    line.len()
+}
+
+/// Mengembangkan tab menjadi 4 spasi untuk digambar; mengembalikan
+/// teks dan kolom visual akhir.
+fn expand_tabs(text: &str, start_column: usize) -> (String, usize) {
+    let mut expanded = String::with_capacity(text.len());
+    let mut column = start_column;
+    for ch in text.chars() {
+        match ch {
+            '\t' => {
+                expanded.push_str("    ");
+                column += 4;
+            }
+            '\r' => {}
+            ch => {
+                expanded.push(ch);
+                column += char_cells(ch);
+            }
+        }
+    }
+    (expanded, column)
+}
+
+/// Baris dokumen yang tampil mulai `scroll_line`, melewati baris
+/// yang disembunyikan lipatan, sebanyak `max_rows`.
+fn visible_rows(
+    doc: &Document<'_>,
+    scroll_line: usize,
+    max_rows: usize,
+    folded: &BTreeSet<usize>,
+) -> Vec<usize> {
+    let total = doc.line_count();
+    let hidden: Vec<(usize, usize)> = doc
+        .folds
+        .iter()
+        .filter(|range| folded.contains(&range.start_line))
+        .map(|range| (range.start_line + 1, range.end_line))
+        .collect();
+    let mut rows = Vec::with_capacity(max_rows.min(total));
+    let mut hidden_index = 0;
+    let mut line = scroll_line.min(total.saturating_sub(1));
+    while line < total && rows.len() < max_rows {
+        while hidden_index < hidden.len() && hidden[hidden_index].1 < line {
+            hidden_index += 1;
+        }
+        let is_hidden = hidden_index < hidden.len()
+            && hidden[hidden_index].0 <= line
+            && line <= hidden[hidden_index].1;
+        if !is_hidden {
+            rows.push(line);
+        }
+        line += 1;
+    }
+    rows
+}
+
+/// Rentang kata persis di `offset` untuk klik ganda: kelas karakter
+/// yang disentuh (kata, spasi sebaris, tanda baca) diperluas sejauh
+/// kelas yang sama. Klik ganda pada spasi memilih spasi itu saja,
+/// bukan kata sebelum dan sesudahnya sekaligus. Offset tepat di
+/// akhir kata tetap memilih kata itu.
+fn word_range_at(doc: &Document<'_>, offset: usize) -> (usize, usize) {
+    let text: &str = &doc.text;
+    let mut offset = offset.min(text.len());
+    while offset > 0 && !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    #[derive(PartialEq, Clone, Copy)]
+    enum Class {
+        Word,
+        Space,
+        Other,
+    }
+    let class_of = |ch: char| {
+        if ch == '_' || ch.is_alphanumeric() {
+            Class::Word
+        } else if ch == ' ' || ch == '\t' {
+            Class::Space
+        } else {
+            Class::Other
+        }
+    };
+    let before = text[..offset].chars().next_back();
+    let after = text[offset..].chars().next();
+    let class = match (before, after) {
+        (_, Some(ch)) if class_of(ch) == Class::Word => Class::Word,
+        (Some(ch), _) if class_of(ch) == Class::Word => Class::Word,
+        (_, Some(ch)) if ch != '\n' && ch != '\r' => class_of(ch),
+        (Some(ch), _) if ch != '\n' && ch != '\r' => class_of(ch),
+        _ => return (offset, offset),
+    };
+    let mut start = offset;
+    while start > 0 {
+        let prev = text[..start]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(index, _)| index);
+        let ch = text[prev..start].chars().next().unwrap_or('\0');
+        if class_of(ch) != class {
+            break;
+        }
+        start = prev;
+    }
+    let mut end = offset;
+    while end < text.len() {
+        let ch = text[end..].chars().next().unwrap_or('\0');
+        if class_of(ch) != class {
+            break;
+        }
+        end += ch.len_utf8();
+    }
+    (start, end)
+}
+
+fn line_selection_bounds(doc: &Document<'_>, offset: usize) -> (usize, usize) {
+    let line = doc.line_of(offset.min(doc.text.len()));
+    let range = doc.line_range(line);
+    let end = if range.end < doc.text.len() {
+        (range.end + 1).min(doc.text.len())
+    } else {
+        range.end
+    };
+    (range.start, end)
+}
+
+/// Jumlah batang minimap yang digambar: maks 60, muat tinggi widget,
+/// dan tidak melebihi jumlah baris dokumen.
+fn minimap_capacity(total_lines: usize, height: f32, metrics: &Metrics) -> usize {
+    let by_height = (((height - metrics.dp(6.0)) / metrics.dp(6.0)).floor() as usize).max(1);
+    total_lines.min(60).min(by_height)
+}
+
+/// Baris tujuan klik/seret bilah gulir pada ordinat `y`, sebanding
+/// dengan posisi thumb yang digambar.
+fn scrollbar_target(bounds: Rectangle, total_lines: usize, y: f32) -> usize {
+    if total_lines <= 1 || bounds.height <= 0.0 {
+        return 0;
+    }
+    let fraction = ((y - bounds.y) / bounds.height).clamp(0.0, 1.0);
+    (fraction * (total_lines - 1) as f32).round() as usize
+}
+
+fn fill_rect(renderer: &mut iced::Renderer, bounds: Rectangle, color: IcedColor) {
+    if bounds.width <= 0.0 || bounds.height <= 0.0 {
+        return;
+    }
+    renderer.fill_quad(
+        renderer::Quad {
+            bounds,
+            ..renderer::Quad::default()
+        },
+        color,
+    );
+}
+
+fn fill_rounded(
+    renderer: &mut iced::Renderer,
+    bounds: Rectangle,
+    color: IcedColor,
+    radius: f32,
+    border_color: IcedColor,
+) {
+    renderer.fill_quad(
+        renderer::Quad {
+            bounds,
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: radius.into(),
+            },
+            ..renderer::Quad::default()
+        },
+        color,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_text(
+    renderer: &mut iced::Renderer,
+    content: String,
+    position: Point,
+    width: f32,
+    font_size: f32,
+    line_height: f32,
+    font: Font,
+    color: IcedColor,
+    align_x: text::Alignment,
+    clip: Rectangle,
+) {
+    if content.is_empty() {
+        return;
+    }
+    renderer.fill_text(
+        text::Text {
+            content,
+            bounds: Size::new(width.max(0.0), line_height),
+            size: Pixels(font_size),
+            line_height: text::LineHeight::Absolute(Pixels(line_height)),
+            font,
+            align_x,
+            align_y: alignment::Vertical::Center,
+            shaping: text::Shaping::Advanced,
+            wrapping: text::Wrapping::None,
+        },
+        position,
+        color,
+        clip,
+    );
+}
+
+fn mono_font(bold: bool, italic: bool) -> Font {
+    Font {
+        weight: if bold { Weight::Bold } else { Weight::Normal },
+        style: if italic {
+            FontStyle::Italic
+        } else {
+            FontStyle::Normal
+        },
+        ..Font::MONOSPACE
+    }
+}
+
+fn ui_font() -> Font {
+    Font::DEFAULT
+}
+
+impl CodeEditor<'_> {
+    /// Baris dan offset byte pada titik mouse, meniru
+    /// `editor_offset_at` panel lama (baris dijepit ke baris
+    /// terlihat terakhir, kolom ke batas karakter terdekat).
+    fn offset_at(
+        &self,
+        doc: &Document<'_>,
+        internal: &Internal,
+        bounds: Rectangle,
+        point: Point,
+    ) -> (usize, usize) {
+        let metrics = self.metrics();
+        let max_rows = metrics.rows_for_height(bounds.height);
+        let rows = visible_rows(doc, self.scroll_line, max_rows, &internal.folded);
+        let rel_y = point.y - bounds.y - metrics.pad_top;
+        let row = if rel_y <= 0.0 {
+            0
+        } else {
+            (rel_y / metrics.line_height).floor() as usize
+        };
+        let line = rows
+            .get(row.min(rows.len().saturating_sub(1)))
+            .copied()
+            .unwrap_or_else(|| self.scroll_line.min(doc.line_count().saturating_sub(1)));
+        let range = doc.line_range(line);
+        let rel_x = point.x - bounds.x - metrics.text_x;
+        if rel_x <= 0.0 {
+            return (line, range.start);
+        }
+        let target_column =
+            ((rel_x / metrics.char_width) + 0.5).floor().max(0.0) as usize + internal.h_offset;
+        let offset = range.start + byte_at_visual(doc.line_text(line), target_column);
+        (line, offset.min(range.end))
+    }
+
+    fn row_of_line(
+        &self,
+        doc: &Document<'_>,
+        internal: &Internal,
+        bounds: Rectangle,
+        line: usize,
+    ) -> Option<usize> {
+        let metrics = self.metrics();
+        let rows = visible_rows(
+            doc,
+            self.scroll_line,
+            metrics.rows_for_height(bounds.height),
+            &internal.folded,
+        );
+        rows.iter().position(|row_line| *row_line == line)
+    }
+}
+
+impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
+    fn size(&self) -> Size<Length> {
+        Size {
+            width: self.width,
+            height: self.height,
+        }
+    }
+
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Internal>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Internal {
+            focused: self.autofocus,
+            ..Internal::default()
+        })
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        _renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let internal = tree.state.downcast_mut::<Internal>();
+        self.refresh_cache(internal);
+        let metrics = self.metrics();
+        let max = limits.max();
+        if max.width.is_finite() && max.height.is_finite() {
+            let doc = self.document(internal.cache.as_ref());
+            let cursor = self.state.selection().head;
+            let line = doc.line_of(cursor.min(doc.text.len()));
+            let rows = visible_rows(
+                &doc,
+                self.scroll_line,
+                metrics.rows_for_height(max.height),
+                &internal.folded,
+            );
+            // Geser mendatar tidak boleh melewati ujung baris
+            // terpanjang yang terlihat (layar kosong tanpa jalan
+            // pulang selain Shift+roda balik).
+            let max_column = rows
+                .iter()
+                .map(|row_line| {
+                    let text = doc.line_text(*row_line);
+                    visual_column(text, text.len())
+                })
+                .max()
+                .unwrap_or(0);
+            internal.h_offset = internal.h_offset.min(max_column);
+            if rows.contains(&line) {
+                let range = doc.line_range(line);
+                let column =
+                    visual_column(doc.line_text(line), cursor.min(range.end) - range.start);
+                let text_width =
+                    max.width - metrics.text_x - metrics.scrollbar_width - metrics.minimap_width;
+                let columns_visible = ((text_width / metrics.char_width).floor() as usize).max(1);
+                if column < internal.h_offset {
+                    internal.h_offset = column;
+                } else if column >= internal.h_offset + columns_visible {
+                    internal.h_offset = column + 1 - columns_visible;
+                }
+            }
+        }
+        layout::atomic(limits, self.width, self.height)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        _renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        let internal = tree.state.downcast_mut::<Internal>();
+        self.refresh_cache(internal);
+        operation.focusable(self.id.as_ref(), layout.bounds(), internal);
+        if let Some(cache) = &internal.cache {
+            operation.text(self.id.as_ref(), layout.bounds(), &cache.text);
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        _theme: &iced::Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let internal = tree.state.downcast_ref::<Internal>();
+        let metrics = self.metrics();
+        let theme = self.state.theme();
+        let doc = self.document(internal.cache.as_ref());
+        let total_lines = doc.line_count();
+        let rows = visible_rows(
+            &doc,
+            self.scroll_line,
+            metrics.rows_for_height(bounds.height),
+            &internal.folded,
+        );
+        let selections = self.state.selections();
+        let cursor_lines: Vec<usize> = selections
+            .iter()
+            .map(|selection| doc.line_of(selection.head.min(doc.text.len())))
+            .collect();
+        let primary_line = doc.line_of(self.state.selection().head.min(doc.text.len()));
+        let find_state = self.state.find_state();
+        let find_matches: &[crate::FindMatch] = if self.show_find_highlights {
+            find_state.matches()
+        } else {
+            &[]
+        };
+        let current_match = if self.show_find_highlights {
+            find_state.current_match().map(|found| found.range.clone())
+        } else {
+            None
+        };
+        let code_right = metrics.code_right(bounds);
+        let text_clip = Rectangle {
+            x: bounds.x + metrics.text_x,
+            y: bounds.y,
+            width: (code_right - bounds.x - metrics.text_x).max(0.0),
+            height: bounds.height,
+        };
+
+        renderer.with_layer(bounds, |renderer| {
+            fill_rect(renderer, bounds, iced_color(theme.background));
+            fill_rect(
+                renderer,
+                Rectangle {
+                    width: metrics.gutter_width,
+                    ..bounds
+                },
+                iced_color(theme.gutter_background),
+            );
+
+            for (row, &line) in rows.iter().enumerate() {
+                let y = bounds.y + metrics.pad_top + row as f32 * metrics.line_height;
+                let range = doc.line_range(line);
+                let line_text = doc.line_text(line);
+                let is_cursor_line = cursor_lines.contains(&line);
+                if is_cursor_line {
+                    fill_rect(
+                        renderer,
+                        Rectangle::new(
+                            Point::new(bounds.x + metrics.gutter_width, y),
+                            Size::new(
+                                (code_right - bounds.x - metrics.gutter_width).max(0.0),
+                                metrics.line_height,
+                            ),
+                        ),
+                        iced_color(theme.current_line),
+                    );
+                }
+
+                let range_rect = |renderer: &mut iced::Renderer,
+                                  start: usize,
+                                  end: usize,
+                                  color: IcedColor,
+                                  extend_eol: bool| {
+                    let start_column = visual_column(line_text, start - range.start);
+                    let mut end_column = visual_column(line_text, end - range.start);
+                    if extend_eol {
+                        end_column += 1;
+                    }
+                    let x = bounds.x
+                        + metrics.text_x
+                        + (start_column as f32 - internal.h_offset as f32) * metrics.char_width;
+                    let width = (end_column - start_column) as f32 * metrics.char_width;
+                    let clipped_x = x.max(text_clip.x);
+                    let clipped_width = (x + width).min(code_right) - clipped_x;
+                    if clipped_width > 0.0 {
+                        fill_rect(
+                            renderer,
+                            Rectangle::new(
+                                Point::new(clipped_x, y),
+                                Size::new(clipped_width, metrics.line_height),
+                            ),
+                            color,
+                        );
+                    }
+                };
+
+                for found in find_matches {
+                    if found.range.start < range.end && range.start < found.range.end {
+                        let is_current = current_match
+                            .as_ref()
+                            .is_some_and(|current| *current == found.range);
+                        let color = if is_current {
+                            iced_color(theme.accent)
+                        } else {
+                            iced_color(blend(theme.background, theme.accent, 0.28))
+                        };
+                        range_rect(
+                            renderer,
+                            found.range.start.max(range.start),
+                            found.range.end.min(range.end),
+                            color,
+                            false,
+                        );
+                    }
+                }
+                for selection in selections {
+                    let selected = selection.range();
+                    if !selected.is_empty()
+                        && selected.start <= range.end
+                        && range.start < selected.end
+                    {
+                        range_rect(
+                            renderer,
+                            selected.start.max(range.start),
+                            selected.end.min(range.end),
+                            iced_color(theme.selection),
+                            selected.end > range.end,
+                        );
+                    }
+                }
+
+                let diagnostic: Option<(DiagnosticSeverity, &str)> = match self.diagnostics {
+                    Some(list) => list
+                        .iter()
+                        .find(|diag| diag.line == line)
+                        .map(|diag| (diag.severity, diag.message.as_str())),
+                    None => self
+                        .state
+                        .diagnostics()
+                        .iter()
+                        .find(|diag| diag.range.start.line as usize == line)
+                        .map(|diag| (diag.severity, diag.message.as_str())),
+                };
+                let git_color = match self.base_lines {
+                    None => theme.gutter_background,
+                    Some(base) => match base.get(line) {
+                        None => theme.accent,
+                        Some(base_line) if base_line != line_text => theme.syntax.number,
+                        Some(_) => theme.gutter_background,
+                    },
+                };
+                fill_rect(
+                    renderer,
+                    Rectangle::new(
+                        Point::new(bounds.x, y),
+                        Size::new(metrics.git_width, metrics.line_height),
+                    ),
+                    iced_color(git_color),
+                );
+                if let Some((severity, _)) = diagnostic {
+                    let diameter = metrics.dot_diameter;
+                    fill_rounded(
+                        renderer,
+                        Rectangle::new(
+                            Point::new(
+                                bounds.x + metrics.dot_center_x - diameter / 2.0,
+                                y + (metrics.line_height - diameter) / 2.0,
+                            ),
+                            Size::new(diameter, diameter),
+                        ),
+                        iced_color(severity_color(severity, theme)),
+                        diameter / 2.0,
+                        iced_color(severity_color(severity, theme)),
+                    );
+                }
+                let number_text = if self.relative_numbers && line != primary_line {
+                    line.abs_diff(primary_line).to_string()
+                } else {
+                    (line + 1).to_string()
+                };
+                draw_text(
+                    renderer,
+                    number_text,
+                    Point::new(
+                        bounds.x + metrics.number_right_x,
+                        y + metrics.line_height / 2.0,
+                    ),
+                    metrics.number_right_x,
+                    metrics.number_font,
+                    metrics.line_height,
+                    ui_font(),
+                    iced_color(if is_cursor_line {
+                        theme.line_number_active
+                    } else {
+                        theme.line_number
+                    }),
+                    text::Alignment::Right,
+                    bounds,
+                );
+                let foldable = doc.folds.iter().any(|fold| fold.start_line == line);
+                if foldable {
+                    draw_text(
+                        renderer,
+                        if internal.folded.contains(&line) {
+                            "▸".to_owned()
+                        } else {
+                            "▾".to_owned()
+                        },
+                        Point::new(
+                            bounds.x + metrics.fold_x + metrics.fold_width / 2.0,
+                            y + metrics.line_height / 2.0,
+                        ),
+                        metrics.fold_width,
+                        metrics.small_font,
+                        metrics.line_height,
+                        ui_font(),
+                        iced_color(theme.syntax.comment),
+                        text::Alignment::Center,
+                        bounds,
+                    );
+                }
+
+                let span_start = doc
+                    .highlights
+                    .partition_point(|span| span.range.end <= range.start);
+                let span_end = doc
+                    .highlights
+                    .partition_point(|span| span.range.start < range.end);
+                let line_spans = &doc.highlights[span_start..span_end.max(span_start)];
+                let mut points = vec![range.start, range.end];
+                for span in line_spans {
+                    points.push(span.range.start.clamp(range.start, range.end));
+                    points.push(span.range.end.clamp(range.start, range.end));
+                }
+                if let Some(current) = &current_match {
+                    if current.start < range.end && range.start < current.end {
+                        points.push(current.start.clamp(range.start, range.end));
+                        points.push(current.end.clamp(range.start, range.end));
+                    }
+                }
+                points.sort_unstable();
+                points.dedup();
+                // Span highlight yang membelah karakter multi-byte
+                // tidak boleh membuat slice teks panik.
+                points.retain(|point| doc.text.is_char_boundary(*point));
+                let mut column = 0_usize;
+                for window in points.windows(2) {
+                    let (start, end) = (window[0], window[1]);
+                    if start >= end {
+                        continue;
+                    }
+                    let segment = &doc.text[start..end];
+                    let (expanded, next_column) = expand_tabs(segment, column);
+                    let span = line_spans
+                        .iter()
+                        .find(|span| span.range.start <= start && start < span.range.end);
+                    let (mut color, bold, italic, underline) = match span {
+                        Some(span) => {
+                            let style = self.state.span_style(span);
+                            (
+                                iced_color(self.state.span_color(span)),
+                                style.bold,
+                                style.italic,
+                                style.underline,
+                            )
+                        }
+                        None => (iced_color(theme.foreground), false, false, false),
+                    };
+                    let in_selection = selections.iter().any(|selection| {
+                        let selected = selection.range();
+                        !selected.is_empty() && selected.start < end && start < selected.end
+                    });
+                    let in_current_match = current_match
+                        .as_ref()
+                        .is_some_and(|current| current.start < end && start < current.end);
+                    if in_current_match && !in_selection {
+                        color = iced_color(if theme.is_dark {
+                            theme.background
+                        } else {
+                            Color::rgb(0xFF, 0xFF, 0xFF)
+                        });
+                    }
+                    let x = bounds.x
+                        + metrics.text_x
+                        + (column as f32 - internal.h_offset as f32) * metrics.char_width;
+                    let width = (next_column - column) as f32 * metrics.char_width;
+                    if x + width >= text_clip.x && x <= code_right {
+                        draw_text(
+                            renderer,
+                            expanded,
+                            Point::new(x, y + metrics.line_height / 2.0),
+                            width.max(metrics.char_width),
+                            metrics.font_size,
+                            metrics.line_height,
+                            mono_font(bold, italic),
+                            color,
+                            text::Alignment::Left,
+                            text_clip,
+                        );
+                        if underline {
+                            let underline_x = x.max(text_clip.x);
+                            fill_rect(
+                                renderer,
+                                Rectangle::new(
+                                    Point::new(underline_x, y + metrics.line_height - 3.0),
+                                    Size::new((x + width).min(code_right) - underline_x, 1.0),
+                                ),
+                                color,
+                            );
+                        }
+                    }
+                    column = next_column;
+                }
+                let line_end_x = bounds.x
+                    + metrics.text_x
+                    + (column as f32 - internal.h_offset as f32) * metrics.char_width;
+                let mut chip_x = line_end_x;
+                let raised = blend(theme.current_line, theme.foreground, 0.07);
+                if internal.folded.contains(&line) && chip_x >= text_clip.x && chip_x < code_right {
+                    chip_x += metrics.dp(6.0);
+                    let chip_width = metrics.dp(10.0) + metrics.small_font * 0.6;
+                    let chip_height = metrics.dp(16.0);
+                    let chip = Rectangle::new(
+                        Point::new(chip_x, y + (metrics.line_height - chip_height) / 2.0),
+                        Size::new(chip_width, chip_height),
+                    );
+                    fill_rounded(
+                        renderer,
+                        chip,
+                        iced_color(raised),
+                        metrics.dp(4.0),
+                        iced_color(theme.border),
+                    );
+                    draw_text(
+                        renderer,
+                        "…".to_owned(),
+                        Point::new(chip_x + chip_width / 2.0, y + metrics.line_height / 2.0),
+                        chip_width,
+                        metrics.small_font,
+                        metrics.line_height,
+                        ui_font(),
+                        iced_color(theme.syntax.comment),
+                        text::Alignment::Center,
+                        text_clip,
+                    );
+                    chip_x += chip_width;
+                }
+                if let Some((severity, diag_message)) =
+                    diagnostic.filter(|_| chip_x >= text_clip.x && chip_x < code_right)
+                {
+                    let message = truncate_chars(diag_message, 28);
+                    let chip_width = metrics.dp(12.0)
+                        + message.chars().count() as f32 * metrics.small_font * 0.55;
+                    let chip_height = metrics.dp(16.0);
+                    chip_x += metrics.dp(10.0);
+                    let chip = Rectangle::new(
+                        Point::new(chip_x, y + (metrics.line_height - chip_height) / 2.0),
+                        Size::new(chip_width, chip_height),
+                    );
+                    let sev = severity_color(severity, theme);
+                    fill_rounded(
+                        renderer,
+                        chip,
+                        iced_color(raised),
+                        metrics.dp(4.0),
+                        iced_color(theme.border),
+                    );
+                    fill_rect(
+                        renderer,
+                        Rectangle::new(chip.position(), Size::new(metrics.dp(2.0), chip_height)),
+                        iced_color(sev),
+                    );
+                    draw_text(
+                        renderer,
+                        message,
+                        Point::new(chip_x + metrics.dp(6.0), y + metrics.line_height / 2.0),
+                        chip_width - metrics.dp(6.0),
+                        metrics.small_font,
+                        metrics.line_height,
+                        ui_font(),
+                        iced_color(sev),
+                        text::Alignment::Left,
+                        text_clip,
+                    );
+                }
+            }
+
+            for selection in selections {
+                let head = selection.head.min(doc.text.len());
+                let line = doc.line_of(head);
+                let Some(row) = rows.iter().position(|row_line| *row_line == line) else {
+                    continue;
+                };
+                let range = doc.line_range(line);
+                let column = visual_column(doc.line_text(line), head.min(range.end) - range.start);
+                let x = bounds.x
+                    + metrics.text_x
+                    + (column as f32 - internal.h_offset as f32) * metrics.char_width;
+                if x < text_clip.x || x > code_right {
+                    continue;
+                }
+                let cursor_height = metrics.font_size + metrics.dp(3.0);
+                let y = bounds.y
+                    + metrics.pad_top
+                    + row as f32 * metrics.line_height
+                    + (metrics.line_height - cursor_height) / 2.0;
+                fill_rect(
+                    renderer,
+                    Rectangle::new(Point::new(x, y), Size::new(metrics.dp(2.0), cursor_height)),
+                    iced_color(theme.cursor),
+                );
+                if selection.head == self.state.selection().head {
+                    if let Some(preedit) = &internal.preedit {
+                        if !preedit.is_empty() {
+                            let width = preedit.chars().count() as f32 * metrics.char_width;
+                            fill_rect(
+                                renderer,
+                                Rectangle::new(Point::new(x, y), Size::new(width, cursor_height)),
+                                iced_color(theme.current_line),
+                            );
+                            draw_text(
+                                renderer,
+                                preedit.clone(),
+                                Point::new(x, y + cursor_height / 2.0),
+                                width,
+                                metrics.font_size,
+                                metrics.line_height,
+                                mono_font(false, false),
+                                iced_color(theme.foreground),
+                                text::Alignment::Left,
+                                text_clip,
+                            );
+                            fill_rect(
+                                renderer,
+                                Rectangle::new(
+                                    Point::new(x, y + cursor_height - 1.0),
+                                    Size::new(width, 1.0),
+                                ),
+                                iced_color(theme.accent),
+                            );
+                        }
+                    }
+                }
+            }
+
+            if metrics.scrollbar_width > 0.0 {
+                let track_x = code_right + metrics.dp(1.0);
+                let track_height = bounds.height;
+                let visible = rows.len().max(1) as f32;
+                let ratio = (visible / total_lines.max(1) as f32).clamp(0.15, 1.0);
+                let thumb_height = (track_height * ratio)
+                    .max(metrics.dp(28.0))
+                    .min(track_height.max(0.0));
+                let position = if total_lines <= 1 {
+                    0.0
+                } else {
+                    (self.scroll_line.min(total_lines - 1) as f32 / (total_lines - 1) as f32)
+                        .clamp(0.0, 1.0)
+                };
+                // Sebanding dengan jarak tempuh thumb, sama seperti
+                // pemetaan klik/seret bilah gulir.
+                let thumb_y = bounds.y + position * (track_height - thumb_height).max(0.0);
+                fill_rounded(
+                    renderer,
+                    Rectangle::new(
+                        Point::new(track_x, thumb_y),
+                        Size::new(metrics.dp(4.0), thumb_height),
+                    ),
+                    iced_color(theme.border),
+                    metrics.dp(999.0),
+                    iced_color(theme.border),
+                );
+            }
+
+            if metrics.minimap_width > 0.0 {
+                let minimap_x = bounds.x + bounds.width - metrics.minimap_width;
+                fill_rect(
+                    renderer,
+                    Rectangle::new(
+                        Point::new(minimap_x, bounds.y),
+                        Size::new(metrics.minimap_width, bounds.height),
+                    ),
+                    iced_color(theme.gutter_background),
+                );
+                fill_rect(
+                    renderer,
+                    Rectangle::new(
+                        Point::new(minimap_x, bounds.y),
+                        Size::new(1.0, bounds.height),
+                    ),
+                    iced_color(theme.border),
+                );
+                // Skala ke seluruh dokumen: dokumen panjang tetap
+                // terwakili penuh dalam maks 60 batang, bukan hanya
+                // 60 baris pertama.
+                let capacity = minimap_capacity(total_lines, bounds.height, &metrics);
+                let visible_count = metrics.rows_for_height(bounds.height);
+                for row in 0..capacity {
+                    let index = (row * total_lines).checked_div(capacity).unwrap_or(0);
+                    let len = doc.line_text(index).chars().count();
+                    let bar_width = (len as f32 * 0.8).clamp(2.0, 36.0) * metrics.dp;
+                    let bar_y = bounds.y + metrics.dp(6.0) + row as f32 * metrics.dp(6.0);
+                    if bar_y > bounds.y + bounds.height {
+                        break;
+                    }
+                    // Redup seperti lama: kursor aksen, terlihat
+                    // foreground separuh, lain komentar sepertiga.
+                    let (color, alpha) = if index == primary_line {
+                        (theme.accent, 0.9)
+                    } else if index >= self.scroll_line && index < self.scroll_line + visible_count
+                    {
+                        (theme.foreground, 0.28)
+                    } else {
+                        (theme.syntax.comment, 0.35)
+                    };
+                    fill_rounded(
+                        renderer,
+                        Rectangle::new(
+                            Point::new(minimap_x + metrics.dp(6.0), bar_y),
+                            Size::new(bar_width, metrics.dp(3.0)),
+                        ),
+                        with_alpha(iced_color(color), alpha),
+                        metrics.dp(2.0),
+                        with_alpha(iced_color(color), alpha),
+                    );
+                }
+            }
+
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds,
+                    border: Border {
+                        color: iced_color(if internal.focused {
+                            theme.accent
+                        } else {
+                            theme.border
+                        }),
+                        width: 1.0,
+                        radius: 0.0.into(),
+                    },
+                    ..renderer::Quad::default()
+                },
+                IcedColor::TRANSPARENT,
+            );
+        });
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, CodeEditorEvent>,
+        _viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let internal = tree.state.downcast_mut::<Internal>();
+        match event {
+            Event::Window(iced::window::Event::Focused) => {
+                internal.window_focused = true;
+            }
+            Event::Window(iced::window::Event::Unfocused) => {
+                internal.window_focused = false;
+                internal.dragging = None;
+                internal.scrollbar_dragging = false;
+            }
+            Event::Window(iced::window::Event::RedrawRequested(_)) => {
+                if internal.focused && internal.window_focused {
+                    let metrics = self.metrics();
+                    let doc = self.document(internal.cache.as_ref());
+                    let head = self.state.selection().head.min(doc.text.len());
+                    let line = doc.line_of(head);
+                    let cursor_rect = match self.row_of_line(&doc, internal, bounds, line) {
+                        Some(row) => {
+                            let range = doc.line_range(line);
+                            let column = visual_column(
+                                doc.line_text(line),
+                                head.min(range.end) - range.start,
+                            );
+                            Rectangle::new(
+                                Point::new(
+                                    bounds.x
+                                        + metrics.text_x
+                                        + (column as f32 - internal.h_offset as f32)
+                                            * metrics.char_width,
+                                    bounds.y + metrics.pad_top + row as f32 * metrics.line_height,
+                                ),
+                                Size::new(metrics.char_width, metrics.line_height),
+                            )
+                        }
+                        None => bounds,
+                    };
+                    shell.request_input_method(&InputMethod::Enabled {
+                        cursor: cursor_rect,
+                        purpose: input_method::Purpose::Normal,
+                        preedit: internal
+                            .preedit
+                            .as_ref()
+                            .map(|content| input_method::Preedit {
+                                content: content.clone(),
+                                selection: None,
+                                text_size: Some(Pixels(metrics.font_size)),
+                            }),
+                    });
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let Some(point) = cursor.position() else {
+                    return;
+                };
+                if !bounds.contains(point) {
+                    internal.focused = false;
+                    internal.dragging = None;
+                    return;
+                }
+                let metrics = self.metrics();
+                let rel_x = point.x - bounds.x;
+                if metrics.minimap_width > 0.0 && rel_x >= bounds.width - metrics.minimap_width {
+                    internal.focused = true;
+                    let doc = self.document(internal.cache.as_ref());
+                    let total = doc.line_count();
+                    let capacity = minimap_capacity(total, bounds.height, &metrics).max(1);
+                    let row = (((point.y - bounds.y - metrics.dp(6.0)) / metrics.dp(6.0))
+                        .floor()
+                        .max(0.0) as usize)
+                        .min(capacity - 1);
+                    // Balikkan skala gambar minimap ke baris dokumen;
+                    // klik di bawah batang terakhir tidak melompat
+                    // melewati akhir dokumen.
+                    let index = row * total / capacity;
+                    let target = index.saturating_sub(5).min(total.saturating_sub(1));
+                    if target != self.scroll_line {
+                        shell.publish(CodeEditorEvent::Scroll(
+                            target as f32 - self.scroll_line as f32,
+                        ));
+                    }
+                    shell.capture_event();
+                    shell.request_redraw();
+                    return;
+                }
+                if metrics.scrollbar_width > 0.0
+                    && rel_x >= bounds.width - metrics.minimap_width - metrics.scrollbar_width
+                {
+                    // Klik/seret bilah gulir melompat sebanding posisi
+                    // klik, bukan tombol mati.
+                    internal.focused = true;
+                    internal.scrollbar_dragging = true;
+                    let doc = self.document(internal.cache.as_ref());
+                    let target = scrollbar_target(bounds, doc.line_count(), point.y);
+                    if target != self.scroll_line {
+                        shell.publish(CodeEditorEvent::Scroll(
+                            target as f32 - self.scroll_line as f32,
+                        ));
+                    }
+                    shell.capture_event();
+                    shell.request_redraw();
+                    return;
+                }
+                let doc = self.document(internal.cache.as_ref());
+                let (line, offset) = self.offset_at(&doc, internal, bounds, point);
+                let fold_range = doc
+                    .folds
+                    .iter()
+                    .find(|fold| fold.start_line == line)
+                    .cloned();
+                let word_bounds = word_range_at(&doc, offset);
+                let line_bounds = line_selection_bounds(&doc, offset);
+                // Klik di area kosong bawah baris terakhir tidak
+                // boleh melipat baris terakhir yang dijepit offset_at.
+                let drawn_rows = visible_rows(
+                    &doc,
+                    self.scroll_line,
+                    metrics.rows_for_height(bounds.height),
+                    &internal.folded,
+                )
+                .len();
+                let rel_y = point.y - bounds.y - metrics.pad_top;
+                let on_drawn_row = rel_y >= 0.0 && rel_y < drawn_rows as f32 * metrics.line_height;
+                let fold_line_end = doc.line_range(line).end;
+                let cursor_line = doc.line_of(self.state.selection().head.min(doc.text.len()));
+                drop(doc);
+                if fold_range.is_some()
+                    && on_drawn_row
+                    && rel_x >= metrics.fold_x
+                    && rel_x < metrics.fold_x + metrics.fold_width
+                {
+                    let folding = !internal.folded.remove(&line);
+                    if folding {
+                        internal.folded.insert(line);
+                        // Kursor di dalam wilayah yang dilipat pindah
+                        // ke akhir baris kepala agar tidak hilang.
+                        if let Some(range) = &fold_range {
+                            if cursor_line > line && cursor_line <= range.end_line {
+                                shell.publish(CodeEditorEvent::SetSelection(Selection::cursor(
+                                    fold_line_end,
+                                )));
+                            }
+                        }
+                    }
+                    shell.publish(CodeEditorEvent::Action(Action::ToggleFold { line }));
+                    shell.capture_event();
+                    shell.request_redraw();
+                    return;
+                }
+                internal.focused = true;
+                let now = Instant::now();
+                let click_count = match internal.last_click {
+                    Some((last_time, last_point, count))
+                        if now.duration_since(last_time).as_millis() < 400
+                            && point.distance(last_point) < 5.0 =>
+                    {
+                        // Klik keempat mulai lagi dari satu, bukan
+                        // selamanya memilih baris.
+                        if count >= 3 {
+                            1
+                        } else {
+                            count + 1
+                        }
+                    }
+                    _ => 1,
+                };
+                internal.last_click = Some((now, point, click_count));
+                match click_count {
+                    3 => {
+                        let (start, end) = line_bounds;
+                        shell.publish(CodeEditorEvent::SetSelection(Selection::new(start, end)));
+                        internal.dragging = Some(DragMode::Line {
+                            anchor_start: start,
+                            anchor_end: end,
+                        });
+                    }
+                    2 => {
+                        let (start, end) = word_bounds;
+                        shell.publish(CodeEditorEvent::SetSelection(Selection::new(start, end)));
+                        internal.dragging = Some(DragMode::Word {
+                            anchor_start: start,
+                            anchor_end: end,
+                        });
+                    }
+                    _ => {
+                        if internal.modifiers.shift() {
+                            let anchor = self.state.selection().anchor;
+                            shell.publish(CodeEditorEvent::SetSelection(Selection::new(
+                                anchor, offset,
+                            )));
+                            internal.dragging = Some(DragMode::Char { anchor });
+                        } else {
+                            shell.publish(CodeEditorEvent::SetSelection(Selection::cursor(offset)));
+                            internal.dragging = Some(DragMode::Char { anchor: offset });
+                        }
+                    }
+                }
+                shell.capture_event();
+                shell.request_redraw();
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                let was_dragging = internal.dragging.take().is_some();
+                let was_scrollbar = std::mem::take(&mut internal.scrollbar_dragging);
+                if was_dragging || was_scrollbar {
+                    shell.capture_event();
+                }
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                if internal.scrollbar_dragging {
+                    let doc = self.document(internal.cache.as_ref());
+                    let target = scrollbar_target(bounds, doc.line_count(), position.y);
+                    if target != self.scroll_line {
+                        shell.publish(CodeEditorEvent::Scroll(
+                            target as f32 - self.scroll_line as f32,
+                        ));
+                    }
+                    shell.capture_event();
+                    shell.request_redraw();
+                    return;
+                }
+                let Some(mode) = internal.dragging else {
+                    return;
+                };
+                let metrics = self.metrics();
+                if position.y < bounds.y + metrics.pad_top {
+                    shell.publish(CodeEditorEvent::Scroll(-1.0));
+                } else if position.y > bounds.y + bounds.height - metrics.pad_top {
+                    shell.publish(CodeEditorEvent::Scroll(1.0));
+                }
+                let doc = self.document(internal.cache.as_ref());
+                let (_, offset) = self.offset_at(&doc, internal, bounds, *position);
+                let next = match mode {
+                    DragMode::Char { anchor } => Selection::new(anchor, offset),
+                    DragMode::Word {
+                        anchor_start,
+                        anchor_end,
+                    } => {
+                        let (word_start, word_end) = word_range_at(&doc, offset);
+                        if offset >= anchor_start {
+                            Selection::new(anchor_start, word_end.max(anchor_end))
+                        } else {
+                            Selection::new(anchor_end, word_start.min(anchor_start))
+                        }
+                    }
+                    DragMode::Line {
+                        anchor_start,
+                        anchor_end,
+                    } => {
+                        let (line_start, line_end) = line_selection_bounds(&doc, offset);
+                        if offset >= anchor_start {
+                            Selection::new(anchor_start, line_end.max(anchor_end))
+                        } else {
+                            Selection::new(anchor_end, line_start.min(anchor_start))
+                        }
+                    }
+                };
+                if next != self.state.selection() {
+                    shell.publish(CodeEditorEvent::SetSelection(next));
+                }
+                shell.capture_event();
+                shell.request_redraw();
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                if !cursor.is_over(bounds) {
+                    return;
+                }
+                // Akumulasi pecahan: roda trackpad mengirim delta
+                // kecil yang hilang bila langsung dibulatkan.
+                let (delta_x, delta_y) = match delta {
+                    mouse::ScrollDelta::Lines { x, y } => (*x * 3.0, -*y * 3.0),
+                    mouse::ScrollDelta::Pixels { x, y } => (*x / 20.0, -*y / 20.0),
+                };
+                if delta_x != 0.0 || delta_y != 0.0 {
+                    if internal.modifiers.shift() {
+                        let raw = if delta_y != 0.0 { delta_y } else { delta_x };
+                        internal.h_wheel_accum += raw * 4.0;
+                        let whole = internal.h_wheel_accum.trunc();
+                        if whole != 0.0 {
+                            internal.h_wheel_accum -= whole;
+                            internal.h_offset =
+                                internal.h_offset.saturating_add_signed(whole as isize);
+                        }
+                    } else if delta_y != 0.0 {
+                        internal.wheel_accum += delta_y;
+                        let whole = internal.wheel_accum.trunc();
+                        if whole != 0.0 {
+                            internal.wheel_accum -= whole;
+                            shell.publish(CodeEditorEvent::Scroll(whole));
+                        }
+                    }
+                    shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            Event::Keyboard(KeyboardEvent::ModifiersChanged(modifiers)) => {
+                internal.modifiers = *modifiers;
+            }
+            Event::Keyboard(KeyboardEvent::KeyPressed {
+                key,
+                modified_key,
+                physical_key,
+                modifiers,
+                text,
+                ..
+            }) => {
+                internal.modifiers = *modifiers;
+                if internal.focused {
+                    self.handle_key(
+                        internal,
+                        key,
+                        modified_key,
+                        *physical_key,
+                        *modifiers,
+                        text.as_deref(),
+                        clipboard,
+                        shell,
+                    );
+                }
+            }
+            Event::InputMethod(input_method::Event::Preedit(content, _)) => {
+                if internal.focused {
+                    internal.preedit = if content.is_empty() {
+                        None
+                    } else {
+                        Some(content.clone())
+                    };
+                    shell.request_redraw();
+                }
+            }
+            Event::InputMethod(input_method::Event::Commit(content))
+                if internal.focused && !content.is_empty() =>
+            {
+                internal.preedit = None;
+                shell.publish(CodeEditorEvent::Action(Action::Insert(
+                    content.replace("\r\n", "\n"),
+                )));
+                shell.capture_event();
+                shell.request_redraw();
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        let bounds = layout.bounds();
+        let Some(point) = cursor.position_over(bounds) else {
+            return mouse::Interaction::None;
+        };
+        let internal = tree.state.downcast_ref::<Internal>();
+        let metrics = self.metrics();
+        let rel_x = point.x - bounds.x;
+        if rel_x >= bounds.width - metrics.minimap_width - metrics.scrollbar_width
+            && (metrics.minimap_width > 0.0 || metrics.scrollbar_width > 0.0)
+        {
+            return mouse::Interaction::Pointer;
+        }
+        if rel_x >= metrics.fold_x && rel_x < metrics.fold_x + metrics.fold_width {
+            let doc = self.document(internal.cache.as_ref());
+            let (line, _) = self.offset_at(&doc, internal, bounds, point);
+            let drawn_rows = visible_rows(
+                &doc,
+                self.scroll_line,
+                metrics.rows_for_height(bounds.height),
+                &internal.folded,
+            )
+            .len();
+            let rel_y = point.y - bounds.y - metrics.pad_top;
+            if rel_y >= 0.0
+                && rel_y < drawn_rows as f32 * metrics.line_height
+                && doc.folds.iter().any(|fold| fold.start_line == line)
+            {
+                return mouse::Interaction::Pointer;
+            }
+        }
+        mouse::Interaction::Text
+    }
+}
+
+fn publish_action(shell: &mut Shell<'_, CodeEditorEvent>, action: Action) {
+    shell.publish(CodeEditorEvent::Action(action));
+    shell.capture_event();
+    shell.request_redraw();
+}
+
+fn to_key_event(key: &Key, modifiers: IcedModifiers, latin: Option<char>) -> Option<KeyEvent> {
+    let command = modifiers.control() || modifiers.logo();
+    let code = match key.as_ref() {
+        Key::Named(key::Named::ArrowLeft) => KeyCode::Left,
+        Key::Named(key::Named::ArrowRight) => KeyCode::Right,
+        Key::Named(key::Named::ArrowUp) => KeyCode::Up,
+        Key::Named(key::Named::ArrowDown) => KeyCode::Down,
+        Key::Named(key::Named::Home) => KeyCode::Home,
+        Key::Named(key::Named::End) => KeyCode::End,
+        Key::Named(key::Named::PageUp) => KeyCode::PageUp,
+        Key::Named(key::Named::PageDown) => KeyCode::PageDown,
+        Key::Named(key::Named::Backspace) => KeyCode::Backspace,
+        Key::Named(key::Named::Delete) => KeyCode::Delete,
+        Key::Named(key::Named::Enter) => KeyCode::Enter,
+        Key::Named(key::Named::Tab) => KeyCode::Tab,
+        Key::Named(key::Named::Escape) => KeyCode::Escape,
+        Key::Named(key::Named::Space) => KeyCode::Char(' '),
+        Key::Character(text) => {
+            // Pintasan perintah memakai huruf Latin tombol fisik agar
+            // Ctrl+Z/Y/A tetap bekerja pada tata letak non-Latin.
+            if command {
+                if let Some(ch) = latin {
+                    return Some(KeyEvent::new(
+                        KeyCode::Char(ch),
+                        Modifiers {
+                            ctrl: true,
+                            shift: modifiers.shift(),
+                            alt: modifiers.alt(),
+                            meta: false,
+                        },
+                    ));
+                }
+            }
+            let mut chars = text.chars();
+            let ch = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            KeyCode::Char(if command { ch.to_ascii_lowercase() } else { ch })
+        }
+        _ => return None,
+    };
+    Some(KeyEvent::new(
+        code,
+        Modifiers {
+            ctrl: command,
+            shift: modifiers.shift(),
+            alt: modifiers.alt(),
+            meta: false,
+        },
+    ))
+}
+
+impl CodeEditor<'_> {
+    #[allow(clippy::too_many_arguments)]
+    fn handle_key(
+        &self,
+        internal: &mut Internal,
+        key: &Key,
+        _modified_key: &Key,
+        physical_key: key::Physical,
+        modifiers: IcedModifiers,
+        text: Option<&str>,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, CodeEditorEvent>,
+    ) {
+        let command = modifiers.control() || modifiers.logo();
+        let shift = modifiers.shift();
+
+        // Popup penyelesaian aplikasi mengambil alih tombol navigasi;
+        // tanpa ini ↑/↓ menggerakkan kursor dan Enter menyisipkan
+        // baris baru di belakang popup.
+        if self.completion_mode && !command {
+            let completion_key = match key.as_ref() {
+                Key::Named(key::Named::ArrowUp) => Some(CompletionKey::Previous),
+                Key::Named(key::Named::ArrowDown) => Some(CompletionKey::Next),
+                Key::Named(key::Named::Enter | key::Named::Tab) => Some(CompletionKey::Accept),
+                Key::Named(key::Named::Escape) => Some(CompletionKey::Dismiss),
+                _ => None,
+            };
+            if let Some(completion_key) = completion_key {
+                shell.publish(CodeEditorEvent::CompletionKey(completion_key));
+                shell.capture_event();
+                shell.request_redraw();
+                return;
+            }
+        }
+
+        if command && modifiers.alt() {
+            let latin = key.to_latin(physical_key).map(|ch| ch.to_ascii_lowercase());
+            if let Some(action) =
+                to_key_event(key, modifiers, latin).and_then(|event| self.keymap.resolve(event))
+            {
+                publish_action(shell, action);
+            } else if let Some(text) =
+                text.filter(|text| !text.is_empty() && text.chars().all(|ch| !ch.is_control()))
+            {
+                // AltGr pada banyak tata letak = Ctrl+Alt dan
+                // menghasilkan karakter tercetak (mis. @); jangan
+                // telan karakter itu.
+                publish_action(shell, Action::Insert(text.to_owned()));
+            }
+            return;
+        }
+
+        if command {
+            let latin = key.to_latin(physical_key).map(|ch| ch.to_ascii_lowercase());
+            match latin {
+                Some('c') => {
+                    self.copy_editor(internal, false, clipboard, shell);
+                    return;
+                }
+                Some('x') => {
+                    self.copy_editor(internal, true, clipboard, shell);
+                    return;
+                }
+                Some('v') => {
+                    if let Some(contents) = clipboard.read(clipboard::Kind::Standard) {
+                        let normalized = contents.replace("\r\n", "\n");
+                        if !normalized.is_empty() {
+                            shell.publish(CodeEditorEvent::Action(Action::Insert(normalized)));
+                        }
+                    }
+                    shell.capture_event();
+                    shell.request_redraw();
+                    return;
+                }
+                Some('d') if shift => {
+                    self.duplicate_current_line(internal, shell);
+                    return;
+                }
+                Some('k') if shift => {
+                    self.delete_current_line(internal, shell);
+                    return;
+                }
+                Some('s' | 'f' | 'h') => return,
+                _ => {}
+            }
+            if matches!(key.as_ref(), Key::Named(key::Named::Space)) {
+                return;
+            }
+            if let Some(action) =
+                to_key_event(key, modifiers, latin).and_then(|event| self.keymap.resolve(event))
+            {
+                publish_action(shell, action);
+            } else if matches!(key.as_ref(), Key::Named(key::Named::Home | key::Named::End)) {
+                publish_action(
+                    shell,
+                    if matches!(key.as_ref(), Key::Named(key::Named::Home)) {
+                        Action::MoveDocumentStart { extend: shift }
+                    } else {
+                        Action::MoveDocumentEnd { extend: shift }
+                    },
+                );
+            }
+            return;
+        }
+
+        match key.as_ref() {
+            Key::Named(key::Named::PageUp) => {
+                for _ in 0..12 {
+                    shell.publish(CodeEditorEvent::Action(Action::MoveUp { extend: shift }));
+                }
+                shell.capture_event();
+                shell.request_redraw();
+                return;
+            }
+            Key::Named(key::Named::PageDown) => {
+                for _ in 0..12 {
+                    shell.publish(CodeEditorEvent::Action(Action::MoveDown { extend: shift }));
+                }
+                shell.capture_event();
+                shell.request_redraw();
+                return;
+            }
+            Key::Named(key::Named::Home) => {
+                self.smart_home(internal, shift, shell);
+                return;
+            }
+            Key::Named(key::Named::Tab) => {
+                self.indent_or_outdent(internal, shift, shell);
+                return;
+            }
+            Key::Named(key::Named::Escape) => {
+                if self.state.cursor_count() > 1 {
+                    publish_action(shell, Action::RemoveSecondaryCursors);
+                } else {
+                    // Lepas fokus, tetapi jangan tangkap: aplikasi
+                    // tetap menerima Escape untuk menutup
+                    // modal/pencarian/popup-nya.
+                    internal.focused = false;
+                    internal.preedit = None;
+                    shell.request_redraw();
+                }
+                return;
+            }
+            Key::Named(
+                key::Named::ArrowLeft
+                | key::Named::ArrowRight
+                | key::Named::ArrowUp
+                | key::Named::ArrowDown
+                | key::Named::End
+                | key::Named::Backspace
+                | key::Named::Delete
+                | key::Named::Enter,
+            ) => {
+                let extendable = matches!(
+                    key.as_ref(),
+                    Key::Named(
+                        key::Named::ArrowLeft
+                            | key::Named::ArrowRight
+                            | key::Named::ArrowUp
+                            | key::Named::ArrowDown
+                            | key::Named::End
+                    )
+                );
+                let plain_modifiers = if shift && extendable {
+                    IcedModifiers::SHIFT
+                } else {
+                    IcedModifiers::empty()
+                };
+                if let Some(action) = to_key_event(key, modifiers, None)
+                    .and_then(|event| self.keymap.resolve(event))
+                    .or_else(|| {
+                        to_key_event(key, plain_modifiers, None)
+                            .and_then(|event| self.keymap.resolve(event))
+                    })
+                {
+                    publish_action(shell, action);
+                }
+                return;
+            }
+            _ => {}
+        }
+
+        if let Some(text) =
+            text.filter(|text| !text.is_empty() && text.chars().all(|ch| !ch.is_control()))
+        {
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(ch), None) => publish_action(shell, Action::InsertChar(ch)),
+                _ => publish_action(shell, Action::Insert(text.to_owned())),
+            }
+            return;
+        }
+        if let Some(action) =
+            to_key_event(key, modifiers, None).and_then(|event| self.keymap.resolve(event))
+        {
+            publish_action(shell, action);
+        }
+    }
+
+    fn copy_editor(
+        &self,
+        internal: &Internal,
+        cut: bool,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, CodeEditorEvent>,
+    ) {
+        let doc = self.document(internal.cache.as_ref());
+        let selection = self.state.selection();
+        if selection.is_empty() {
+            let line = doc.line_of(selection.head.min(doc.text.len()));
+            let text = format!("{}\n", doc.line_text(line));
+            clipboard.write(clipboard::Kind::Standard, text);
+            if cut {
+                self.delete_current_line(internal, shell);
+                return;
+            }
+        } else {
+            let range = selection.range();
+            let mut start = range.start.min(doc.text.len());
+            while start > 0 && !doc.text.is_char_boundary(start) {
+                start -= 1;
+            }
+            let mut end = range.end.min(doc.text.len());
+            while end < doc.text.len() && !doc.text.is_char_boundary(end) {
+                end += 1;
+            }
+            let text = doc.text[start..end].to_owned();
+            clipboard.write(clipboard::Kind::Standard, text);
+            if cut {
+                publish_action(shell, Action::DeleteBackward);
+                return;
+            }
+        }
+        shell.capture_event();
+        shell.request_redraw();
+    }
+
+    fn smart_home(
+        &self,
+        internal: &Internal,
+        extend: bool,
+        shell: &mut Shell<'_, CodeEditorEvent>,
+    ) {
+        let doc = self.document(internal.cache.as_ref());
+        let selection = self.state.selection();
+        let line = doc.line_of(selection.head.min(doc.text.len()));
+        let range = doc.line_range(line);
+        let line_text = doc.line_text(line);
+        let indent_bytes = line_text.len() - line_text.trim_start().len();
+        let first_non_ws = range.start + indent_bytes;
+        let target = if selection.head == first_non_ws || indent_bytes == line_text.len() {
+            range.start
+        } else {
+            first_non_ws
+        };
+        let next = if extend {
+            selection.extend_to(target)
+        } else {
+            Selection::cursor(target)
+        };
+        shell.publish(CodeEditorEvent::SetSelection(next));
+        shell.capture_event();
+        shell.request_redraw();
+    }
+
+    fn indent_or_outdent(
+        &self,
+        internal: &Internal,
+        outdent: bool,
+        shell: &mut Shell<'_, CodeEditorEvent>,
+    ) {
+        let selection = self.state.selection();
+        if !outdent && selection.is_empty() {
+            publish_action(shell, Action::Insert("    ".to_owned()));
+            return;
+        }
+        let doc = self.document(internal.cache.as_ref());
+        let range = selection.range();
+        let start_line = doc.line_of(range.start.min(doc.text.len()));
+        let mut end_line = doc.line_of(range.end.min(doc.text.len()));
+        if range.end > range.start
+            && end_line > start_line
+            && range.end == doc.line_range(end_line).start
+        {
+            end_line -= 1;
+        }
+        let mut updated = Vec::new();
+        let mut deltas: Vec<(usize, isize)> = Vec::new();
+        for line in start_line..=end_line {
+            let text = doc.line_text(line);
+            let line_start = doc.line_range(line).start;
+            if outdent {
+                // Satu tab sama dengan satu tingkat indentasi.
+                let remove = if text.starts_with('\t') {
+                    1
+                } else {
+                    text.chars().take(4).take_while(|&ch| ch == ' ').count()
+                };
+                deltas.push((line_start, -(remove as isize)));
+                updated.push(text[remove..].to_owned());
+            } else {
+                deltas.push((line_start, 4));
+                updated.push(format!("    {text}"));
+            }
+        }
+        let start = doc.line_range(start_line).start;
+        let end = doc.line_range(end_line).end;
+        shell.publish(CodeEditorEvent::SetSelection(Selection::new(start, end)));
+        publish_action(shell, Action::Insert(updated.join("\n")));
+        // Petakan pilihan lama ke teks baru agar indent/outdent tidak
+        // membuang pilihan dan kolom kursor pengguna.
+        let map_offset = |offset: usize| {
+            let mut shift_before = 0isize;
+            for (line_start, delta) in &deltas {
+                if offset <= *line_start {
+                    break;
+                }
+                let next_start = deltas
+                    .iter()
+                    .find(|(start, _)| start > line_start)
+                    .map(|(start, _)| *start);
+                if next_start.is_none_or(|next| offset < next) {
+                    // Di baris ini: geser penuh, tetapi jangan
+                    // melewati awal baris baru saat outdent.
+                    let mapped = (offset as isize + shift_before + delta)
+                        .max(*line_start as isize + shift_before);
+                    return mapped.max(0) as usize;
+                }
+                shift_before += delta;
+            }
+            (offset as isize + shift_before).max(0) as usize
+        };
+        shell.publish(CodeEditorEvent::SetSelection(Selection::new(
+            map_offset(selection.anchor),
+            map_offset(selection.head),
+        )));
+    }
+
+    fn duplicate_current_line(&self, internal: &Internal, shell: &mut Shell<'_, CodeEditorEvent>) {
+        let doc = self.document(internal.cache.as_ref());
+        let line = doc.line_of(self.state.selection().head.min(doc.text.len()));
+        let range = doc.line_range(line);
+        let text = doc.line_text(line).to_owned();
+        shell.publish(CodeEditorEvent::SetSelection(Selection::cursor(range.end)));
+        publish_action(shell, Action::Insert(format!("\n{text}")));
+    }
+
+    fn delete_current_line(&self, internal: &Internal, shell: &mut Shell<'_, CodeEditorEvent>) {
+        let doc = self.document(internal.cache.as_ref());
+        let line = doc.line_of(self.state.selection().head.min(doc.text.len()));
+        let range = doc.line_range(line);
+        let len = doc.text.len();
+        let delete_range = if line + 1 < doc.line_count() {
+            range.start..(range.end + 1).min(len)
+        } else if line > 0 {
+            range.start.saturating_sub(1)..range.end
+        } else {
+            range
+        };
+        shell.publish(CodeEditorEvent::SetSelection(Selection::new(
+            delete_range.start,
+            delete_range.end,
+        )));
+        publish_action(shell, Action::DeleteBackward);
+    }
+}

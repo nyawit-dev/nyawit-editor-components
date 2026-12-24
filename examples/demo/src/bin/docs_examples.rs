@@ -151,6 +151,9 @@ fn contoh_label() {
     };
     assert_eq!(judul.text, "Nyawit Editor");
     assert!(catatan.muted);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = judul.view(&theme);
 }
 
 fn contoh_icon() {
@@ -164,12 +167,18 @@ fn contoh_icon() {
     };
     assert_eq!(ikon_cari.name, "search");
     assert_eq!(ikon_peringatan.size, Size::Small);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = ikon_cari.view(&theme);
 }
 
 fn contoh_divider() {
     let pemisah_datar = Divider::horizontal();
     let pemisah_tegak = Divider::vertical();
     assert_ne!(pemisah_datar, pemisah_tegak);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = pemisah_datar.view(&theme);
 }
 
 fn contoh_avatar() {
@@ -177,6 +186,9 @@ fn contoh_avatar() {
     let adi = Avatar::new("Adi");
     assert_eq!(sari.initials(), "SK");
     assert_eq!(adi.initials(), "A");
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = sari.view(&theme);
 }
 
 fn contoh_chip() {
@@ -187,6 +199,9 @@ fn contoh_chip() {
     };
     assert_eq!(tag.label, "Rust 2024");
     assert!(tag.removable);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = tag.view(&theme);
 }
 
 // --- Kontrol ---
@@ -211,6 +226,8 @@ fn contoh_button() {
     assert!(permukaan.style(&theme, ButtonState::Normal).shadow);
     assert_eq!(unggah.height(), 44.0);
     assert!(!nonaktif.is_enabled());
+    // Tampilan iced native:
+    let _element = simpan.view(&theme);
 }
 
 fn contoh_icon_button() {
@@ -222,6 +239,9 @@ fn contoh_icon_button() {
     };
     assert_eq!(tombol.icon, "search");
     assert_eq!(tombol.tooltip.as_deref(), Some("Cari di berkas (Ctrl+F)"));
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = tombol.view(&theme);
 }
 
 fn contoh_toggle() {
@@ -237,6 +257,9 @@ fn contoh_toggle() {
         disabled: true,
     };
     assert!(terkunci.disabled);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = simpan_otomatis.view(&theme);
 }
 
 fn contoh_switch() {
@@ -246,6 +269,9 @@ fn contoh_switch() {
     };
     mode_terang.flip();
     assert!(mode_terang.on);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = mode_terang.view(&theme);
 }
 
 fn contoh_checkbox() {
@@ -262,6 +288,9 @@ fn contoh_checkbox() {
 
     pilih_semua.set_indeterminate();
     assert!(pilih_semua.indeterminate);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = pilih_semua.view(&theme);
 }
 
 fn contoh_tooltip() {
@@ -270,6 +299,9 @@ fn contoh_tooltip() {
         delay_ms: 400,
     };
     assert_eq!(tip.delay_ms, 400);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = tip.view(&theme);
 }
 
 // --- Navigasi ---
@@ -282,6 +314,9 @@ fn contoh_tab() {
     };
     assert!(tab.dirty);
     assert!(tab.closable);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = tab.view(&theme);
 }
 
 fn contoh_tab_bar() {
@@ -303,6 +338,9 @@ fn contoh_tab_bar() {
     assert_eq!(bar.active, 2);
     bar.close(1);
     assert_eq!(bar.tabs.len(), 2);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = bar.view(&theme);
 }
 
 fn contoh_list() {
@@ -318,6 +356,9 @@ fn contoh_list() {
     assert_eq!(daftar.select_highlighted(), Some(1));
     daftar.select(2);
     assert_eq!(daftar.highlighted, Some(2));
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = daftar.view(&theme);
 }
 
 fn contoh_tree_view() {
@@ -331,6 +372,9 @@ fn contoh_tree_view() {
     assert_eq!(entri.len(), 3);
     akar.toggle_visible_at(0);
     assert_eq!(akar.visible_count(), 1);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = akar.view(&theme);
 }
 
 fn contoh_scrollbar() {
@@ -344,6 +388,9 @@ fn contoh_scrollbar() {
     gulir.scroll_by(0.15);
     assert!((gulir.position - 0.40).abs() < 1e-4);
     assert!((gulir.thumb_size(200.0) - 50.0).abs() < 1e-4);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = gulir.view(&theme);
 }
 
 fn contoh_breadcrumb() {
@@ -355,6 +402,9 @@ fn contoh_breadcrumb() {
     );
     jalur.navigate_to(2);
     assert_eq!(jalur.path_text(), "nyawit / crates / editor");
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = jalur.view(&theme);
 }
 
 fn contoh_pagination() {
@@ -365,6 +415,9 @@ fn contoh_pagination() {
     assert!(paginasi.item_range().is_some());
     paginasi.handle_key(Key::Left);
     assert_eq!(paginasi.page, 2);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = paginasi.view(&theme);
 }
 
 fn contoh_segmented_control() {
@@ -373,6 +426,9 @@ fn contoh_segmented_control() {
     assert_eq!(segmen.selected, Some(1));
     segmen.handle_key(Key::Right);
     assert_eq!(segmen.selected, Some(2));
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = segmen.view(&theme);
 }
 
 // --- Overlay ---
@@ -397,6 +453,9 @@ fn contoh_dropdown() {
     );
     menu.dismiss();
     assert!(!menu.open);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = menu.view(&theme);
 }
 
 fn contoh_context_menu() {
@@ -416,6 +475,9 @@ fn contoh_context_menu() {
         menu.highlighted_item().map(|i| i.label.as_str()),
         Some("Potong")
     );
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = menu.view(&theme);
 }
 
 fn contoh_popover() {
@@ -426,6 +488,9 @@ fn contoh_popover() {
     };
     assert!(pop.open);
     assert_eq!(pop.title.as_deref(), Some("Pintasan Editor"));
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = pop.view(&theme);
 }
 
 fn contoh_modal() {
@@ -438,6 +503,9 @@ fn contoh_modal() {
     assert!(modal.open);
     modal.dismiss();
     assert!(!modal.open);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = modal.view(&theme);
 }
 
 fn contoh_notification() {
@@ -449,6 +517,9 @@ fn contoh_notification() {
     };
     assert_eq!(notif.tone, Tone::Success);
     assert_eq!(notif.timeout_ms, Some(3_000));
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = notif.view(&theme);
 }
 
 fn contoh_banner() {
@@ -460,6 +531,9 @@ fn contoh_banner() {
     };
     banner.dismiss();
     assert!(banner.dismissed);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = banner.view(&theme);
 }
 
 fn contoh_callout() {
@@ -469,6 +543,9 @@ fn contoh_callout() {
         tone: Tone::Accent,
     };
     assert_eq!(callout.tone, Tone::Accent);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = callout.view(&theme);
 }
 
 // --- Data & Input ---
@@ -487,6 +564,9 @@ fn contoh_data_table() {
     tabel.sort_by(0);
     assert_eq!(tabel.rows[0][0], "Cargo.toml");
     assert_eq!(tabel.sort_column, Some(0));
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = tabel.view(&theme);
 }
 
 fn contoh_text_field() {
@@ -503,6 +583,9 @@ fn contoh_text_field() {
     assert_eq!(input.display(), "•••••••••••");
     input.clear();
     assert_eq!(input.value, "");
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = input.view(&theme);
 }
 
 fn contoh_progress_bar() {
@@ -511,6 +594,9 @@ fn contoh_progress_bar() {
     assert_eq!(prog.percent_text(), "70%");
     prog.complete();
     assert_eq!(prog.percent_text(), "100%");
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = prog.view(&theme);
 }
 
 fn contoh_spinner() {
@@ -522,6 +608,9 @@ fn contoh_spinner() {
     assert!(spin.fraction() > 0.0);
     spin.stop();
     assert!(!spin.running);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = spin.view(&theme);
 }
 
 fn contoh_slider() {
@@ -530,6 +619,9 @@ fn contoh_slider() {
     assert!((ukuran_font.value - 15.0).abs() < 1e-6);
     ukuran_font.handle_key(Key::Home);
     assert!((ukuran_font.value - 10.0).abs() < 1e-6);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = ukuran_font.view(&theme);
 }
 
 fn contoh_radio_group() {
@@ -538,6 +630,9 @@ fn contoh_radio_group() {
     assert_eq!(pilih_tema.selected_value(), Some("Hutan Siang"));
     pilih_tema.handle_key(Key::Down);
     assert_eq!(pilih_tema.selected, Some(2));
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = pilih_tema.view(&theme);
 }
 
 fn contoh_accordion() {
@@ -556,6 +651,9 @@ fn contoh_accordion() {
     akordeon.allow_multiple = true;
     akordeon.expand_all();
     assert!(akordeon.items.iter().all(|s| s.expanded));
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = akordeon.view(&theme);
 }
 
 fn contoh_splitter() {
@@ -565,6 +663,9 @@ fn contoh_splitter() {
     assert!(kiri > kanan);
     pemisah.nudge(0.05);
     assert!((pemisah.ratio - 0.60).abs() < 1e-4);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = pemisah.view(&theme);
 }
 
 fn contoh_thumbnail() {
@@ -572,6 +673,9 @@ fn contoh_thumbnail() {
     thumb.toggle_selected();
     assert!(thumb.selected);
     assert!(thumb.edge() > 0.0);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = thumb.view(&theme);
 }
 
 fn contoh_markdown_preview() {
@@ -583,6 +687,9 @@ fn contoh_markdown_preview() {
     assert!(preview.word_count() >= 7);
     preview.set_source("## Bagian Baru\nIsi ringkas");
     assert_eq!(preview.headings()[0].0, 2);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = preview.view(&theme);
 }
 
 // --- Kolaborasi & Agen ---
@@ -597,6 +704,9 @@ fn contoh_facepile() {
     kolaborator.max_visible = 3;
     assert_eq!(kolaborator.visible_participants().len(), 3);
     assert_eq!(kolaborator.overflow_label().as_deref(), Some("+1"));
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = kolaborator.view(&theme);
 }
 
 fn contoh_participant_avatar() {
@@ -605,6 +715,9 @@ fn contoh_participant_avatar() {
     peserta.speaking = true;
     assert!(peserta.ring_visible());
     assert!(!peserta.accessibility_label().is_empty());
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = peserta.view(&theme);
 }
 
 fn contoh_agent_panel() {
@@ -618,6 +731,9 @@ fn contoh_agent_panel() {
         Some("Tambahkan contoh lengkap di docs")
     );
     assert!(panel.active_thread().is_some());
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = panel.view(&theme);
 }
 
 fn contoh_keybinding_display() {
@@ -625,6 +741,9 @@ fn contoh_keybinding_display() {
     let komentar = KeybindingDisplay::parse("Ctrl+/", Platform::Windows).unwrap();
     assert_eq!(simpan.format(), "Ctrl+S");
     assert_eq!(komentar.format(), "Ctrl+/");
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = simpan.view(&theme);
 }
 
 // --- Diagnostik & Git ---
@@ -640,6 +759,9 @@ fn contoh_diagnostic_indicator() {
     assert_eq!(indikator.counts.errors, 2);
     assert_eq!(indikator.counts.warnings, 1);
     assert!(!indikator.counts.compact_label().is_empty());
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = indikator.view(&theme);
 }
 
 fn contoh_git_status_indicator() {
@@ -651,6 +773,9 @@ fn contoh_git_status_indicator() {
     assert_eq!(berkas.file_name(), "view.rs");
     assert_eq!(berkas.diff_label().as_deref(), Some("+48 −12"));
     assert_eq!(ringkasan.modified, 1);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = berkas.view(&theme);
 }
 
 fn contoh_git_log_graph() {
@@ -668,6 +793,9 @@ fn contoh_git_log_graph() {
         git_lane_color(grafik.rows[2].color, true),
         "branch yang berdekatan berbeda warna"
     );
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = grafik.view(&theme);
 }
 
 // --- Editor & CodeEditor ---
@@ -682,6 +810,9 @@ fn contoh_gutter() {
     assert_eq!(gutter.line_number_label(5).as_deref(), Some("6"));
     assert_eq!(gutter.line_number_label(7).as_deref(), Some("2"));
     gutter.toggle_fold(3);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = gutter.view(&theme);
 }
 
 fn contoh_minimap() {
@@ -690,6 +821,9 @@ fn contoh_minimap() {
     let target_baris = minimap.click_row(12);
     assert!(target_baris.unwrap_or(0) > 0);
     let _rect = minimap.viewport_rect();
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = minimap.view(&theme);
 }
 
 fn contoh_inline_diagnostics() {
@@ -706,6 +840,9 @@ fn contoh_inline_diagnostics() {
     ));
     assert_eq!(diag.for_line(12).len(), 1);
     assert_eq!(diag.affected_lines(), vec![5, 12]);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = diag.view(&theme);
 }
 
 fn contoh_completion_popup() {
@@ -718,6 +855,9 @@ fn contoh_completion_popup() {
     popup.select_next();
     let teks = popup.accept_insert_text();
     assert!(teks.is_some());
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = popup.view(&theme);
 }
 
 fn contoh_hover_popup() {
@@ -726,6 +866,9 @@ fn contoh_hover_popup() {
     hover.show(12, 8);
     assert!(hover.open);
     let _posisi = hover.position_px(20.0, 8.5, 48.0, 400.0);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = hover.view(&theme);
 }
 
 fn contoh_find_replace_bar() {
@@ -739,6 +882,9 @@ fn contoh_find_replace_bar() {
     let (hasil, jumlah) = cari.replace_all(teks);
     assert_eq!(jumlah, 3);
     assert!(hasil.contains("let sawit = 10;"));
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = cari.view(&theme);
 }
 
 fn contoh_code_editor() {
@@ -756,6 +902,8 @@ fn contoh_code_editor() {
     assert_eq!(state.selected_text(), "salam");
     assert_eq!(state.cursor_position(), Position::new(1, 13));
     assert!(!state.highlights().is_empty());
+    // Widget editor iced native:
+    let _element = nyawit_editor::CodeEditor::new(&state).view();
 }
 
 fn contoh_m3_badge() {
@@ -765,18 +913,27 @@ fn contoh_m3_badge() {
     assert!(titik.is_dot());
     assert_eq!(angka.label().as_deref(), Some("24"));
     assert_eq!(penuh.label().as_deref(), Some("999+"));
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = angka.view(&theme);
 }
 
 fn contoh_m3_fab() {
     let mut fab = Fab::new("+");
     fab.size = FabSize::Large;
     assert_eq!(fab.size.diameter(), 96.0);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = fab.view(&theme);
 }
 
 fn contoh_m3_extendedfab() {
     let mut fab = ExtendedFab::new("Tulis").with_icon("✎");
     assert!(fab.expanded);
     assert!(!fab.toggle_expanded());
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = fab.view(&theme);
 }
 
 fn contoh_m3_card() {
@@ -784,6 +941,9 @@ fn contoh_m3_card() {
     kartu.variant = CardVariant::Outlined;
     kartu.actions = vec!["Bagikan".into(), "Jelajahi".into()];
     assert_eq!(kartu.actions.len(), 2);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = kartu.view(&theme);
 }
 
 fn contoh_m3_navigationbar() {
@@ -793,6 +953,9 @@ fn contoh_m3_navigationbar() {
     ]);
     assert!(bar.select(1));
     assert_eq!(bar.selected_item().unwrap().label, "Pesan");
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = bar.view(&theme);
 }
 
 fn contoh_m3_navigationrail() {
@@ -801,6 +964,9 @@ fn contoh_m3_navigationrail() {
         NavigationItem::new("⌕", "Cari"),
     ]);
     assert!(rail.select(1));
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = rail.view(&theme);
 }
 
 fn contoh_m3_navigationdrawer() {
@@ -811,6 +977,9 @@ fn contoh_m3_navigationdrawer() {
     drawer.title = Some("Surat".into());
     drawer.open = true;
     assert!(drawer.select(1));
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = drawer.view(&theme);
 }
 
 fn contoh_m3_topappbar() {
@@ -818,12 +987,18 @@ fn contoh_m3_topappbar() {
     bar.variant = TopAppBarVariant::Large;
     bar.actions = vec!["⌕".into(), "⋮".into()];
     assert_eq!(bar.variant.height(), 152.0);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = bar.view(&theme);
 }
 
 fn contoh_m3_bottomappbar() {
     let mut bar = BottomAppBar::new(vec!["☰".into(), "⌕".into(), "★".into()]);
     bar.fab_icon = Some("+".into());
     assert_eq!(bar.height(), 80.0);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = bar.view(&theme);
 }
 
 fn contoh_m3_searchbar() {
@@ -832,6 +1007,9 @@ fn contoh_m3_searchbar() {
     assert_eq!(cari.query, "sawit");
     cari.clear();
     assert!(cari.query.is_empty());
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = cari.view(&theme);
 }
 
 fn contoh_m3_searchview() {
@@ -839,6 +1017,9 @@ fn contoh_m3_searchview() {
     view.activate();
     view.bar.set_query("sa");
     assert_eq!(view.filtered().len(), 2);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = view.view(&theme);
 }
 
 fn contoh_m3_dialog() {
@@ -846,6 +1027,9 @@ fn contoh_m3_dialog() {
     dialog.open = true;
     dialog.confirm();
     assert!(!dialog.open);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = dialog.view(&theme);
 }
 
 fn contoh_m3_bottomsheet() {
@@ -854,6 +1038,9 @@ fn contoh_m3_bottomsheet() {
     assert!(sheet.open);
     sheet.dismiss();
     assert!(!sheet.open);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = sheet.view(&theme);
 }
 
 fn contoh_m3_snackbar() {
@@ -862,6 +1049,9 @@ fn contoh_m3_snackbar() {
     assert!(host.current.is_some());
     host.dismiss_current();
     assert!(host.current.is_none());
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = host.view(&theme);
 }
 
 fn contoh_m3_datepicker() {
@@ -869,12 +1059,18 @@ fn contoh_m3_datepicker() {
     assert_eq!(tanggal.days_in_month(), 31);
     assert!(tanggal.select_day(16));
     assert_eq!(tanggal.selected_text().as_deref(), Some("16 Desember 2026"));
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = tanggal.view(&theme);
 }
 
 fn contoh_m3_timepicker() {
     let mut waktu = TimePicker::new(22, 45);
     waktu.add_minutes(30);
     assert_eq!(waktu.text(), "23:15");
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = waktu.view(&theme);
 }
 
 fn contoh_m3_carousel() {
@@ -884,6 +1080,9 @@ fn contoh_m3_carousel() {
     ]);
     assert_eq!(carousel.next_item(), 1);
     assert_eq!(carousel.current().unwrap().title, "Sungai");
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = carousel.view(&theme);
 }
 
 fn contoh_m3_progressindicator() {
@@ -891,6 +1090,9 @@ fn contoh_m3_progressindicator() {
     let circular = ProgressIndicator::circular(0.25);
     assert_eq!(linear.fraction(), 0.7);
     assert_eq!(circular.fraction(), 0.25);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = linear.view(&theme);
 }
 
 fn contoh_kustomisasi_per_komponen() {

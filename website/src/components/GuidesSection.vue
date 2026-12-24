@@ -46,8 +46,8 @@ async function copyHex(hex) {
       <h2>Memulai dengan nyawit-editor-components</h2>
       <p style="color: var(--muted)">
         Prasyarat: <strong>Rust 1.90+</strong> (Edition 2021). Seluruh crate inti bersifat
-        framework-agnostic tanpa dependensi sistem grafis, sedangkan showcase GPUI memakai
-        <code>gpui 0.3</code>.
+        iced native tanpa dependensi sistem grafis, sedangkan showcase iced memakai
+        <code>iced 0.14</code>.
       </p>
 
       <h3>Instalasi via Cargo.toml</h3>
@@ -99,7 +99,7 @@ async function copyHex(hex) {
 
       <h3>Aliran Data Editor</h3>
       <CodeBlock
-        :code="`Input Native (Mouse / Keyboard)\n   │\n   ▼  (Adapter GPUI / Terminal)\nKeyEvent ──Keymap──▶ Action / Selection\n                        │\n                        ▼\n               EditorState.apply(action) ──▶ EditorEffect { text_changed, selection_changed }\n                        │\n                        ▼\nAdapter Render: baris terlihat + HighlightSpan + selection + Theme + Gutter + Minimap`"
+        :code="`Input Native (Mouse / Keyboard)\n   │\n   ▼  (Widget iced native)\nKeyEvent ──Keymap──▶ Action / Selection\n                        │\n                        ▼\n               EditorState.apply(action) ──▶ EditorEffect { text_changed, selection_changed }\n                        │\n                        ▼\nRender iced: baris terlihat + HighlightSpan + selection + Theme + Gutter + Minimap`"
         lang="text"
         label="Aliran Data"
       />
@@ -147,7 +147,7 @@ async function copyHex(hex) {
     <section class="doc-section">
       <h2>Kustomisasi Per-Komponen Dinamis (ala Material 3)</h2>
       <p class="muted">
-        Setiap komponen dari 67 katalog bisa disesuaikan per-instance tanpa mengubah tema global,
+        Setiap komponen dari 68 katalog bisa disesuaikan per-instance tanpa mengubah tema global,
         seperti parameter <code>colors</code>/<code>shape</code>/<code>contentPadding</code>/<code>elevation</code>
         pada komponen Material 3 di Compose. Bungkus komponen dengan <code>.styled()</code>, lalu
         rantai builder-nya. Tanpa override, hasil <code>resolve</code> persis perilaku bawaan
@@ -186,7 +186,7 @@ async function copyHex(hex) {
         Density mengubah dp/sp menjadi piksel logis sehingga ukuran layout, padding, radius, dan
         font benar-benar berubah — beda dari scale visual di atas. Diatur global lewat tema
         (<code>with_density</code>/<code>with_density_factor</code>/<code>with_font_scale</code>),
-        atau dioverride per komponen. Di showcase GPUI, seksi
+        atau dioverride per komponen. Di showcase iced, seksi
         <strong>Kustomisasi &amp; Scale</strong> mendemokan semuanya secara interaktif.
       </p>
       <CodeBlock :code="DENSITY_CODE" lang="rust" label="Density &amp; font scale" />
@@ -196,7 +196,7 @@ async function copyHex(hex) {
   <!-- EDITOR KODE -->
   <div v-else-if="section === 'editor'">
     <section class="doc-section">
-      <h2>Arsitektur CodeEditor &amp; Pintasan GPUI</h2>
+      <h2>Arsitektur CodeEditor &amp; Pintasan iced</h2>
       <p style="color: var(--muted)">
         <code>CodeEditor</code> menggabungkan <code>EditorState</code> (Rope, Selection, Undo/Redo),
         pewarnaan sintaks, <code>Gutter</code>, <code>Minimap</code>, <code>InlineDiagnostics</code>,
@@ -204,7 +204,7 @@ async function copyHex(hex) {
       </p>
 
       <div class="preview-frame large" style="margin: 16px 0 22px; cursor: default">
-        <img :src="`${base}previews/code-editor.png`" alt="Pratinjau CodeEditor GPUI" />
+        <img :src="`${base}previews/code-editor.png`" alt="Pratinjau CodeEditor iced" />
       </div>
 
       <h3>Kontrol &amp; Pintasan Interaktif</h3>
@@ -212,7 +212,7 @@ async function copyHex(hex) {
         <thead>
           <tr>
             <th>Pintasan / Aksi</th>
-            <th>Perilaku di Showcase GPUI</th>
+            <th>Perilaku di Showcase iced</th>
           </tr>
         </thead>
         <tbody>
@@ -238,7 +238,7 @@ async function copyHex(hex) {
       <p style="color: var(--muted)">
         Paket library inti (<code>nyawit-components</code>, <code>nyawit-editor</code>,
         <code>nyawit-editor-core</code>, <code>nyawit-editor-theme</code>,
-        <code>nyawit-editor-highlight</code>, <code>nyawit-editor-gpui</code>) beserta arsip
+        <code>nyawit-editor-highlight</code>, <code>nyawit-components</code>) beserta arsip
         <code>.crate</code> dan binary sampel dirilis melalui GitHub Releases.
       </p>
 
@@ -261,7 +261,7 @@ async function copyHex(hex) {
       <h3>Lisensi &amp; Provenance</h3>
       <p style="color: var(--muted); margin-bottom: 0">
         Berlisensi <strong>GPL-3.0-or-later</strong> atas pilihan pemilik Nyawit Dev. Seluruh
-        komponen, editor core, highlighter, tema Hutan, dan renderer GPUI dibangun clean-room.
+        komponen, editor core, highlighter, tema Hutan, dan renderer iced dibangun clean-room.
       </p>
     </section>
   </div>

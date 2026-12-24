@@ -186,7 +186,7 @@ assert_eq!(sudut.transform_offset(80.0, 32.0), (0.0, 0.0));
 
 - `.scale(faktor)` seragam dari tengah, `.scale_xy(x, y)` terpisah per sumbu, `.scale_with_origin(faktor, pivot)` dari pivot bebas.
 - Pivot `TransformOrigin`: `CENTER`, `TOP_START`, `TOP_CENTER`, `TOP_END`, `CENTER_START`, `CENTER_END`, `BOTTOM_START`, `BOTTOM_CENTER`, `BOTTOM_END`, atau `TransformOrigin::new(x, y)` fraksi 0.0..=1.0.
-- Hasil resolusi membawa `scale`, `visual_width`/`visual_height`/`visual_size`, dan `transform_offset` agar adapter render bisa menggambar tanpa membuka jendela untuk dites.
+- Hasil resolusi membawa `scale`, `visual_width`/`visual_height`/`visual_size`, dan `transform_offset` agar render iced bisa menggambar tanpa membuka jendela untuk dites.
 
 ## Density & Font Scale (seperti `LocalDensity` Compose)
 
@@ -221,4 +221,4 @@ assert_eq!(gaya_font.height, Some(32.0));
 assert_eq!(gaya_font.font_size, 19.5);
 ```
 
-`Theme::with_density_factor(f)` dan `Theme::with_font_scale(f)` mengatur satu faktor saja. Di showcase GPUI, seksi **Kustomisasi & Scale** mendemokan override, preset scale visual, density, dan font scale secara interaktif.
+`Theme::with_density_factor(f)` dan `Theme::with_font_scale(f)` mengatur satu faktor saja. Di showcase iced, seksi **Kustomisasi & Scale** mendemokan override, preset scale visual, density, dan font scale secara interaktif.

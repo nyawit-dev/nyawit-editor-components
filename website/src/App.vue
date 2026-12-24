@@ -277,7 +277,7 @@ function onSearchInput() {
         </div>
 
         <div class="side-group">
-          <div class="side-heading">Katalog (67)</div>
+          <div class="side-heading">Katalog (68)</div>
           <button
             type="button"
             class="side-link"
@@ -285,7 +285,7 @@ function onSearchInput() {
             @click="openCategory('all')"
           >
             <span>Semua Komponen</span>
-            <span class="side-count">67</span>
+            <span class="side-count">68</span>
           </button>
           <button
             v-for="cat in CATEGORIES"
@@ -332,7 +332,7 @@ function onSearchInput() {
           @navigate="(dest) => navigate(dest)"
         />
 
-        <!-- KATALOG 67 KOMPONEN -->
+        <!-- KATALOG 68 KOMPONEN -->
         <div v-else-if="route === 'katalog'">
           <div>
             <h1 class="page-title">Katalog 68 Komponen Nyawit</h1>
@@ -349,7 +349,7 @@ function onSearchInput() {
               :class="{ active: categoryFilter === 'all' }"
               @click="categoryFilter = 'all'"
             >
-              Semua (67)
+              Semua (68)
             </button>
             <button
               v-for="cat in CATEGORIES"
@@ -381,13 +381,13 @@ function onSearchInput() {
         <div v-else>
           <section class="hero">
             <div>
-              <span class="brand-badge">Rust 1.90+ · GPUI Native · GPL-3.0-or-later</span>
+              <span class="brand-badge">Rust 1.90+ · iced Native · GPL-3.0-or-later</span>
               <h1>68 Komponen UI &amp; Editor Kode Rust <span class="grad">Bertema Hutan</span></h1>
               <p>
-                Library komponen antarmuka framework-agnostic dan mesin editor kode clean-room dengan
+                Library komponen antarmuka iced native dan mesin editor kode clean-room dengan
                 <em>Rope</em>, seleksi presisi, undo/redo transaksi, syntax highlighting, kustomisasi
                 per-komponen dinamis ala Material 3, scale visual &amp; density ala Compose, tema
-                Hutan Malam/Siang, serta renderer native GPUI 0.3.
+                Hutan Malam/Siang, serta renderer native iced 0.14.
               </p>
               <div class="hero-actions">
                 <button type="button" class="btn-primary" @click="openCategory('all')">
@@ -403,25 +403,25 @@ function onSearchInput() {
             </div>
 
             <div class="hero-preview">
-              <img :src="`${base}previews/katalog.png`" alt="Showcase GPUI 68 Komponen Nyawit" />
+              <img :src="`${base}previews/katalog.png`" alt="Showcase iced 68 Komponen Nyawit" />
             </div>
           </section>
 
           <section class="stats-row">
             <div class="stat-card">
-              <div class="stat-value">67</div>
+              <div class="stat-value">68</div>
               <div class="stat-label">Komponen UI Teruji &amp; Terdokumentasi</div>
             </div>
             <div class="stat-card">
-              <div class="stat-value">6</div>
+              <div class="stat-value">5</div>
               <div class="stat-label">Crate Modular Clean-Room</div>
             </div>
             <div class="stat-card">
-              <div class="stat-value">127</div>
-              <div class="stat-label">Unit Test Lulus + 67 Contoh Compiler</div>
+              <div class="stat-value">169</div>
+              <div class="stat-label">Unit Test Lulus + 68 Contoh Compiler</div>
             </div>
             <div class="stat-card">
-              <div class="stat-value">GPUI</div>
+              <div class="stat-value">iced</div>
               <div class="stat-label">Showcase Native Interaktif Kustomisasi &amp; Scale</div>
             </div>
           </section>
@@ -465,7 +465,7 @@ function onSearchInput() {
           <span>
             <strong>Nyawit Editor Components</strong> · Clean-room GPL-3.0-or-later oleh Nyawit Dev
           </span>
-          <span>Dibangun dengan Vue.js 3 &amp; tangkapan layar asli GPUI</span>
+          <span>Dibangun dengan Vue.js 3 &amp; tangkapan layar asli iced</span>
         </footer>
       </main>
     </div>

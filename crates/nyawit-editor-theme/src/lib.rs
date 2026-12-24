@@ -1,8 +1,8 @@
 //! Token tema untuk komponen editor Nyawit.
 //!
 //! Tema adalah data murni: warna permukaan editor dan warna sintaksis per
-//! jenis token. Adapter UI menerjemahkannya ke warna native-nya sendiri;
-//! crate ini tidak bergantung pada toolkit grafis apa pun.
+//! jenis token. Komponen iced native memetakannya ke warna iced;
+//! crate tema ini sendiri tidak bergantung pada toolkit grafis.
 
 #![warn(missing_docs)]
 
@@ -121,7 +121,7 @@ impl Color {
 
 /// Jenis token sintaksis yang dikenali highlighter dan tema.
 ///
-/// Daftar ini adalah kosakata bersama antara crate highlight dan adapter UI:
+/// Daftar ini adalah kosakata bersama antara crate highlight dan widget iced:
 /// highlighter mengeluarkan jenis token, tema memutuskan warnanya.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TokenKind {
@@ -283,9 +283,17 @@ impl Density {
     /// Membuat density; nilai di luar 0.25..=4.0 dijepit agar layout
     /// tidak runtuh atau meledak karena masukan ekstrem.
     pub fn new(density: f32, font_scale: f32) -> Self {
+        // NaN tidak dijepit clamp; ganti 1.0 agar layout tidak runtuh.
+        let sanitize = |value: f32| {
+            if value.is_finite() {
+                value.clamp(0.25, 4.0)
+            } else {
+                1.0
+            }
+        };
         Self {
-            density: density.clamp(0.25, 4.0),
-            font_scale: font_scale.clamp(0.25, 4.0),
+            density: sanitize(density),
+            font_scale: sanitize(font_scale),
         }
     }
 
@@ -400,7 +408,7 @@ impl Theme {
             selection: Color::rgba(0x2E, 0x5C, 0x3E, 0xB3),
             cursor: Color::rgb(0x8F, 0xE3, 0x9B),
             gutter_background: Color::rgb(0x09, 0x10, 0x0C),
-            line_number: Color::rgb(0x5C, 0x72, 0x62),
+            line_number: Color::rgb(0x6E, 0x87, 0x74),
             line_number_active: Color::rgb(0xB9, 0xD6, 0xBC),
             border: Color::rgb(0x1E, 0x33, 0x26),
             accent: Color::rgb(0x57, 0xC7, 0x6E),
@@ -414,7 +422,7 @@ impl Theme {
                 keyword: Color::rgb(0x7F, 0xDB, 0x8A),
                 string: Color::rgb(0xE8, 0xC8, 0x7A),
                 number: Color::rgb(0xF2, 0x9E, 0x6B),
-                comment: Color::rgb(0x6E, 0x87, 0x74),
+                comment: Color::rgb(0x82, 0x9E, 0x8A),
                 function: Color::rgb(0x8F, 0xD6, 0xE8),
                 r#type: Color::rgb(0xC3, 0xE8, 0x8F),
                 variable: Color::rgb(0xD8, 0xE6, 0xD9),
@@ -441,7 +449,7 @@ impl Theme {
             selection: Color::rgba(0xA8, 0xD8, 0xB0, 0x99),
             cursor: Color::rgb(0x1E, 0x7A, 0x34),
             gutter_background: Color::rgb(0xEE, 0xF4, 0xEA),
-            line_number: Color::rgb(0x7A, 0x8C, 0x7E),
+            line_number: Color::rgb(0x5C, 0x6E, 0x60),
             line_number_active: Color::rgb(0x2E, 0x4A, 0x34),
             border: Color::rgb(0xD5, 0xE2, 0xD2),
             accent: Color::rgb(0x1E, 0x7A, 0x34),
@@ -455,7 +463,7 @@ impl Theme {
                 keyword: Color::rgb(0x0F, 0x6B, 0x2E),
                 string: Color::rgb(0x8A, 0x5A, 0x00),
                 number: Color::rgb(0xB3, 0x4A, 0x00),
-                comment: Color::rgb(0x5F, 0x72, 0x63),
+                comment: Color::rgb(0x4E, 0x62, 0x53),
                 function: Color::rgb(0x0B, 0x5E, 0x8A),
                 r#type: Color::rgb(0x3E, 0x6B, 0x0F),
                 variable: Color::rgb(0x1C, 0x2B, 0x20),

@@ -2,15 +2,22 @@
 //!
 //! Berisi state dan logika murni untuk gutter, minimap, diagnostik inline,
 //! popup penyelesaian (completion), popup hover, dan bilah cari-ganti
-//! (find/replace). Tidak ada rendering di sini: adapter GPUI/terminal
-//! menerjemahkan model ini ke tampilan native-nya masing-masing, sehingga
-//! perilaku yang sama bisa dipakai di terminal maupun jendela native.
+//! (find/replace), sekaligus tampilan iced native-nya: tiap komponen
+//! menggambar dirinya lewat `view(&self, theme)` dan melaporkan interaksi
+//! sebagai [`ComponentEvent`] tanpa lapisan adapter.
 //!
 //! Semua nomor baris dan kolom di modul ini berbasis nol (0-based),
 //! kecuali label nomor baris gutter yang memang untuk ditampilkan ke
 //! pengguna sehingga berbasis satu.
 
+use crate::native::{
+    accent_bg, faint, hover, iced_color, muted, muted_text, raised, themed_text, ComponentEvent,
+};
 use crate::Tone;
+use iced::widget::canvas::{self, Canvas, Frame, Geometry, Stroke};
+use iced::widget::{button, column, container, row, space, text, text_input};
+use iced::{alignment, Background, Border, Element, Length, Point, Shadow, Size};
+use nyawit_editor_theme::{Color, Theme};
 
 /// Tingkat keparahan diagnostik, dari paling ringan ke paling berat.
 ///
@@ -69,7 +76,7 @@ impl FoldMarker {
         }
     }
 
-    /// Simbol teks penanda, untuk adapter terminal.
+    /// Simbol teks penanda yang digambar gutter.
     pub const fn symbol(self) -> &'static str {
         match self {
             FoldMarker::Expanded => "▾",
@@ -88,7 +95,7 @@ pub enum GitMarker {
 }
 
 impl GitMarker {
-    /// Simbol teks penanda, untuk adapter terminal.
+    /// Simbol teks penanda yang digambar gutter.
     pub const fn symbol(self) -> &'static str {
         match self {
             GitMarker::Added => "+",
@@ -148,7 +155,7 @@ impl GutterLine {
 ///
 /// Urutan kolom dari kiri ke kanan yang diasumsikan perhitungan lebar:
 /// Git (1 karakter), diagnostik (1), nomor baris (selebar digit terbesar),
-/// lalu lipatan (1). Jarak antar-kolom adalah urusan adapter lewat
+/// lalu lipatan (1). Jarak antar-kolom diatur tampilan lewat
 /// padding pada [`Gutter::width_px`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gutter {
@@ -220,7 +227,7 @@ impl Gutter {
     }
 
     /// Lebar gutter dalam piksel logis untuk lebar karakter dan padding
-    /// horizontal (di kedua sisi) yang diberikan adapter.
+    /// horizontal (di kedua sisi) yang diberikan pemanggil.
     pub fn width_px(&self, char_width: f32, padding_x: f32) -> f32 {
         self.width_chars() as f32 * char_width.max(0.0) + 2.0 * padding_x.max(0.0)
     }
@@ -532,7 +539,7 @@ impl Minimap {
     }
 
     /// Posisi viewport sebagai pecahan dokumen: (awal, akhir), masing-
-    /// masing dalam rentang 0.0..=1.0, untuk adapter berbasis piksel.
+    /// masing dalam rentang 0.0..=1.0, untuk pemanggil berbasis piksel.
     pub fn viewport_fraction(&self) -> (f32, f32) {
         if self.total_lines == 0 {
             return (0.0, 0.0);
@@ -838,7 +845,7 @@ pub struct CompletionItem {
     pub insert_text: String,
     /// Teks yang dicocokkan dengan kueri filter; bawaan sama dengan label.
     pub filter_text: Option<String>,
-    /// Butir usang; adapter menampilkannya tercoret, tetap bisa dipilih.
+    /// Butir usang; tampilan menandainya redup, tetap bisa dipilih.
     pub deprecated: bool,
 }
 
@@ -1035,7 +1042,7 @@ impl CompletionPopup {
     }
 
     /// Terima butir terpilih: popup ditutup dan butirnya dikembalikan
-    /// untuk disisipkan adapter ke dokumen.
+    /// untuk disisipkan aplikasi ke dokumen.
     pub fn accept(&mut self) -> Option<CompletionItem> {
         let item = self.selected_item().cloned()?;
         self.open = false;
@@ -1221,14 +1228,14 @@ impl FindMatch {
 ///
 /// Pencarian harfiah (literal) dilakukan sendiri oleh model ini. Mode
 /// regex hanya disimpan sebagai state: mesin regex adalah urusan
-/// adapter, yang menyerahkan hasilnya lewat [`FindReplaceBar::set_matches`]
+/// aplikasi, yang menyerahkan hasilnya lewat [`FindReplaceBar::set_matches`]
 /// (di showcase: `nyawit_editor::FindState`, lengkap dengan ekspansi
 /// grup tangkapan `$1` dan undo transaksional); navigasi dan
 /// penghitungan penggantian model ini tetap bekerja di atas daftar
 /// kecocokan itu, dengan teks pengganti diperlakukan harfiah.
 ///
 /// Mengubah kueri atau saklar membatalkan daftar kecocokan lama, karena
-/// daftar itu tidak lagi mencerminkan pengaturan baru; adapter memanggil
+/// daftar itu tidak lagi mencerminkan pengaturan baru; aplikasi memanggil
 /// [`FindReplaceBar::search`] lagi sesudahnya.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FindReplaceBar {
@@ -1309,7 +1316,7 @@ impl FindReplaceBar {
     ///
     /// Pada mode regex pencarian tidak dilakukan: daftar dikosongkan,
     /// [`FindReplaceBar::last_error`] diisi, dan nol dikembalikan,
-    /// karena hasil regex harus diserahkan adapter lewat
+    /// karena hasil regex harus diserahkan aplikasi lewat
     /// [`FindReplaceBar::set_matches`].
     pub fn search(&mut self, text: &str) -> usize {
         self.search_from(text, 0)
@@ -1323,7 +1330,7 @@ impl FindReplaceBar {
             self.matches.clear();
             self.current = None;
             self.last_error = Some(
-                "Mode regex memerlukan mesin regex adapter; serahkan hasil lewat set_matches."
+                "Mode regex memerlukan mesin regex aplikasi; serahkan hasil lewat set_matches."
                     .to_string(),
             );
             return 0;
@@ -1344,7 +1351,7 @@ impl FindReplaceBar {
         self.matches.len()
     }
 
-    /// Serahkan daftar kecocokan dari mesin pencari adapter, mis. hasil
+    /// Serahkan daftar kecocokan dari mesin pencari aplikasi, mis. hasil
     /// regex. Daftar diurutkan, rentang terbalik dibuang, duplikat
     /// persis disatukan, dan `current` dijepit ke dalam daftar.
     pub fn set_matches(&mut self, matches: Vec<FindMatch>, current: Option<usize>) {
@@ -1441,7 +1448,7 @@ impl FindReplaceBar {
     /// `text`. Sesudah penggantian, pencarian harfiah dijalankan ulang
     /// pada teks baru dan pilihan aktif pindah ke kecocokan berikutnya
     /// sesudah teks sisipan; pada mode regex daftar kecocokan
-    /// dikosongkan menunggu hasil baru dari adapter.
+    /// dikosongkan menunggu hasil baru dari aplikasi.
     pub fn replace_current(&mut self, text: &str) -> Option<(String, usize)> {
         let found = self.current_match()?;
         if !is_valid_range(text, found) {
@@ -1565,6 +1572,660 @@ fn find_literal_matches(
         index += 1;
     }
     matches
+}
+
+// ---------------------------------------------------------------------------
+// Tampilan iced native
+// ---------------------------------------------------------------------------
+
+/// Tinggi satu baris gutter dalam piksel logis.
+/// Baris gutter terbanyak yang digambar sekaligus; sisanya diringkas,
+/// karena gutter normalnya hanya setinggi viewport editor.
+const GUTTER_MAX_ROWS: usize = 500;
+
+/// Simbol teks tingkat diagnostik.
+fn severity_glyph(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Error => "✕",
+        Severity::Warning => "⚠",
+        Severity::Info => "ℹ",
+        Severity::Hint => "◆",
+    }
+}
+
+/// Warna tingkat diagnostik pada tema.
+fn severity_color(severity: Severity, theme: &Theme) -> Color {
+    match severity {
+        Severity::Hint => theme.line_number,
+        _ => severity.tone().color(theme),
+    }
+}
+
+/// Tombol kecil lama: tinggi 24, padding-x 8, radius 5, semibold
+/// 11.5px; aktif aksen lembut berbingkai aksen teks aksen, lain
+/// `raised` berbingkai teks foreground.
+fn chip_button<'a>(
+    label: &str,
+    active: bool,
+    theme: &Theme,
+    event: ComponentEvent,
+) -> Element<'a, ComponentEvent> {
+    let (background, foreground, border) = if active {
+        (accent_bg(theme), theme.accent, theme.accent)
+    } else {
+        (raised(theme), theme.foreground, theme.border)
+    };
+    let theme = theme.clone();
+    button(
+        text(label.to_string())
+            .size(11.5)
+            .font(iced::Font {
+                weight: iced::font::Weight::Semibold,
+                ..iced::Font::DEFAULT
+            })
+            .color(iced_color(foreground)),
+    )
+    .padding([0.0, 8.0])
+    .height(24.0)
+    .on_press(event)
+    .style(move |_, status| button::Style {
+        background: Some(Background::Color(iced_color(match status {
+            button::Status::Hovered | button::Status::Pressed if !active => hover(&theme),
+            _ => background,
+        }))),
+        text_color: iced_color(foreground),
+        border: Border {
+            color: iced_color(border),
+            width: 1.0,
+            radius: 5.0.into(),
+        },
+        shadow: Shadow::default(),
+        snap: false,
+    })
+    .into()
+}
+
+/// Gaya masukan teks bertema Hutan.
+fn input_style(theme: &Theme) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style {
+    let background = iced_color(theme.background);
+    let border = iced_color(theme.border);
+    let accent = iced_color(theme.accent);
+    let foreground = iced_color(theme.foreground);
+    let placeholder = iced_color(theme.line_number);
+    let selection = iced_color(theme.selection);
+    move |_, status| text_input::Style {
+        background: Background::Color(background),
+        border: Border {
+            color: if matches!(status, text_input::Status::Focused { .. }) {
+                accent
+            } else {
+                border
+            },
+            width: 1.0,
+            radius: 6.0.into(),
+        },
+        icon: placeholder,
+        placeholder,
+        value: foreground,
+        selection,
+    }
+}
+
+impl Gutter {
+    /// Gambar gutter lama: kotak lebar 92 padding-y 6 radius 7 latar
+    /// gutter berbingkai; baris padding 8x2 rata ujung: titik
+    /// diagnostik 6px, nomor 11.5px, lipatan 11px redup; baris aktif
+    /// latar baris saat ini. Klik baris melaporkan
+    /// `Selected("Gutter", baris)`.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let shown = self.total_lines.min(GUTTER_MAX_ROWS);
+        let rows: Vec<Element<'_, ComponentEvent>> = (0..shown)
+            .map(|line| {
+                let current = self.current_line == Some(line);
+                let dot_color = self
+                    .diagnostic(line)
+                    .map(|severity| severity_color(severity, theme))
+                    .unwrap_or(theme.gutter_background);
+                let number_color = if current {
+                    theme.line_number_active
+                } else {
+                    theme.line_number
+                };
+                let fold = self.fold_marker(line).map_or(" ", FoldMarker::symbol);
+                let theme_row = theme.clone();
+                button(
+                    row(vec![
+                        container(space().width(6.0).height(6.0))
+                            .width(6.0)
+                            .height(6.0)
+                            .style(move |_| container::Style {
+                                text_color: None,
+                                background: Some(Background::Color(iced_color(dot_color))),
+                                border: Border {
+                                    color: iced_color(dot_color),
+                                    width: 0.0,
+                                    radius: 3.0.into(),
+                                },
+                                shadow: Shadow::default(),
+                                snap: false,
+                            })
+                            .into(),
+                        themed_text(
+                            self.line_number_label(line).unwrap_or_default(),
+                            11.5,
+                            number_color,
+                        ),
+                        themed_text(fold, 11.0, muted(theme)),
+                    ])
+                    .spacing(8)
+                    .align_y(alignment::Vertical::Center)
+                    .width(Length::Fill),
+                )
+                .padding([2.0, 8.0])
+                .width(Length::Fill)
+                .on_press(ComponentEvent::Selected("Gutter".to_string(), line))
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(iced_color(
+                        if current || matches!(status, button::Status::Hovered) {
+                            theme_row.current_line
+                        } else {
+                            theme_row.gutter_background
+                        },
+                    ))),
+                    text_color: iced_color(theme_row.foreground),
+                    border: Border::default(),
+                    shadow: Shadow::default(),
+                    snap: false,
+                })
+                .into()
+            })
+            .collect();
+        let theme = theme.clone();
+        container(column(rows).spacing(0))
+            .width(92.0)
+            .padding([6.0, 0.0])
+            .style(move |_| container::Style {
+                text_color: Some(iced_color(theme.foreground)),
+                background: Some(Background::Color(iced_color(theme.gutter_background))),
+                border: Border {
+                    color: iced_color(theme.border),
+                    width: 1.0,
+                    radius: 7.0.into(),
+                },
+                shadow: Shadow::default(),
+                snap: false,
+            })
+            .into()
+    }
+}
+
+/// Program canvas minimap: blok baris dokumen dan persegi viewport.
+struct MinimapProgram {
+    rows: usize,
+    viewport: Option<MinimapViewport>,
+    background: iced::Color,
+    bar: iced::Color,
+    viewport_border: iced::Color,
+}
+
+impl canvas::Program<ComponentEvent> for MinimapProgram {
+    type State = ();
+
+    fn update(
+        &self,
+        _state: &mut Self::State,
+        event: &canvas::Event,
+        bounds: iced::Rectangle,
+        cursor: iced::mouse::Cursor,
+    ) -> Option<canvas::Action<ComponentEvent>> {
+        if let canvas::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) =
+            event
+        {
+            let position = cursor.position_in(bounds)?;
+            // Baris minimap lama berjarak 7px mulai padding 6.
+            let row = ((position.y - 6.0) / 7.0).floor().max(0.0);
+            let fraction = if self.rows > 0 {
+                (row / self.rows as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            return Some(
+                canvas::Action::publish(ComponentEvent::ValueChanged(
+                    "Minimap".to_string(),
+                    fraction,
+                ))
+                .and_capture(),
+            );
+        }
+        None
+    }
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: iced::Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), self.background);
+        // Lebar batang lama berputar pada daftar tetap ini.
+        const WIDTHS: [f32; 10] = [38.0, 22.0, 44.0, 30.0, 48.0, 18.0, 40.0, 26.0, 34.0, 46.0];
+        for row_index in 0..self.rows {
+            frame.fill_rectangle(
+                Point::new(6.0, 6.0 + row_index as f32 * 7.0),
+                Size::new(WIDTHS[row_index % WIDTHS.len()], 4.0),
+                self.bar,
+            );
+        }
+        if let Some(viewport) = self.viewport {
+            let top = 6.0 + viewport.start_row as f32 * 7.0;
+            let height = ((viewport.end_row - viewport.start_row) as f32 * 7.0).max(14.0);
+            frame.stroke_rectangle(
+                Point::new(2.5, top + 0.5),
+                Size::new(59.0, (height - 1.0).max(1.0)),
+                Stroke::default()
+                    .with_color(self.viewport_border)
+                    .with_width(1.0),
+            );
+        }
+        vec![frame.into_geometry()]
+    }
+
+    fn mouse_interaction(
+        &self,
+        _state: &Self::State,
+        bounds: iced::Rectangle,
+        cursor: iced::mouse::Cursor,
+    ) -> iced::mouse::Interaction {
+        if cursor.position_over(bounds).is_some() {
+            iced::mouse::Interaction::Pointer
+        } else {
+            iced::mouse::Interaction::default()
+        }
+    }
+}
+
+impl Minimap {
+    /// Gambar minimap lama: kotak lebar 64 radius 7 latar gutter
+    /// berbingkai, batang redup opacity 0.65 tinggi 4 berjarak 3,
+    /// persegi viewport hanya berbingkai aksen. Klik melaporkan
+    /// `ValueChanged("Minimap", pecahan baris)`.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        // Batas gambar: height_rows raksasa tidak membuat canvas
+        // setinggi puluhan ribu piksel di dalam kolom gulir.
+        let rows = self.rows().min(200);
+        let height = 12.0 + rows as f32 * 7.0 - 3.0;
+        let program = MinimapProgram {
+            rows,
+            viewport: self.viewport_rect(),
+            background: iced_color(theme.gutter_background),
+            bar: iced::Color {
+                a: 0.65,
+                ..iced_color(muted(theme))
+            },
+            viewport_border: iced_color(theme.accent),
+        };
+        let theme = theme.clone();
+        container(
+            Canvas::new(program)
+                .width(Length::Fixed(64.0))
+                .height(Length::Fixed(height.max(24.0))),
+        )
+        .style(move |_| container::Style {
+            text_color: Some(iced_color(theme.foreground)),
+            background: Some(Background::Color(iced_color(theme.gutter_background))),
+            border: Border {
+                color: iced_color(theme.border),
+                width: 1.0,
+                radius: 7.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        })
+        .into()
+    }
+}
+
+impl DiagnosticSummary {
+    /// Gambar ringkasan sebagai deretan lencana ikon + hitungan per
+    /// tingkat yang tidak nol; bersih berarti satu lencana centang.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        if self.total() == 0 {
+            return row(vec![
+                themed_text("✓", 13.0, theme.syntax.string),
+                muted_text("Tidak ada diagnostik", 12.0, theme),
+            ])
+            .spacing(6)
+            .align_y(alignment::Vertical::Center)
+            .into();
+        }
+        let counts = [
+            (Severity::Error, self.errors),
+            (Severity::Warning, self.warnings),
+            (Severity::Info, self.infos),
+            (Severity::Hint, self.hints),
+        ];
+        let chips: Vec<Element<'_, ComponentEvent>> = counts
+            .into_iter()
+            .filter(|(_, count)| *count > 0)
+            .map(|(severity, count)| {
+                let background = iced_color(raised(theme));
+                let border = iced_color(theme.border);
+                container(
+                    row(vec![
+                        themed_text(
+                            severity_glyph(severity),
+                            11.0,
+                            severity_color(severity, theme),
+                        ),
+                        themed_text(count.to_string(), 11.0, severity_color(severity, theme)),
+                    ])
+                    .spacing(4)
+                    .align_y(alignment::Vertical::Center),
+                )
+                .padding([2.0, 8.0])
+                .style(move |_| container::Style {
+                    text_color: None,
+                    background: Some(Background::Color(background)),
+                    border: Border {
+                        color: border,
+                        width: 1.0,
+                        radius: 999.0.into(),
+                    },
+                    shadow: Shadow::default(),
+                    snap: false,
+                })
+                .into()
+            })
+            .collect();
+        row(chips).spacing(8).into()
+    }
+}
+
+impl InlineDiagnostics {
+    /// Gambar diagnostik lama: kotak `raised` padding 9x6 radius 6
+    /// batang kiri 2px warna tingkat, glif 11.5px, teks tampilan
+    /// redup 11.5px. Kosong: "✓ Tidak ada diagnostik" aksen 12px.
+    /// Klik baris melaporkan `Selected("InlineDiagnostics", indeks)`.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        if self.is_empty() {
+            return themed_text("✓ Tidak ada diagnostik", 12.0, theme.accent);
+        }
+        const MAX_ROWS: usize = 100;
+        let mut rows: Vec<Element<'_, ComponentEvent>> = self
+            .items()
+            .iter()
+            .take(MAX_ROWS)
+            .enumerate()
+            .map(|(index, diagnostic)| {
+                let color = severity_color(diagnostic.severity, theme);
+                let theme_row = theme.clone();
+                button(
+                    row(vec![
+                        container(space().width(2.0).height(Length::Fill))
+                            .width(2.0)
+                            .style(move |_| container::Style {
+                                text_color: None,
+                                background: Some(Background::Color(iced_color(color))),
+                                border: Border::default(),
+                                shadow: Shadow::default(),
+                                snap: false,
+                            })
+                            .into(),
+                        themed_text(severity_glyph(diagnostic.severity), 11.5, color),
+                        themed_text(diagnostic.display_text(38), 11.5, muted(theme)),
+                    ])
+                    .spacing(6)
+                    .align_y(alignment::Vertical::Center),
+                )
+                .width(Length::Fill)
+                .padding([6.0, 9.0])
+                .on_press(ComponentEvent::Selected(
+                    "InlineDiagnostics".to_string(),
+                    index,
+                ))
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(iced_color(match status {
+                        button::Status::Hovered | button::Status::Pressed => hover(&theme_row),
+                        _ => raised(&theme_row),
+                    }))),
+                    text_color: iced_color(theme_row.foreground),
+                    border: Border {
+                        color: iced_color(raised(&theme_row)),
+                        width: 0.0,
+                        radius: 6.0.into(),
+                    },
+                    shadow: Shadow::default(),
+                    snap: false,
+                })
+                .into()
+            })
+            .collect();
+        if self.count() > MAX_ROWS {
+            rows.push(muted_text(
+                format!("… {} diagnostik lagi", self.count() - MAX_ROWS),
+                11.0,
+                theme,
+            ));
+        }
+        column(rows).spacing(8).width(Length::Fill).into()
+    }
+}
+
+impl CompletionPopup {
+    /// Gambar popup lama: panel padding 5 radius 9 `raised`
+    /// berbingkai jarak 2; baris padding 11x5 radius 6 (terpilih
+    /// aksen lembut, lain `raised`), label mono 12.5px, detail pudar
+    /// 10.5px di kanan. Klik melaporkan
+    /// `Selected("CompletionPopup", posisi)`. Tertutup kosong.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        if !self.open {
+            return space().width(0.0).height(0.0).into();
+        }
+        let filtered = self.filtered_items();
+        let selected = self.selected_index();
+        // Jendela 12 baris di sekitar pilihan: daftar saran panjang
+        // tidak meledak setinggi dokumen, pilihan selalu terlihat.
+        const MAX_VISIBLE: usize = 12;
+        let window_start = selected
+            .map_or(0, |position| position.saturating_sub(MAX_VISIBLE / 2))
+            .min(filtered.len().saturating_sub(MAX_VISIBLE));
+        let rows: Vec<Element<'_, ComponentEvent>> = if filtered.is_empty() {
+            vec![muted_text("Tidak ada saran", 12.0, theme)]
+        } else {
+            filtered
+                .iter()
+                .enumerate()
+                .skip(window_start)
+                .take(MAX_VISIBLE)
+                .map(|(position, item)| {
+                    let label_color = if item.deprecated {
+                        theme.line_number
+                    } else {
+                        theme.foreground
+                    };
+                    let mut parts: Vec<Element<'_, ComponentEvent>> =
+                        vec![text(item.label.clone())
+                            .size(12.5)
+                            .font(iced::Font::MONOSPACE)
+                            .color(iced_color(label_color))
+                            .into()];
+                    parts.push(space().width(Length::Fill).into());
+                    if let Some(detail) = &item.detail {
+                        parts.push(themed_text(detail.clone(), 10.5, faint(theme)));
+                    }
+                    let is_selected = selected == Some(position);
+                    let theme_row = theme.clone();
+                    button(
+                        row(parts)
+                            .spacing(8)
+                            .align_y(alignment::Vertical::Center)
+                            .width(Length::Fill),
+                    )
+                    .width(Length::Fill)
+                    .padding([5.0, 11.0])
+                    .on_press(ComponentEvent::Selected(
+                        "CompletionPopup".to_string(),
+                        position,
+                    ))
+                    .style(move |_, status| button::Style {
+                        background: Some(Background::Color(iced_color(if is_selected {
+                            accent_bg(&theme_row)
+                        } else if matches!(
+                            status,
+                            button::Status::Hovered | button::Status::Pressed
+                        ) {
+                            hover(&theme_row)
+                        } else {
+                            raised(&theme_row)
+                        }))),
+                        text_color: iced_color(theme_row.foreground),
+                        border: Border {
+                            color: iced_color(raised(&theme_row)),
+                            width: 0.0,
+                            radius: 6.0.into(),
+                        },
+                        shadow: Shadow::default(),
+                        snap: false,
+                    })
+                    .into()
+                })
+                .collect()
+        };
+        let theme = theme.clone();
+        container(column(rows).spacing(2).width(Length::Fill))
+            .padding(5.0)
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                text_color: Some(iced_color(theme.foreground)),
+                background: Some(Background::Color(iced_color(raised(&theme)))),
+                border: Border {
+                    color: iced_color(theme.border),
+                    width: 1.0,
+                    radius: 9.0.into(),
+                },
+                shadow: Shadow::default(),
+                snap: false,
+            })
+            .into()
+    }
+}
+
+impl HoverPopup {
+    /// Gambar hover lama: panel padding 12 radius 9 `raised`
+    /// berbingkai, judul mono 12px biru fungsi, isi redup 12px.
+    /// Tertutup/kosong berarti element kosong.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        if !self.open || self.is_empty() {
+            return space().width(0.0).height(0.0).into();
+        }
+        let mut lines: Vec<Element<'_, ComponentEvent>> = Vec::new();
+        if let Some(title) = &self.title {
+            if !title.is_empty() {
+                lines.push(
+                    text(title.clone())
+                        .size(12)
+                        .font(iced::Font::MONOSPACE)
+                        .color(iced_color(theme.syntax.function))
+                        .into(),
+                );
+            }
+        }
+        lines.push(themed_text(self.body.clone(), 12.0, muted(theme)));
+        let theme = theme.clone();
+        container(column(lines).spacing(8).width(Length::Fill))
+            .padding(12.0)
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                text_color: Some(iced_color(theme.foreground)),
+                background: Some(Background::Color(iced_color(raised(&theme)))),
+                border: Border {
+                    color: iced_color(theme.border),
+                    width: 1.0,
+                    radius: 9.0.into(),
+                },
+                shadow: Shadow::default(),
+                snap: false,
+            })
+            .into()
+    }
+}
+
+impl FindReplaceBar {
+    /// Gambar bilah lama tanpa kartu: baris masukan mono 12px padding
+    /// 9x6 radius 6 + penghitung pudar 11.5px + ↑/↓; baris pengganti
+    /// dan Ganti/Semua; baris saklar Aa/ab/.*. Peristiwa sama seperti
+    /// sebelumnya (`FindReplaceBar:query` dst). Tertutup kosong.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        if !self.open {
+            return space().width(0.0).height(0.0).into();
+        }
+        let pressed = |name: &str| ComponentEvent::Pressed(format!("FindReplaceBar:{name}"));
+        let counter_color = if !self.query.is_empty() && self.match_count() == 0 {
+            theme.syntax.error
+        } else {
+            faint(theme)
+        };
+        let query_input = text_input("Cari…", &self.query)
+            .on_input(|value| {
+                ComponentEvent::TextChanged("FindReplaceBar:query".to_string(), value)
+            })
+            .on_submit(ComponentEvent::Submitted(
+                "FindReplaceBar:query".to_string(),
+                self.query.clone(),
+            ))
+            .padding([6.0, 9.0])
+            .size(12)
+            .font(iced::Font::MONOSPACE)
+            .style(input_style(theme))
+            .width(Length::Fill);
+        let search_row = row(vec![
+            query_input.into(),
+            themed_text(self.counter_label(), 11.5, counter_color),
+            chip_button("↑", false, theme, pressed("previous")),
+            chip_button("↓", false, theme, pressed("next")),
+        ])
+        .spacing(8)
+        .align_y(alignment::Vertical::Center);
+        let replacement_input = text_input("Ganti…", &self.replacement)
+            .on_input(|value| {
+                ComponentEvent::TextChanged("FindReplaceBar:replacement".to_string(), value)
+            })
+            .on_submit(ComponentEvent::Submitted(
+                "FindReplaceBar:replacement".to_string(),
+                self.replacement.clone(),
+            ))
+            .padding([6.0, 9.0])
+            .size(12)
+            .font(iced::Font::MONOSPACE)
+            .style(input_style(theme))
+            .width(Length::Fill);
+        let replace_row = row(vec![
+            replacement_input.into(),
+            chip_button("Ganti", false, theme, pressed("replace")),
+            chip_button("Semua", false, theme, pressed("replace-all")),
+        ])
+        .spacing(8)
+        .align_y(alignment::Vertical::Center);
+        let toggle_row = row(vec![
+            chip_button("Aa", self.case_sensitive, theme, pressed("toggle-case")),
+            chip_button("ab", self.whole_word, theme, pressed("toggle-word")),
+            chip_button(".*", self.use_regex, theme, pressed("toggle-regex")),
+        ])
+        .spacing(8)
+        .align_y(alignment::Vertical::Center);
+        let mut parts: Vec<Element<'_, ComponentEvent>> = vec![search_row.into()];
+        if self.show_replace {
+            parts.push(replace_row.into());
+        }
+        parts.push(toggle_row.into());
+        if let Some(error) = &self.last_error {
+            parts.push(themed_text(error.clone(), 11.0, theme.syntax.error));
+        }
+        column(parts).spacing(8).width(Length::Fill).into()
+    }
 }
 
 #[cfg(test)]

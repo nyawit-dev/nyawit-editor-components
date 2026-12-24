@@ -1,13 +1,17 @@
 //! Komponen grafik Log Git ([`GitLogGraph`]): model lane branch untuk
 //! daftar commit, clean-room buatan sendiri.
 //!
-//! Komponen ini framework-agnostic seperti katalog lainnya: ia hanya
-//! menghitung tata letak lane, warna tiap branch, dan geometri garis
-//! siku membulatnya. Adapter (iced, GPUI, terminal) menggambar hasilnya
-//! dengan renderer masing-masing, sehingga grafik yang sama bisa dipakai
-//! di aplikasi mana pun tanpa menggandakan logika lane-nya.
+//! Ia menghitung tata letak lane, warna tiap branch, dan geometri garis
+//! siku membulatnya, sekaligus menggambar dirinya secara native iced
+//! lewat `view(&self, theme)` (canvas lane + label commit di kanan)
+//! tanpa lapisan adapter. Klik baris melaporkan
+//! `Selected("GitLogGraph", indeks baris)`.
 
-use nyawit_editor_theme::Color;
+use crate::native::{hover, iced_color, muted, muted_text, themed_text, ComponentEvent};
+use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
+use iced::widget::{button, column, container, row};
+use iced::{alignment, Background, Border, Element, Length, Point, Shadow};
+use nyawit_editor_theme::{Color, Theme};
 
 /// Satu commit masukan untuk [`GitLogGraph`], urutan terbaru dulu.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,7 +75,7 @@ pub struct GitGraphRow {
     pub outgoing: Vec<GitGraphSegment>,
 }
 
-/// Ukuran gambar grafik; adapter boleh menyesuaikannya.
+/// Ukuran gambar grafik; pemanggil boleh menyesuaikannya.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GitGraphStyle {
     /// Jarak antar pusat lane, piksel logis.
@@ -111,14 +115,44 @@ impl GitGraphStyle {
     }
 }
 
+/// Label teks satu commit untuk digambar di kanan grafik: hash,
+/// pesan, dan author. Sejajar urutannya dengan baris grafik.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GitGraphLabel {
+    /// Hash commit (penuh atau pendek; tampilan memotongnya).
+    pub hash: String,
+    /// Pesan commit (baris pertama).
+    pub message: String,
+    /// Nama author commit.
+    pub author: String,
+}
+
+impl GitGraphLabel {
+    /// Label dari hash, pesan, dan author.
+    pub fn new(
+        hash: impl Into<String>,
+        message: impl Into<String>,
+        author: impl Into<String>,
+    ) -> Self {
+        Self {
+            hash: hash.into(),
+            message: message.into(),
+            author: author.into(),
+        }
+    }
+}
+
 /// Grafik Log Git: satu [`GitGraphRow`] per commit masukan, sejajar
 /// urutannya dengan daftar commit yang diberikan.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GitLogGraph {
     /// Baris grafik, sejajar dengan commit masukan.
     pub rows: Vec<GitGraphRow>,
-    /// Ukuran gambar yang dipakai adapter.
+    /// Ukuran gambar yang dipakai tampilan.
     pub style: GitGraphStyle,
+    /// Label commit sejajar baris; boleh kosong/lebih pendek dari
+    /// baris (baris tanpa label digambar sebagai penanda urutan).
+    pub labels: Vec<GitGraphLabel>,
 }
 
 impl GitLogGraph {
@@ -278,7 +312,11 @@ impl GitLogGraph {
                 outgoing,
             });
         }
-        Self { rows, style }
+        Self {
+            rows,
+            style,
+            labels: Vec::new(),
+        }
     }
 
     /// Lane terbanyak yang disentuh baris mana pun; lebar kolom grafik
@@ -290,6 +328,13 @@ impl GitLogGraph {
     /// Lebar kolom grafik menurut gaya dan lane terbanyaknya.
     pub fn width(&self) -> f32 {
         self.style.width(self.lanes())
+    }
+
+    /// Pasang label commit (hash, pesan, author) sejajar baris grafik,
+    /// untuk digambar di kanan lane oleh [`GitLogGraph::view`].
+    pub fn with_labels(mut self, labels: impl IntoIterator<Item = GitGraphLabel>) -> Self {
+        self.labels = labels.into_iter().collect();
+        self
     }
 }
 
@@ -336,7 +381,7 @@ pub fn git_lane_color(color: usize, dark: bool) -> Color {
 /// Titik-titik garis siku membulat dari lane di tepi atas baris
 /// (`from`) masuk ke titik commit (`to`): turun lurus di lane-nya,
 /// membelok seperempat lingkaran berjari-jari `corner_radius`, lalu
-/// mendatar masuk ke titik. Adapter menyambung titik-titik ini dengan
+/// mendatar masuk ke titik. Tampilan menyambung titik-titik ini dengan
 /// garis setebal `line_width`.
 pub fn git_elbow_in_points(
     from: (f32, f32),
@@ -385,6 +430,232 @@ pub fn git_elbow_out_points(
     }
     points.push(to);
     points
+}
+
+// ---------------------------------------------------------------------------
+// Tampilan iced native
+// ---------------------------------------------------------------------------
+
+/// Tinggi satu baris commit dalam piksel logis.
+const ROW_HEIGHT: f32 = 24.0;
+
+/// Program canvas lane grafik Log Git.
+struct GitGraphProgram {
+    rows: Vec<GitGraphRow>,
+    style: GitGraphStyle,
+    dark: bool,
+    background: iced::Color,
+}
+
+impl GitGraphProgram {
+    fn stroke(&self, frame: &mut Frame, points: &[(f32, f32)], color: usize) {
+        if points.len() < 2 {
+            return;
+        }
+        let path = Path::new(|builder| {
+            builder.move_to(Point::new(points[0].0, points[0].1));
+            for point in &points[1..] {
+                builder.line_to(Point::new(point.0, point.1));
+            }
+        });
+        frame.stroke(
+            &path,
+            Stroke::default()
+                .with_color(iced_color(git_lane_color(color, self.dark)))
+                .with_width(self.style.line_width),
+        );
+    }
+}
+
+impl canvas::Program<ComponentEvent> for GitGraphProgram {
+    type State = ();
+
+    fn update(
+        &self,
+        _state: &mut Self::State,
+        event: &canvas::Event,
+        bounds: iced::Rectangle,
+        cursor: iced::mouse::Cursor,
+    ) -> Option<canvas::Action<ComponentEvent>> {
+        if let canvas::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) =
+            event
+        {
+            let position = cursor.position_in(bounds)?;
+            if self.rows.is_empty() {
+                return None;
+            }
+            let index = ((position.y / ROW_HEIGHT).floor() as usize).min(self.rows.len() - 1);
+            return Some(
+                canvas::Action::publish(ComponentEvent::Selected("GitLogGraph".to_string(), index))
+                    .and_capture(),
+            );
+        }
+        None
+    }
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: iced::Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        for (index, row) in self.rows.iter().enumerate() {
+            let top = index as f32 * ROW_HEIGHT;
+            let center_y = top + ROW_HEIGHT / 2.0;
+            let bottom = top + ROW_HEIGHT;
+            let dot = (self.style.lane_x(row.lane), center_y);
+
+            // Lane yang lewat lurus di samping titik.
+            for segment in &row.passing {
+                let x = self.style.lane_x(segment.lane);
+                self.stroke(&mut frame, &[(x, top), (x, bottom)], segment.color);
+            }
+            // Lane yang tiba dari atas: lurus di lane titik, atau siku
+            // membulat melipat masuk dari lane lain.
+            for segment in &row.incoming {
+                let x = self.style.lane_x(segment.lane);
+                if segment.lane == row.lane {
+                    self.stroke(&mut frame, &[(x, top), dot], segment.color);
+                } else {
+                    let points = git_elbow_in_points((x, top), dot, self.style.corner_radius);
+                    self.stroke(&mut frame, &points, segment.color);
+                }
+            }
+            // Lane yang berangkat ke induk di bawah: lurus, atau siku
+            // membulat meraih lane induk kedua merge.
+            for segment in &row.outgoing {
+                let x = self.style.lane_x(segment.lane);
+                if segment.lane == row.lane {
+                    self.stroke(&mut frame, &[dot, (x, bottom)], segment.color);
+                } else {
+                    let points = git_elbow_out_points(dot, (x, bottom), self.style.corner_radius);
+                    self.stroke(&mut frame, &points, segment.color);
+                }
+            }
+
+            // Titik commit lama: lingkaran 8px terisi warna branch
+            // berbingkai panel 2px.
+            let dot_color = iced_color(git_lane_color(row.color, self.dark));
+            frame.fill(
+                &Path::circle(Point::new(dot.0, dot.1), self.style.dot_radius + 2.0),
+                self.background,
+            );
+            frame.fill(
+                &Path::circle(Point::new(dot.0, dot.1), self.style.dot_radius),
+                dot_color,
+            );
+        }
+        vec![frame.into_geometry()]
+    }
+
+    fn mouse_interaction(
+        &self,
+        _state: &Self::State,
+        bounds: iced::Rectangle,
+        cursor: iced::mouse::Cursor,
+    ) -> iced::mouse::Interaction {
+        if cursor.position_over(bounds).is_some() {
+            iced::mouse::Interaction::Pointer
+        } else {
+            iced::mouse::Interaction::default()
+        }
+    }
+}
+
+impl GitLogGraph {
+    /// Gambar grafik Log Git: canvas lane sungguhan (garis lurus, siku
+    /// branch/merge, titik commit berwarna branch) di kiri dan label
+    /// commit (hash singkat, pesan, author dari [`GitLogGraph::labels`])
+    /// di kanan, sejajar per baris. Klik canvas maupun label baris
+    /// melaporkan `Selected("GitLogGraph", indeks baris)`.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        if self.rows.is_empty() {
+            return muted_text("Tidak ada commit", 12.0, theme);
+        }
+        // Batas gambar 500 baris: log raksasa tidak membuat canvas
+        // setinggi puluhan ribu piksel; sisanya diringkas di bawah.
+        const MAX_ROWS: usize = 500;
+        let shown = self.rows.len().min(MAX_ROWS);
+        let graph_width = self.width().max(self.style.lane_spacing);
+        let height = shown as f32 * ROW_HEIGHT;
+        let program = GitGraphProgram {
+            rows: self.rows[..shown].to_vec(),
+            style: self.style,
+            dark: theme.is_dark,
+            background: iced_color(theme.current_line),
+        };
+        let canvas: Element<'_, ComponentEvent> = Canvas::new(program)
+            .width(Length::Fixed(graph_width))
+            .height(Length::Fixed(height))
+            .into();
+
+        let hover = iced_color(hover(theme));
+        let foreground = iced_color(theme.foreground);
+        let mut labels: Vec<Element<'_, ComponentEvent>> = self
+            .rows
+            .iter()
+            .take(shown)
+            .enumerate()
+            .map(|(index, _row)| {
+                let parts: Vec<Element<'_, ComponentEvent>> = match self.labels.get(index) {
+                    Some(label) => {
+                        let mut parts: Vec<Element<'_, ComponentEvent>> = Vec::new();
+                        if !label.hash.is_empty() {
+                            let short: String = label.hash.chars().take(7).collect();
+                            parts.push(themed_text(short, 11.0, theme.accent));
+                        }
+                        parts.push(themed_text(label.message.clone(), 11.5, muted(theme)));
+                        if !label.author.is_empty() {
+                            parts.push(muted_text(label.author.clone(), 11.0, theme));
+                        }
+                        parts
+                    }
+                    None => vec![muted_text(format!("commit {}", index + 1), 11.5, theme)],
+                };
+                button(row(parts).spacing(10).align_y(alignment::Vertical::Center))
+                    .width(Length::Fill)
+                    .height(Length::Fixed(ROW_HEIGHT))
+                    .padding([0.0, 0.0])
+                    .style(move |_, status| button::Style {
+                        background: match status {
+                            button::Status::Hovered | button::Status::Pressed => {
+                                Some(Background::Color(hover))
+                            }
+                            _ => None,
+                        },
+                        text_color: foreground,
+                        border: Border {
+                            color: hover,
+                            width: 0.0,
+                            radius: 4.0.into(),
+                        },
+                        shadow: Shadow::default(),
+                        snap: false,
+                    })
+                    .on_press(ComponentEvent::Selected("GitLogGraph".to_string(), index))
+                    .into()
+            })
+            .collect();
+        if self.rows.len() > shown {
+            labels.push(muted_text(
+                format!("… {} commit lagi", self.rows.len() - shown),
+                11.0,
+                theme,
+            ));
+        }
+
+        row(vec![
+            canvas,
+            container(column(labels).spacing(0))
+                .width(Length::Fill)
+                .into(),
+        ])
+        .spacing(8)
+        .into()
+    }
 }
 
 #[cfg(test)]

@@ -60,7 +60,7 @@ assert_eq!(ringkasan.modified, 1);
 
 ## GitLogGraph
 
-Grafik lane branch untuk daftar commit Log Git: tiap branch mendapat lane dan warna sendiri yang konsisten dari ujung sampai lipatannya, garis vertikal kontinu, siku branch/merge membulat, titik commit bercincin warna branch. Komponen ini hanya modelnya — tata letak lane, palet warna, dan geometri sikunya — adapter (iced, GPUI, terminal) yang menggambar. Dipakai Nyawit API untuk panel Log Git-nya.
+Grafik lane branch untuk daftar commit Log Git: tiap branch mendapat lane dan warna sendiri yang konsisten dari ujung sampai lipatannya, garis vertikal kontinu, siku branch/merge membulat, titik commit bercincin warna branch. Komponen ini hanya modelnya — tata letak lane, palet warna, dan geometri sikunya — komponen ini menggambarnya sendiri sebagai widget iced native (canvas). Dipakai Nyawit API untuk panel Log Git-nya.
 
 ![Pratinjau GitLogGraph](../previews/git-log-graph.png)
 
@@ -87,4 +87,4 @@ assert_ne!(
 - `GitLogGraph::new(&commits)` / `with_style(&commits, GitGraphStyle)` — commit terbaru dulu; `GitGraphStyle` mengatur jarak lane, tebal garis, jari-jari titik dan siku, serta lane terbanyak yang digambar.
 - `rows` sejajar commit masukan: `lane`/`color` titiknya, `incoming`/`passing`/`outgoing` garis lane baris itu.
 - `git_lane_color(color, dark)` — palet sepuluh warna cerah yang berputar, versi gelap dan terang.
-- `git_elbow_in_points` / `git_elbow_out_points` — titik garis siku membulat dari lane ke titik commit dan sebaliknya, untuk adapter gambar mana pun.
+- `git_elbow_in_points` / `git_elbow_out_points` — titik garis siku membulat dari lane ke titik commit dan sebaliknya, untuk geometri gambar canvas iced.

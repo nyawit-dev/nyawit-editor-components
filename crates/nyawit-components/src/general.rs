@@ -1,15 +1,29 @@
 //! Komponen umum katalog Nyawit: indikator, pilihan, navigasi, dan pratinjau.
 //!
-//! Seperti modul katalog lainnya, berkas ini hanya menyimpan state dan
-//! perilaku framework-agnostic bertema Hutan. Adapter GPUI/terminal yang
-//! menggambarnya; komponen di sini mengurus nilai, fokus, navigasi
-//! keyboard, keadaan nonaktif, dan penjepitan (clamping) nilai.
+//! Seperti modul katalog lainnya, berkas ini menyimpan state dan
+//! perilaku bertema Hutan sekaligus menggambar dirinya sendiri secara
+//! native di iced lewat metode `view(&self, theme)` di bagian bawah
+//! berkas, tanpa lapisan adapter. Komponen di sini mengurus nilai,
+//! fokus, navigasi keyboard, keadaan nonaktif, dan penjepitan
+//! (clamping) nilai; interaksi view dilaporkan sebagai
+//! [`crate::native::ComponentEvent`].
 
+use crate::native::{
+    accent_bg, faint, hover, iced_color, icon_glyph, muted, muted_text, on_accent, raised,
+    surface_style, themed_text, ComponentEvent,
+};
 use crate::{Size, Tone};
+use iced::font::{Style as FontStyle, Weight};
+use iced::widget::{
+    button, column, container, image as image_widget, progress_bar, radio, rich_text, row,
+    slider as slider_widget, slider, span, text, vertical_slider, Space,
+};
+use iced::{Alignment, Background, Border, ContentFit, Element, Font, Length, Padding, Shadow};
+use nyawit_editor_theme::{Color, Theme};
 
 /// Tombol keyboard yang dipahami komponen interaktif di modul ini.
 ///
-/// Adapter menerjemahkan peristiwa keyboard native ke nilai ini, lalu
+/// Aplikasi menerjemahkan peristiwa keyboard native ke nilai ini, lalu
 /// memanggil `handle_key` pada komponen yang sedang fokus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -37,6 +51,11 @@ pub enum Orientation {
 }
 
 fn clamp_finite(value: f32, min: f32, max: f32) -> f32 {
+    // Batas NaN (field publik bisa diisi apa saja) tidak boleh membuat
+    // f32::clamp panik: perlakukan sebagai 0 dan urutkan batasnya.
+    let min = if min.is_nan() { 0.0 } else { min };
+    let max = if max.is_nan() { min } else { max };
+    let (min, max) = if min <= max { (min, max) } else { (max, min) };
     if value.is_nan() {
         min
     } else {
@@ -62,7 +81,7 @@ pub struct ProgressBar {
     pub size: Size,
     pub label: Option<String>,
     pub show_percent: bool,
-    /// Kemajuan tidak diketahui; adapter menggambar animasi berjalan.
+    /// Kemajuan tidak diketahui; view menggambar bar tak tentu statis.
     pub indeterminate: bool,
     pub disabled: bool,
 }
@@ -136,7 +155,7 @@ impl ProgressBar {
     }
 
     /// Lebar bagian terisi untuk jalur (track) sepanjang `track` piksel logis.
-    /// Pada mode tak tentu mengembalikan 0.0 karena adapter yang menganimasikan.
+    /// Pada mode tak tentu mengembalikan 0.0 karena view menggambar segmen statis.
     pub fn filled_width(&self, track: f32) -> f32 {
         if self.indeterminate {
             0.0
@@ -1042,18 +1061,20 @@ impl Pagination {
                 pages.push(page);
             }
         };
-        for page in 1..=self.boundary_count {
+        // boundary/sibling raksasa (field publik) dijepit ke jumlah
+        // halaman agar loop tidak berjalan selamanya / overflow.
+        let boundary = self.boundary_count.min(self.total_pages);
+        for page in 1..=boundary {
             add(page);
         }
-        for page in self
-            .total_pages
-            .saturating_sub(self.boundary_count)
-            .saturating_add(1)..=self.total_pages
-        {
+        for page in self.total_pages.saturating_sub(boundary).saturating_add(1)..=self.total_pages {
             add(page);
         }
         let start = self.page.saturating_sub(self.sibling_count).max(1);
-        let end = (self.page + self.sibling_count).min(self.total_pages);
+        let end = self
+            .page
+            .saturating_add(self.sibling_count)
+            .min(self.total_pages);
         for page in start..=end {
             add(page);
         }
@@ -1383,7 +1404,13 @@ impl Splitter {
 
     /// Ukuran panel pertama dalam ruang sepanjang `total` piksel logis.
     pub fn first_size(&self, total: f32) -> f32 {
-        total.max(0.0) * self.ratio
+        // Rasio NaN (field publik) tidak boleh meracuni layout.
+        let ratio = if self.ratio.is_finite() {
+            self.ratio.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        total.max(0.0) * ratio
     }
 
     /// Ukuran panel kedua dalam ruang sepanjang `total` piksel logis.
@@ -1818,6 +1845,10 @@ fn parse_link_like(rest: &str, image: bool) -> Option<(String, String, usize)> {
 }
 
 fn parse_inline_inner(text: &str, bold: bool, italic: bool) -> Vec<MarkdownSpan> {
+    parse_inline_depth(text, bold, italic, 0)
+}
+
+fn parse_inline_depth(text: &str, bold: bool, italic: bool, depth: usize) -> Vec<MarkdownSpan> {
     let mut spans = Vec::new();
     let mut rest = text;
     while !rest.is_empty() {
@@ -1886,8 +1917,9 @@ fn parse_inline_inner(text: &str, bold: bool, italic: bool) -> Vec<MarkdownSpan>
         for marker in ["**", "__"] {
             if let Some(inner_start) = rest.strip_prefix(marker) {
                 if let Some(end) = inner_start.find(marker) {
-                    if end > 0 {
-                        for span in parse_inline_inner(&inner_start[..end], true, italic) {
+                    if end > 0 && depth < 32 {
+                        for span in parse_inline_depth(&inner_start[..end], true, italic, depth + 1)
+                        {
                             push_span(&mut spans, span);
                         }
                         rest = &inner_start[end + marker.len()..];
@@ -1915,8 +1947,8 @@ fn parse_inline_inner(text: &str, bold: bool, italic: bool) -> Vec<MarkdownSpan>
                     .is_some_and(|character| character.is_alphanumeric());
             if !intraword_underscore {
                 if let Some(end) = inner_start.find(first) {
-                    if end > 0 {
-                        for span in parse_inline_inner(&inner_start[..end], bold, true) {
+                    if end > 0 && depth < 32 {
+                        for span in parse_inline_depth(&inner_start[..end], bold, true, depth + 1) {
                             push_span(&mut spans, span);
                         }
                         rest = &inner_start[end + first.len_utf8()..];
@@ -2207,6 +2239,1169 @@ impl MarkdownPreview {
     /// Jumlah kata dalam teks polos pratinjau.
     pub fn word_count(&self) -> usize {
         self.plain_text().split_whitespace().count()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// View native iced
+//
+// Setiap komponen menggambar dirinya sendiri bertema Hutan dan melaporkan
+// interaksi sebagai `ComponentEvent`. String identitas event adalah label
+// komponen bila ada, selain itu nama jenis komponennya (mis. "pagination"),
+// sehingga aplikasi bisa membedakan beberapa instance sejenis lewat label.
+// ---------------------------------------------------------------------------
+
+fn event_id(label: &Option<String>, fallback: &str) -> String {
+    label
+        .as_ref()
+        .filter(|label| !label.is_empty())
+        .cloned()
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+fn styled_text<'a>(
+    content: impl Into<String>,
+    size: f32,
+    color: Color,
+    bold: bool,
+    italic: bool,
+    monospace: bool,
+) -> Element<'a, ComponentEvent> {
+    let mut font = if monospace {
+        Font::MONOSPACE
+    } else {
+        Font::DEFAULT
+    };
+    if bold {
+        font.weight = Weight::Bold;
+    }
+    if italic {
+        font.style = FontStyle::Italic;
+    }
+    text(content.into())
+        .size(size)
+        .color(iced_color(color))
+        .font(font)
+        .into()
+}
+
+fn padding_xy(x: f32, y: f32) -> Padding {
+    Padding {
+        top: y,
+        right: x,
+        bottom: y,
+        left: x,
+    }
+}
+
+/// Tombol teks polos tanpa latar (breadcrumb), tetap bertema.
+fn text_button<'a>(
+    content: impl Into<Element<'a, ComponentEvent>>,
+    theme: &Theme,
+    color: Color,
+    message: Option<ComponentEvent>,
+) -> Element<'a, ComponentEvent> {
+    let theme = theme.clone();
+    let enabled = message.is_some();
+    button(content)
+        .padding(padding_xy(4.0, 2.0))
+        .on_press_maybe(message)
+        .style(move |_iced_theme, status| button::Style {
+            background: match status {
+                button::Status::Hovered | button::Status::Pressed if enabled => {
+                    Some(Background::Color(iced_color(hover(&theme))))
+                }
+                _ => None,
+            },
+            text_color: iced_color(if enabled { color } else { theme.line_number }),
+            border: Border {
+                color: iced_color(theme.border),
+                width: 0.0,
+                radius: 4.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        })
+        .into()
+}
+
+fn progress_style(theme: &Theme, bar_color: Color, radius: f32) -> progress_bar::Style {
+    progress_bar::Style {
+        background: Background::Color(iced_color(raised(theme))),
+        bar: Background::Color(iced_color(bar_color)),
+        border: Border {
+            color: iced_color(raised(theme)),
+            width: 0.0,
+            radius: radius.into(),
+        },
+    }
+}
+
+fn slider_style(theme: &Theme, tone_color: Color, thin: bool) -> slider::Style {
+    slider::Style {
+        rail: slider::Rail {
+            backgrounds: (
+                Background::Color(iced_color(tone_color)),
+                Background::Color(iced_color(raised(theme))),
+            ),
+            width: if thin { 4.0 } else { 6.0 },
+            border: Border {
+                color: iced_color(raised(theme)),
+                width: 0.0,
+                radius: 3.0.into(),
+            },
+        },
+        handle: slider::Handle {
+            shape: if thin {
+                slider::HandleShape::Rectangle {
+                    width: 6,
+                    border_radius: 3.0.into(),
+                }
+            } else {
+                slider::HandleShape::Circle { radius: 9.0 }
+            },
+            background: Background::Color(iced_color(theme.foreground)),
+            border_width: 1.0,
+            border_color: iced_color(theme.accent),
+        },
+    }
+}
+
+impl ProgressBar {
+    /// Gambar batang kemajuan lama: label tebal 12.5px + persen redup
+    /// 12px berjarak 8 (bukan rata kanan), batang tinggi 9 (Medium)
+    /// radius penuh, trek `raised`, isi warna nada. Tak tentu tampil
+    /// fraksi statis 0.4 dengan teks "tak tentu" seperti lama.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let girth = match self.size {
+            Size::Small => 6.0,
+            Size::Medium => 9.0,
+            Size::Large => 12.0,
+        };
+        let bar_color = if self.disabled {
+            theme.line_number
+        } else {
+            self.tone.color(theme)
+        };
+        let fraction = if self.indeterminate {
+            0.4
+        } else {
+            self.fraction()
+        };
+        let theme_bar = theme.clone();
+        let bar: Element<'_, ComponentEvent> = progress_bar(0.0..=1.0, fraction)
+            .length(Length::Fill)
+            .girth(Length::Fixed(girth))
+            .style(move |_iced_theme| progress_style(&theme_bar, bar_color, girth / 2.0))
+            .into();
+        let mut content = column![].spacing(8).width(Length::Fill);
+        if self.label.is_some() || self.show_percent {
+            let mut header = row![].spacing(8).align_y(Alignment::Center);
+            if let Some(label) = &self.label {
+                header = header.push(styled_text(
+                    label.clone(),
+                    12.5,
+                    if self.disabled {
+                        theme.line_number
+                    } else {
+                        theme.foreground
+                    },
+                    true,
+                    false,
+                    false,
+                ));
+            }
+            if self.show_percent {
+                header = header.push(themed_text(
+                    if self.indeterminate {
+                        "tak tentu".to_string()
+                    } else {
+                        self.percent_text()
+                    },
+                    12.0,
+                    muted(theme),
+                ));
+            }
+            content = content.push(header);
+        }
+        content.push(bar).into()
+    }
+}
+
+impl Spinner {
+    /// Gambar indikator lama: 8 titik 7px berjarak 4, warna nada dengan
+    /// jejak opacity menurun dari titik aktif; berhenti tampil redup
+    /// rata. Label (bila ada) redup 12.5px di kanan.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let tone = self.tone.color(theme);
+        let active = ((self.fraction() * 8.0) as usize).min(7);
+        let dots: Vec<Element<'_, ComponentEvent>> = (0..8)
+            .map(|index| {
+                let distance = (index + 8 - active) % 8;
+                let alpha = if self.running {
+                    1.0 - (distance as f32 / 8.0) * 0.85
+                } else {
+                    0.35
+                };
+                let color = tone.with_alpha((alpha * 255.0) as u8);
+                container(Space::new().width(7.0).height(7.0))
+                    .style(move |_iced_theme| container::Style {
+                        text_color: None,
+                        background: Some(Background::Color(iced_color(color))),
+                        border: Border {
+                            color: iced_color(color),
+                            width: 0.0,
+                            radius: 3.5.into(),
+                        },
+                        shadow: Shadow::default(),
+                        snap: false,
+                    })
+                    .into()
+            })
+            .collect();
+        let mut content = row![row(dots).spacing(4).align_y(Alignment::Center)]
+            .spacing(8)
+            .align_y(Alignment::Center);
+        if let Some(label) = &self.label {
+            content = content.push(themed_text(label.clone(), 12.5, muted(theme)));
+        }
+        content.into()
+    }
+}
+
+impl Slider {
+    /// Gambar penggeser nilai bertema Hutan.
+    ///
+    /// Menggeser melaporkan [`ComponentEvent::ValueChanged`] dengan
+    /// nilai yang sudah dijepit ke `min`..=`max` dan dijepret ke
+    /// `step` (langkah 0 berarti nilai bebas). Slider nonaktif tampil
+    /// sebagai batang statis redup yang tidak bisa digeser.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let font_size = self.size.font_size();
+        let id = event_id(&self.label, "slider");
+        let (min, max) = if self.min <= self.max {
+            (self.min, self.max)
+        } else {
+            (self.max, self.min)
+        };
+        let value = clamp_finite(self.value, min, max);
+        let tone_color = if self.disabled {
+            theme.line_number
+        } else {
+            self.tone.color(theme)
+        };
+
+        let track: Element<'_, ComponentEvent> = if self.disabled || max <= min {
+            let theme = theme.clone();
+            progress_bar(min..=max.max(min + f32::EPSILON), value)
+                .length(Length::Fill)
+                .girth(Length::Fixed(6.0))
+                .style(move |_iced_theme| progress_style(&theme, tone_color, 3.0))
+                .into()
+        } else {
+            let step = if self.step > 0.0 && self.step.is_finite() {
+                self.step
+            } else {
+                (max - min) / 1000.0
+            };
+            let theme = theme.clone();
+            slider_widget(min..=max, value, move |new_value| {
+                let clamped = clamp_finite(new_value, min, max);
+                let snapped = if step > 0.0 && clamped != min && clamped != max {
+                    clamp_finite(min + ((clamped - min) / step).round() * step, min, max)
+                } else {
+                    clamped
+                };
+                ComponentEvent::ValueChanged(id.clone(), snapped)
+            })
+            .step(step)
+            .width(Length::Fill)
+            .style(move |_iced_theme, _status| slider_style(&theme, tone_color, false))
+            .into()
+        };
+
+        let _ = font_size;
+        let mut content = column![].spacing(8).width(Length::Fill);
+        if self.label.is_some() || self.show_value {
+            let mut header = row![].spacing(8).align_y(Alignment::Center);
+            if let Some(label) = &self.label {
+                header = header.push(styled_text(
+                    label.clone(),
+                    12.5,
+                    if self.disabled {
+                        theme.line_number
+                    } else {
+                        theme.foreground
+                    },
+                    true,
+                    false,
+                    false,
+                ));
+            }
+            if self.show_value {
+                header = header.push(themed_text(self.value_text(), 12.0, muted(theme)));
+            }
+            content = content.push(header);
+        }
+        content.push(track).into()
+    }
+}
+
+impl RadioGroup {
+    /// Gambar kelompok radio bertema Hutan sesuai arah susunannya.
+    ///
+    /// Memilih pilihan melaporkan [`ComponentEvent::Selected`] dengan
+    /// indeks pilihan. Pilihan nonaktif (atau seluruh kelompok
+    /// nonaktif) tampil redup dan tidak bisa dipilih.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let font_size = self.size.font_size();
+        let id = event_id(&self.label, "radio-group");
+        let options: Vec<Element<'_, ComponentEvent>> = self
+            .options
+            .iter()
+            .enumerate()
+            .map(|(index, option)| {
+                if self.disabled || option.disabled {
+                    row![
+                        muted_text(
+                            if self.is_selected(index) {
+                                "●"
+                            } else {
+                                "○"
+                            },
+                            font_size + 2.0,
+                            theme,
+                        ),
+                        muted_text(option.label.clone(), font_size, theme),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .into()
+                } else {
+                    let theme = theme.clone();
+                    let id = id.clone();
+                    let selected = self.is_selected(index);
+                    radio(
+                        option.label.clone(),
+                        index,
+                        self.selected,
+                        move |selected| ComponentEvent::Selected(id, selected),
+                    )
+                    .size(18.0)
+                    .spacing(9.0)
+                    .text_size(13.0)
+                    .style(move |_iced_theme, status| radio::Style {
+                        background: Background::Color(iced_color(raised(&theme))),
+                        dot_color: iced_color(theme.accent),
+                        border_width: 1.0,
+                        border_color: iced_color(
+                            if selected || matches!(status, radio::Status::Hovered { .. }) {
+                                theme.accent
+                            } else {
+                                theme.border
+                            },
+                        ),
+                        text_color: Some(iced_color(theme.foreground)),
+                    })
+                    .into()
+                }
+            })
+            .collect();
+
+        let options: Element<'_, ComponentEvent> = match self.orientation {
+            Orientation::Horizontal => row(options).spacing(16).align_y(Alignment::Center).into(),
+            Orientation::Vertical => column(options).spacing(8).into(),
+        };
+
+        match &self.label {
+            Some(label) => column![
+                styled_text(
+                    label.clone(),
+                    font_size,
+                    theme.foreground,
+                    true,
+                    false,
+                    false
+                ),
+                options,
+            ]
+            .spacing(6)
+            .into(),
+            None => options,
+        }
+    }
+}
+
+impl SegmentedControl {
+    /// Gambar kontrol bersegmen lama: wadah `raised` berbingkai radius
+    /// 8 padding 3 jarak 3; segmen sama lebar padding-y 6 radius 6,
+    /// terpilih aksen teks `on_accent` semibold 12.5px, lain panel
+    /// teks redup. Klik melaporkan `Selected("segmented-control", i)`.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let segments: Vec<Element<'_, ComponentEvent>> = self
+            .segments
+            .iter()
+            .enumerate()
+            .map(|(index, segment)| {
+                let selected = self.is_selected(index);
+                let label = match &segment.icon {
+                    Some(icon) => format!("{} {}", icon_glyph(icon), segment.label),
+                    None => segment.label.clone(),
+                };
+                let message = (!self.disabled && !segment.disabled)
+                    .then(|| ComponentEvent::Selected("segmented-control".to_string(), index));
+                let fg = if message.is_none() {
+                    theme.line_number
+                } else if selected {
+                    on_accent(theme)
+                } else {
+                    muted(theme)
+                };
+                let theme = theme.clone();
+                button(text(label).size(12.5).font(Font {
+                    weight: if selected {
+                        Weight::Semibold
+                    } else {
+                        Weight::Normal
+                    },
+                    ..Font::DEFAULT
+                }))
+                .padding([6.0, 0.0])
+                .width(Length::FillPortion(1))
+                .on_press_maybe(message)
+                .style(move |_iced_theme, status| {
+                    let background = if selected {
+                        theme.accent
+                    } else {
+                        match status {
+                            button::Status::Hovered | button::Status::Pressed => hover(&theme),
+                            _ => theme.current_line,
+                        }
+                    };
+                    button::Style {
+                        background: Some(Background::Color(iced_color(background))),
+                        text_color: iced_color(fg),
+                        border: Border {
+                            color: iced_color(background),
+                            width: 0.0,
+                            radius: 6.0.into(),
+                        },
+                        shadow: Shadow::default(),
+                        snap: false,
+                    }
+                })
+                .into()
+            })
+            .collect();
+        let theme = theme.clone();
+        container(row(segments).spacing(3).align_y(Alignment::Center))
+            .padding(3.0)
+            .width(Length::Fill)
+            .style(move |_iced_theme| container::Style {
+                text_color: Some(iced_color(theme.foreground)),
+                background: Some(Background::Color(iced_color(raised(&theme)))),
+                border: Border {
+                    color: iced_color(theme.border),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                shadow: Shadow::default(),
+                snap: false,
+            })
+            .into()
+    }
+}
+
+impl Breadcrumb {
+    /// Gambar jejak lama: item padding 4x2 radius 4 12px, terakhir
+    /// foreground semibold, lain biru fungsi; pemisah pudar; semua
+    /// item bisa diklik melaporkan `Selected("breadcrumb", i)`.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let last = self.items.len().checked_sub(1);
+        let mut content = row![].spacing(4).align_y(Alignment::Center);
+        for (index, item) in self.items.iter().enumerate() {
+            if index > 0 {
+                content = content.push(themed_text(self.separator.clone(), 12.0, faint(theme)));
+            }
+            let is_last = Some(index) == last;
+            let color = if item.disabled {
+                theme.line_number
+            } else if is_last {
+                theme.foreground
+            } else {
+                theme.syntax.function
+            };
+            let message =
+                (!item.disabled).then(|| ComponentEvent::Selected("breadcrumb".to_string(), index));
+            content = content.push(text_button(
+                styled_text(item.label.clone(), 12.0, color, is_last, false, false),
+                theme,
+                color,
+                message,
+            ));
+        }
+        content.into()
+    }
+}
+
+impl Pagination {
+    /// Gambar navigasi halaman lama: tombol kecil ‹/›, halaman 28x28
+    /// radius 7 (aktif aksen teks `on_accent` semibold 12px, lain
+    /// `raised` teks redup berbingkai), elipsis pudar. Klik melaporkan
+    /// `Selected("pagination", halaman)`.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let small_button = |label: &str, page: Option<usize>| -> Element<'_, ComponentEvent> {
+            let theme = theme.clone();
+            let enabled = page.is_some();
+            button(text(label.to_owned()).size(11.5).font(Font {
+                weight: Weight::Semibold,
+                ..Font::DEFAULT
+            }))
+            .padding([0.0, 8.0])
+            .height(24.0)
+            .on_press_maybe(
+                page.map(|page| ComponentEvent::Selected("pagination".to_string(), page)),
+            )
+            .style(move |_iced_theme, status| button::Style {
+                background: Some(Background::Color(iced_color(match status {
+                    button::Status::Hovered | button::Status::Pressed if enabled => hover(&theme),
+                    _ => raised(&theme),
+                }))),
+                text_color: iced_color(if enabled {
+                    theme.foreground
+                } else {
+                    theme.line_number
+                }),
+                border: Border {
+                    color: iced_color(theme.border),
+                    width: 1.0,
+                    radius: 5.0.into(),
+                },
+                shadow: Shadow::default(),
+                snap: false,
+            })
+            .into()
+        };
+        let mut content = row![].spacing(8).align_y(Alignment::Center);
+        content = content.push(small_button(
+            "‹",
+            self.can_previous().then(|| self.page - 1),
+        ));
+        for item in self.page_numbers() {
+            match item {
+                PaginationItem::Page(page) => {
+                    let selected = page == self.page;
+                    let theme = theme.clone();
+                    let fg = if selected {
+                        on_accent(&theme)
+                    } else {
+                        muted(&theme)
+                    };
+                    content = content.push(
+                        button(text(page.to_string()).size(12).font(Font {
+                            weight: if selected {
+                                Weight::Semibold
+                            } else {
+                                Weight::Normal
+                            },
+                            ..Font::DEFAULT
+                        }))
+                        .padding(0)
+                        .width(28.0)
+                        .height(28.0)
+                        .on_press_maybe(
+                            (!self.disabled)
+                                .then(|| ComponentEvent::Selected("pagination".to_string(), page)),
+                        )
+                        .style(move |_iced_theme, status| {
+                            let background = if selected {
+                                theme.accent
+                            } else {
+                                match status {
+                                    button::Status::Hovered | button::Status::Pressed => {
+                                        hover(&theme)
+                                    }
+                                    _ => raised(&theme),
+                                }
+                            };
+                            button::Style {
+                                background: Some(Background::Color(iced_color(background))),
+                                text_color: iced_color(fg),
+                                border: Border {
+                                    color: iced_color(if selected {
+                                        theme.accent
+                                    } else {
+                                        theme.border
+                                    }),
+                                    width: 1.0,
+                                    radius: 7.0.into(),
+                                },
+                                shadow: Shadow::default(),
+                                snap: false,
+                            }
+                        }),
+                    );
+                }
+                PaginationItem::Ellipsis => {
+                    content = content.push(themed_text("…", 12.0, faint(theme)));
+                }
+            }
+        }
+        content = content.push(small_button("›", self.can_next().then(|| self.page + 1)));
+        content.into()
+    }
+}
+
+impl Accordion {
+    /// Gambar akordeon lama: kepala padding 12x8 radius 7 `raised`
+    /// berbingkai, judul semibold 12.5px, chevron ▴/▾ redup 12px di
+    /// kanan; isi padding 12x6 12px redup; jarak antar item 8.
+    /// Klik kepala melaporkan `Selected(judul, i)`.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let items: Vec<Element<'_, ComponentEvent>> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let message =
+                    (!item.disabled).then(|| ComponentEvent::Selected(item.title.clone(), index));
+                let theme_header = theme.clone();
+                let header = button(
+                    row![
+                        text(item.title.clone())
+                            .size(12.5)
+                            .font(Font {
+                                weight: Weight::Semibold,
+                                ..Font::DEFAULT
+                            })
+                            .color(iced_color(if item.disabled {
+                                theme.line_number
+                            } else {
+                                theme.foreground
+                            })),
+                        Space::new().width(Length::Fill),
+                        themed_text(if item.expanded { "▴" } else { "▾" }, 12.0, muted(theme),),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
+                )
+                .padding([8.0, 12.0])
+                .width(Length::Fill)
+                .on_press_maybe(message)
+                .style(move |_iced_theme, status| button::Style {
+                    background: Some(Background::Color(iced_color(match status {
+                        button::Status::Hovered | button::Status::Pressed => hover(&theme_header),
+                        _ => raised(&theme_header),
+                    }))),
+                    text_color: iced_color(theme_header.foreground),
+                    border: Border {
+                        color: iced_color(theme_header.border),
+                        width: 1.0,
+                        radius: 7.0.into(),
+                    },
+                    shadow: Shadow::default(),
+                    snap: false,
+                });
+                if item.expanded {
+                    column![
+                        header,
+                        container(themed_text(item.body.clone(), 12.0, muted(theme)))
+                            .padding([6.0, 12.0])
+                            .width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .width(Length::Fill)
+                    .into()
+                } else {
+                    header.into()
+                }
+            })
+            .collect();
+        column(items).spacing(8).width(Length::Fill).into()
+    }
+}
+
+impl Splitter {
+    /// Gambar pembagi lama (mendatar): panel tinggi 64 radius 8
+    /// berbingkai; kiri aksen lembut selebar rasio berisi persen 11.5px
+    /// di tengah, pegangan 12px "⋮" redup (klik melaporkan
+    /// `Pressed("splitter:reset")`), kanan `raised` "Panel kanan"
+    /// redup 11.5px. Susunan tegak tetap slider tipis yang melaporkan
+    /// `ValueChanged("splitter", rasio)`.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let (min, max) = self.bounds();
+        let ratio = clamp_finite(self.ratio, min, max);
+        if self.orientation == Orientation::Horizontal {
+            let left_portion = ((ratio * 1000.0).round() as u16).max(1);
+            let right_portion = (((1.0 - ratio) * 1000.0).round() as u16).max(1);
+            let theme_left = theme.clone();
+            let theme_right = theme.clone();
+            let theme_handle = theme.clone();
+            let panel = row![
+                container(themed_text(
+                    format!("{}%", (ratio * 100.0).round() as i32),
+                    11.5,
+                    theme.foreground,
+                ),)
+                .width(Length::FillPortion(left_portion))
+                .height(Length::Fill)
+                .center_y(Length::Fill)
+                .style(move |_iced_theme| container::Style {
+                    text_color: Some(iced_color(theme_left.foreground)),
+                    background: Some(Background::Color(iced_color(accent_bg(&theme_left)))),
+                    border: Border::default(),
+                    shadow: Shadow::default(),
+                    snap: false,
+                }),
+                button(themed_text("⋮", 12.0, muted(theme)),)
+                    .padding(0)
+                    .width(12.0)
+                    .height(Length::Fill)
+                    .on_press_maybe(
+                        (!self.disabled)
+                            .then(|| ComponentEvent::Pressed("splitter:reset".to_string())),
+                    )
+                    .style(move |_iced_theme, status| button::Style {
+                        background: Some(Background::Color(iced_color(match status {
+                            button::Status::Hovered | button::Status::Pressed =>
+                                hover(&theme_handle),
+                            _ => theme_handle.current_line,
+                        }))),
+                        text_color: iced_color(muted(&theme_handle)),
+                        border: Border::default(),
+                        shadow: Shadow::default(),
+                        snap: false,
+                    }),
+                container(themed_text("Panel kanan", 11.5, muted(theme)),)
+                    .width(Length::FillPortion(right_portion))
+                    .height(Length::Fill)
+                    .center_y(Length::Fill)
+                    .style(move |_iced_theme| container::Style {
+                        text_color: Some(iced_color(theme_right.foreground)),
+                        background: Some(Background::Color(iced_color(raised(&theme_right)))),
+                        border: Border::default(),
+                        shadow: Shadow::default(),
+                        snap: false,
+                    }),
+            ]
+            .height(64.0);
+            let theme = theme.clone();
+            return container(panel)
+                .width(Length::Fill)
+                .height(64.0)
+                .style(move |_iced_theme| container::Style {
+                    text_color: Some(iced_color(theme.foreground)),
+                    background: Some(Background::Color(iced_color(theme.current_line))),
+                    border: Border {
+                        color: iced_color(theme.border),
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    shadow: Shadow::default(),
+                    snap: false,
+                })
+                .into();
+        }
+        let step = if self.step.is_finite() && self.step > 0.0 {
+            self.step
+        } else {
+            0.05
+        };
+        let theme = theme.clone();
+        vertical_slider(min..=max, min + max - ratio, move |value| {
+            ComponentEvent::ValueChanged(
+                "splitter".to_string(),
+                clamp_finite(min + max - value, min, max),
+            )
+        })
+        .step(step)
+        .width(18.0)
+        // Tinggi tetap: Fill di dalam kolom yang bisa digulir membuat
+        // slider tegak meledak setinggi seluruh isi.
+        .height(120.0)
+        .style(move |_iced_theme, _status| slider_style(&theme, theme.accent, true))
+        .into()
+    }
+}
+
+/// Jalur berkas lokal dari `src` gambar, bila memang berkas lokal yang
+/// ada. URL jarak jauh dan berkas yang tidak ada menghasilkan `None`.
+fn local_image_path(src: &str) -> Option<std::path::PathBuf> {
+    let path = src.strip_prefix("file://").unwrap_or(src);
+    if path.contains("://") || path.is_empty() {
+        return None;
+    }
+    let path = std::path::Path::new(path);
+    path.is_file().then(|| path.to_path_buf())
+}
+
+fn content_fit(fit: ImageFit) -> ContentFit {
+    match fit {
+        ImageFit::Contain => ContentFit::Contain,
+        ImageFit::Cover => ContentFit::Cover,
+        ImageFit::Fill => ContentFit::Fill,
+        ImageFit::Original => ContentFit::None,
+    }
+}
+
+/// Kotak pengganti bertema untuk gambar yang belum/gagal tampil atau
+/// bukan berkas lokal: inisial teks alternatif di tengah kartu.
+fn image_placeholder<'a>(
+    image: &Image,
+    theme: &Theme,
+    width: Length,
+    height: Length,
+    compact: bool,
+) -> Element<'a, ComponentEvent> {
+    let placeholder = image.placeholder_text().to_string();
+    let initial = placeholder
+        .chars()
+        .next()
+        .map(|character| character.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".to_string());
+    let glyph = if image.state == ImageState::Failed {
+        icon_glyph("warning")
+    } else {
+        icon_glyph("file")
+    };
+    let mut content = column![
+        muted_text(glyph, if compact { 14.0 } else { 20.0 }, theme),
+        styled_text(
+            initial,
+            if compact { 16.0 } else { 28.0 },
+            theme.accent,
+            true,
+            false,
+            false,
+        ),
+    ]
+    .spacing(4)
+    .align_x(Alignment::Center);
+    if !compact {
+        content = content.push(muted_text(placeholder.clone(), 13.0, theme));
+        if placeholder != image.src && !image.src.is_empty() {
+            content = content.push(muted_text(image.src.clone(), 11.0, theme));
+        }
+    }
+    let theme = theme.clone();
+    container(content)
+        .width(width)
+        .height(height)
+        .center_x(width)
+        .center_y(height)
+        .style(move |_iced_theme| surface_style(&theme, 8.0))
+        .into()
+}
+
+impl Image {
+    /// Gambar gambar bertema Hutan.
+    ///
+    /// Bila `src` adalah berkas lokal yang ada (dan keadaan bukan
+    /// gagal), gambar ditampilkan dengan widget `image` iced menurut
+    /// ukuran dan [`ImageFit`]-nya; selain itu tampil kotak pengganti
+    /// bertema berisi inisial dan teks alternatif.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let width = self
+            .width
+            .map(|width| Length::Fixed(width as f32))
+            .unwrap_or(Length::Fill);
+        let height = self
+            .height
+            .map(|height| Length::Fixed(height as f32))
+            .unwrap_or(Length::Fixed(180.0));
+        if self.state != ImageState::Failed {
+            if let Some(path) = local_image_path(&self.src) {
+                return image_widget(image_widget::Handle::from_path(path))
+                    .width(width)
+                    .height(height)
+                    .content_fit(content_fit(self.fit))
+                    .into();
+            }
+        }
+        image_placeholder(self, theme, width, height, false)
+    }
+}
+
+impl Thumbnail {
+    /// Gambar thumbnail lama: kotak selebar kartu tinggi 84 aksen
+    /// lembut radius 8 berbingkai (aksen bila terpilih) berisi "☀"
+    /// peringatan dan "▲ ▲" aksen; di bawahnya keterangan pudar
+    /// 11.5px dan pil "✓ Dipilih"/teks "Klik pilih". Klik melaporkan
+    /// `Pressed(alt)`. Berkas lokal sungguhan tetap ditampilkan.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let message = (!self.disabled)
+            .then(|| ComponentEvent::Pressed(self.image.placeholder_text().to_string()));
+        let theme_box = theme.clone();
+        let selected = self.selected;
+        let inner: Element<'_, ComponentEvent> = if self.image.state != ImageState::Failed {
+            match local_image_path(&self.image.src) {
+                Some(path) => image_widget(image_widget::Handle::from_path(path))
+                    .width(Length::Fill)
+                    .height(Length::Fixed(84.0))
+                    .content_fit(ContentFit::Cover)
+                    .into(),
+                None => column![
+                    themed_text("☀", 20.0, theme.syntax.number),
+                    themed_text("▲ ▲", 22.0, theme.accent),
+                ]
+                .spacing(8)
+                .into(),
+            }
+        } else {
+            column![
+                themed_text("☀", 20.0, theme.syntax.number),
+                themed_text("▲ ▲", 22.0, theme.accent),
+            ]
+            .spacing(8)
+            .into()
+        };
+        let caption = match (self.image.width, self.image.height) {
+            (Some(width), Some(height)) => format!("{} · {width}×{height}", self.image.src),
+            _ => self.image.src.clone(),
+        };
+        let status: Element<'_, ComponentEvent> = if selected {
+            let theme_pill = theme.clone();
+            container(
+                text("✓ Dipilih")
+                    .size(11)
+                    .font(Font {
+                        weight: Weight::Semibold,
+                        ..Font::DEFAULT
+                    })
+                    .color(iced_color(theme.accent)),
+            )
+            .padding([2.0, 8.0])
+            .style(move |_iced_theme| container::Style {
+                text_color: Some(iced_color(theme_pill.accent)),
+                background: Some(Background::Color(iced_color(accent_bg(&theme_pill)))),
+                border: Border {
+                    color: iced_color(theme_pill.accent),
+                    width: 1.0,
+                    radius: 999.0.into(),
+                },
+                shadow: Shadow::default(),
+                snap: false,
+            })
+            .into()
+        } else {
+            themed_text("Klik pilih", 11.0, muted(theme))
+        };
+        column![
+            button(inner)
+                .padding(0)
+                .width(Length::Fill)
+                .height(84.0)
+                .on_press_maybe(message)
+                .style(move |_iced_theme, _status| button::Style {
+                    background: Some(Background::Color(iced_color(accent_bg(&theme_box)))),
+                    text_color: iced_color(theme_box.foreground),
+                    border: Border {
+                        color: iced_color(if selected {
+                            theme_box.accent
+                        } else {
+                            theme_box.border
+                        }),
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    shadow: Shadow::default(),
+                    snap: false,
+                }),
+            row![themed_text(caption, 11.5, faint(theme)), status]
+                .spacing(8)
+                .align_y(Alignment::Center),
+        ]
+        .spacing(8)
+        .width(Length::Fill)
+        .into()
+    }
+}
+
+/// Span Markdown menjadi span teks kaya iced: tebal/miring/kode/tautan
+/// dipertahankan, gambar sebaris tampil sebagai teks alternatifnya.
+fn markdown_spans(
+    spans: &[MarkdownSpan],
+    theme: &Theme,
+    base_color: Color,
+    force_bold: bool,
+) -> Vec<iced::widget::text::Span<'static, String>> {
+    spans
+        .iter()
+        .map(|md_span| {
+            let mut font = if md_span.code {
+                Font::MONOSPACE
+            } else {
+                Font::DEFAULT
+            };
+            if md_span.bold || force_bold {
+                font.weight = Weight::Bold;
+            }
+            if md_span.italic {
+                font.style = FontStyle::Italic;
+            }
+            let color = if md_span.image {
+                theme.line_number
+            } else if md_span.is_link() {
+                theme.syntax.function
+            } else if md_span.code {
+                theme.accent
+            } else if md_span.bold && !force_bold {
+                theme.foreground
+            } else {
+                base_color
+            };
+            let text = if md_span.image {
+                format!("[{}]", md_span.text)
+            } else {
+                md_span.text.clone()
+            };
+            span(text)
+                .font(font)
+                .color(iced_color(color))
+                .underline(md_span.is_link())
+                .link_maybe(if md_span.is_link() {
+                    md_span.link.clone()
+                } else {
+                    None
+                })
+        })
+        .collect()
+}
+
+fn markdown_rich_text<'a>(
+    spans: &[MarkdownSpan],
+    theme: &Theme,
+    size: f32,
+    base_color: Color,
+    force_bold: bool,
+) -> Element<'a, ComponentEvent> {
+    rich_text(markdown_spans(spans, theme, base_color, force_bold))
+        .size(size)
+        .width(Length::Fill)
+        .on_link_click(ComponentEvent::Pressed)
+        .into()
+}
+
+impl MarkdownPreview {
+    /// Gambar pratinjau Markdown bertema Hutan dari blok hasil uraian
+    /// model yang sudah ada (tanpa pengurai eksternal): judul besar
+    /// tebal, paragraf teks kaya, blok kode monospace dalam kartu,
+    /// daftar berbutir/bernomor, kutipan berbingkai kiri, dan garis
+    /// pemisah. Mengklik tautan melaporkan [`ComponentEvent::Pressed`]
+    /// dengan tujuan tautannya.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let base = 12.5;
+        if self.blocks.is_empty() {
+            return muted_text("Pratinjau kosong", base, theme);
+        }
+        let blocks: Vec<Element<'_, ComponentEvent>> = self
+            .blocks
+            .iter()
+            .map(|block| match block {
+                MarkdownBlock::Heading { level, spans } => {
+                    let size = match level {
+                        1 => 16.0,
+                        2 => 14.0,
+                        _ => 13.0,
+                    };
+                    markdown_rich_text(spans, theme, size, theme.foreground, true)
+                }
+                MarkdownBlock::Paragraph { spans } => {
+                    markdown_rich_text(spans, theme, base, muted(theme), false)
+                }
+                MarkdownBlock::CodeBlock { language: _, code } => {
+                    let theme_code = theme.clone();
+                    container(styled_text(
+                        code.clone(),
+                        11.5,
+                        theme.accent,
+                        false,
+                        false,
+                        true,
+                    ))
+                    .padding([7.0, 10.0])
+                    .width(Length::Fill)
+                    .style(move |_iced_theme| container::Style {
+                        text_color: Some(iced_color(theme_code.accent)),
+                        background: Some(Background::Color(iced_color(theme_code.background))),
+                        border: Border {
+                            color: iced_color(theme_code.border),
+                            width: 1.0,
+                            radius: 6.0.into(),
+                        },
+                        shadow: Shadow::default(),
+                        snap: false,
+                    })
+                    .into()
+                }
+                MarkdownBlock::List { ordered, items } => {
+                    let rows: Vec<Element<'_, ComponentEvent>> = items
+                        .iter()
+                        .enumerate()
+                        .map(|(index, item)| {
+                            row![
+                                themed_text(
+                                    if *ordered {
+                                        format!("{}.", index + 1)
+                                    } else {
+                                        "•".to_string()
+                                    },
+                                    12.0,
+                                    theme.accent,
+                                ),
+                                markdown_rich_text(item, theme, 12.0, muted(theme), false),
+                            ]
+                            .spacing(6)
+                            .width(Length::Fill)
+                            .into()
+                        })
+                        .collect();
+                    column(rows).spacing(4).width(Length::Fill).into()
+                }
+                MarkdownBlock::Quote { spans } => {
+                    let theme = theme.clone();
+                    container(
+                        row![
+                            container(Space::new().width(2.0).height(Length::Fill)).style({
+                                let theme_bar = theme.clone();
+                                move |_iced_theme| container::Style {
+                                    text_color: None,
+                                    background: Some(Background::Color(iced_color(
+                                        theme_bar.accent,
+                                    ))),
+                                    border: Border::default(),
+                                    shadow: Shadow::default(),
+                                    snap: false,
+                                }
+                            },),
+                            markdown_rich_text(spans, &theme, 12.0, muted(&theme), false),
+                        ]
+                        .spacing(8),
+                    )
+                    .width(Length::Fill)
+                    .into()
+                }
+                MarkdownBlock::ThematicBreak => {
+                    let theme = theme.clone();
+                    container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
+                        .width(Length::Fill)
+                        .style(move |_iced_theme| container::Style {
+                            text_color: Some(iced_color(theme.foreground)),
+                            background: Some(Background::Color(iced_color(theme.border))),
+                            border: Border {
+                                color: iced_color(theme.border),
+                                width: 0.0,
+                                radius: 0.0.into(),
+                            },
+                            shadow: Shadow::default(),
+                            snap: false,
+                        })
+                        .into()
+                }
+            })
+            .collect();
+        column(blocks).spacing(8).width(Length::Fill).into()
     }
 }
 

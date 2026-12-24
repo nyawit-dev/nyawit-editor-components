@@ -1,6 +1,6 @@
 # Komponen Dasar
 
-Lima komponen fondasi tampilan bertema **Hutan** (`nyawit-editor-theme`), siap dipakai secara framework-agnostic maupun dirender native melalui `nyawit-editor-gpui`. Semua contoh di halaman ini diverifikasi compiler lewat [docs_examples.rs](../../examples/demo/src/bin/docs_examples.rs).
+Lima komponen fondasi tampilan bertema **Hutan** (`nyawit-editor-theme`), siap dipakai secara iced native maupun dirender native melalui `nyawit-components`. Semua contoh di halaman ini diverifikasi compiler lewat [docs_examples.rs](../../examples/demo/src/bin/docs_examples.rs).
 
 ---
 

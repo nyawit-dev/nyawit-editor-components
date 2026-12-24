@@ -3,9 +3,9 @@
 ## Prasyarat
 
 - **Rust 1.90+** (Edition 2021).
-- Crate inti (`nyawit-editor-core`, `nyawit-editor-theme`, `nyawit-editor-highlight`, `nyawit-editor`, `nyawit-components`) tidak membutuhkan dependensi sistem grafis apa pun.
+- Crate inti teks/tema/highlight tidak membutuhkan dependensi sistem grafis; `nyawit-components` dan `nyawit-editor` bergantung pada `iced 0.14`.
 - Fitur `tree-sitter` bersifat opsional di crate `nyawit-editor` / `nyawit-editor-highlight`.
-- Showcase GPUI (`nyawit-editor-gpui` & `nyawit-showcase`) memakai `gpui 0.3` beserta library grafis platform (di Linux membutuhkan paket dev Wayland/X11/Vulkan/Fontconfig seperti di CI).
+- Showcase iced (`nyawit-showcase`) memakai `iced 0.14` beserta library grafis platform (di Linux membutuhkan paket dev Wayland/X11/xkbcommon/fontconfig seperti di CI).
 
 ## Instalasi di Proyek Anda
 
@@ -19,7 +19,7 @@ Atau tulis di `Cargo.toml`:
 
 ```toml
 [dependencies]
-nyawit-components = "0.2"
+nyawit-components = "0.2" # 0.3.0 iced native belum diterbitkan
 nyawit-editor = "0.2"
 
 # Opsional: aktifkan parser tree-sitter (Rust + JSON; `tree-sitter-all` untuk semua grammar)
@@ -49,12 +49,12 @@ fn main() {
 }
 ```
 
-Semua komponen di `nyawit-components` berbentuk struct data + metode state. Lapisan adapter Anda (baik **GPUI**, terminal, atau target UI lain) membaca field publiknya, mengambil warna dari `Theme`, lalu merender tampilan dari state terkini. Lanjut baca [arsitektur](arsitektur.md).
+Semua komponen di `nyawit-components` berbentuk struct data + metode state. Setiap komponen menggambar dirinya sendiri: panggil `komponen.view(&theme)` untuk mendapat `iced::Element<'_, ComponentEvent>`, lalu petakan event-nya ke pesan aplikasi Anda. Lanjut baca [arsitektur](arsitektur.md).
 
 ## Menjalankan Proyek Sampel
 
 ```sh
-# 1. Showcase GPUI native: 68 komponen interaktif + CodeEditor + tombol </> contoh kode
+# 1. Showcase iced native: 68 komponen interaktif + CodeEditor + tombol </> contoh kode
 cargo run -p nyawit-showcase
 
 # 2. Cetak contoh kode komponen tertentu langsung dari showcase CLI

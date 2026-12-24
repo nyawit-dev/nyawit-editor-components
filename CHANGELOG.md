@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 — belum diterbitkan
+
+- **Migrasi penuh ke iced, tanpa adapter**: seluruh 68 komponen
+  `nyawit-components` kini komponen iced native (`view(&self, theme)`
+  mengembalikan `iced::Element<'_, ComponentEvent>`), editor kode menjadi
+  widget iced native `CodeEditor` di `nyawit-editor`, dan crate renderer
+  GPUI (`nyawit-editor-gpui`) dihapus. Showcase ditulis ulang sebagai
+  aplikasi iced. Versi crates.io 0.3.0 belum diterbitkan.
+
 ## 0.2.0 — 2026-12-16
 
 - Katalog naik dari 49 menjadi 67 komponen: 18 komponen Material Design 3 baru
