@@ -1519,6 +1519,62 @@ fn draw_text(
     );
 }
 
+/// Potong teks segmen (tab sudah diekspansi) ke jendela kolom
+/// terlihat `[first_column, end_column)`. Segmen baris sangat
+/// panjang yang digambar utuh dari posisi jauh di kiri bocor
+/// melintasi widget lain karena clip renderer teks tidak menahan
+/// glif di luar clip; jadi yang digambar hanya potongan terlihat.
+/// Mengembalikan teks potongan dan kolom tampil awalnya. Karakter
+/// lebar yang terpotong di tepi diganti spasi selebar sisa
+/// terlihatnya; tanda gabung tanpa karakter dasar terlihat dibuang.
+fn clip_segment_to_columns(
+    expanded: &str,
+    start_column: usize,
+    first_column: usize,
+    end_column: usize,
+) -> (String, usize) {
+    let mut column = start_column;
+    let mut out = String::new();
+    let mut out_start = first_column.max(start_column);
+    let mut base_visible = false;
+    for ch in expanded.chars() {
+        let cells = char_cells(ch);
+        if cells == 0 {
+            if base_visible && column <= end_column {
+                out.push(ch);
+            }
+            continue;
+        }
+        let char_end = column + cells;
+        if char_end <= first_column || column >= end_column {
+            base_visible = false;
+            column = char_end;
+            continue;
+        }
+        if column < first_column || char_end > end_column {
+            // Karakter lebar terpotong tepi jendela: spasi selebar
+            // bagian yang terlihat supaya kolom sesudahnya tetap.
+            let visible_start = column.max(first_column);
+            let visible_end = char_end.min(end_column);
+            if out.is_empty() {
+                out_start = visible_start;
+            }
+            for _ in visible_start..visible_end {
+                out.push(' ');
+            }
+            base_visible = false;
+        } else {
+            if out.is_empty() {
+                out_start = column;
+            }
+            out.push(ch);
+            base_visible = true;
+        }
+        column = char_end;
+    }
+    (out, out_start)
+}
+
 fn mono_font(bold: bool, italic: bool) -> Font {
     Font {
         weight: if bold { Weight::Bold } else { Weight::Normal },
@@ -1555,16 +1611,22 @@ fn draw_inlay_hint(
     let is_parameter = hint.kind == Some(InlayHintKind::Parameter);
     if is_parameter {
         let chip_height = metrics.line_height - metrics.dp(4.0);
-        fill_rounded(
-            renderer,
-            Rectangle::new(
-                Point::new(x, y + metrics.dp(2.0)),
-                Size::new(width, chip_height),
-            ),
-            iced_color(blend(theme.background, theme.accent, 0.16)),
-            metrics.dp(4.0),
-            iced_color(blend(theme.background, theme.accent, 0.16)),
-        );
+        // Chip dijepit ke area kode supaya tidak menimpa gutter
+        // saat hint tergeser mendatar keluar jendela.
+        let chip_x = x.max(clip.x);
+        let chip_width = (x + width).min(clip.x + clip.width) - chip_x;
+        if chip_width > 0.0 {
+            fill_rounded(
+                renderer,
+                Rectangle::new(
+                    Point::new(chip_x, y + metrics.dp(2.0)),
+                    Size::new(chip_width, chip_height),
+                ),
+                iced_color(blend(theme.background, theme.accent, 0.16)),
+                metrics.dp(4.0),
+                iced_color(blend(theme.background, theme.accent, 0.16)),
+            );
+        }
     }
     draw_text(
         renderer,
@@ -2659,11 +2721,30 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                         + (display_column as f32 - h_offset as f32) * metrics.char_width;
                     let width = (next_column - column) as f32 * metrics.char_width;
                     if x + width >= text_clip.x && x <= code_right {
+                        // Hanya potongan kolom terlihat yang digambar;
+                        // segmen utuh dari jauh di kiri bocor keluar
+                        // widget (clip teks renderer tidak menahannya).
+                        let visible_columns = ((code_right - text_clip.x)
+                            / metrics.char_width.max(1.0))
+                        .ceil() as usize
+                            + 1;
+                        let (clipped, clipped_start) = clip_segment_to_columns(
+                            &expanded,
+                            display_column,
+                            h_offset,
+                            h_offset + visible_columns,
+                        );
+                        let clipped_x = bounds.x
+                            + metrics.text_x
+                            + (clipped_start as f32 - h_offset as f32) * metrics.char_width;
+                        let clipped_width = (clipped.chars().map(char_cells).sum::<usize>() as f32
+                            * metrics.char_width)
+                            .max(metrics.char_width);
                         draw_text(
                             renderer,
-                            expanded,
-                            Point::new(x, y + metrics.line_height / 2.0),
-                            width.max(metrics.char_width),
+                            clipped,
+                            Point::new(clipped_x, y + metrics.line_height / 2.0),
+                            clipped_width,
                             metrics.font_size,
                             metrics.line_height,
                             mono_font(bold, italic),
@@ -4329,6 +4410,32 @@ mod tests {
         assert_eq!(horizontal_scroll_target(5000, 12, max_column), None);
         assert_eq!(horizontal_scroll_target(0, -12, max_column), None);
         assert_eq!(horizontal_scroll_target(12, -12, max_column), Some(0));
+    }
+
+    #[test]
+    fn segmen_dipotong_ke_kolom_terlihat_saat_geser_mendatar() {
+        // Regresi bocor visual: segmen baris panjang yang tergeser
+        // jauh ke kiri tidak boleh digambar utuh; hanya potongan
+        // jendela kolom terlihat yang keluar.
+        let text = "0123456789".repeat(30);
+        let (clipped, start) = clip_segment_to_columns(&text, 0, 250, 290);
+        assert_eq!(start, 250);
+        assert_eq!(clipped, "0123456789".repeat(4));
+        // Di tepi kanan potongan berhenti di akhir jendela.
+        let (clipped, start) = clip_segment_to_columns(&text, 0, 0, 12);
+        assert_eq!(start, 0);
+        assert_eq!(clipped, "012345678901");
+        // Karakter lebar terpotong tepi menjadi spasi selebar sisa
+        // terlihatnya, kolom sesudahnya tidak bergeser.
+        let (clipped, start) = clip_segment_to_columns("aあb", 0, 2, 4);
+        assert_eq!(start, 2);
+        assert_eq!(clipped, " b");
+        // Tanda gabung yang karakter dasarnya terpotong dibuang,
+        // yang dasarnya terlihat dipertahankan.
+        let (clipped, _) = clip_segment_to_columns("e\u{301}x", 0, 1, 2);
+        assert_eq!(clipped, "x");
+        let (clipped, _) = clip_segment_to_columns("e\u{301}x", 0, 0, 1);
+        assert_eq!(clipped, "e\u{301}");
     }
 
     #[test]
