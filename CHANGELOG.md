@@ -15,6 +15,20 @@
   elevasi, dan density-nya; override kosong merender persis seperti
   semula tanpa pembungkus. Warna teks/ukuran font eksplisit di dalam
   komponen dan scale visual tetap lewat `Styled::resolve`.
+- **Inlay hint, signature help, dan code action LSP**: klien LSP
+  kini meminta `textDocument/inlayHint` (+ resolve),
+  `textDocument/signatureHelp` dengan konteks pemicu, dan
+  `textDocument/codeAction` (+ resolve, `workspace/executeCommand`,
+  konteks diagnostik ber-`data`, edit `changes`/`documentChanges`
+  beserta operasi berkas dan anotasi), serta menjawab request
+  server ke klien (`workspace/applyEdit` lewat penangan aplikasi,
+  refresh, konfigurasi). Widget `CodeEditor` menggambar inlay hint
+  sebagai teks sisipan non-buffer yang menggeser teks sesudahnya,
+  popup bantuan tanda tangan berparameter-aktif-tersorot saat
+  mengetik kurung/koma, dan menu code action Ctrl+.; modelnya di
+  `nyawit_editor::assist`, edit diterapkan satu undo lewat
+  `EditorState::apply_workspace_edit`. Showcase mencontohkannya
+  dengan data demo.
 - **Grid editor karakter gabungan**: tanda combining, pemilih variasi,
   ZWJ, dan kontrol kini nol sel (sebelumnya satu sel), sehingga kolom
   kursor/seleksi tidak bergeser pada teks beraksen gabungan dan emoji

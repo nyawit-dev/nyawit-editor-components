@@ -170,6 +170,10 @@ assert_eq!(ketik.selection(), Selection::cursor(1));
 
 `nyawit_editor::lsp` menyediakan klien JSON-RPC stdio (framing `Content-Length`) untuk proses server sungguhan, plus transport memori untuk server palsu di pengujian. Yang didukung: `initialize`/`initialized`, `didOpen`/`didChange` (sinkronisasi penuh)/`didClose`, `publishDiagnostics` menjadi model diagnostik inline editor, `completion`, `hover`, `shutdown`/`exit`.
 
+Selain itu klien mendukung bantuan penyuntingan server: `textDocument/inlayHint` (+ `inlayHint/resolve`), `textDocument/signatureHelp` dengan konteks pemicu, `textDocument/codeAction` (+ `codeAction/resolve`, konteks diagnostik termasuk `data` server yang dipertahankan utuh, filter `only`, action nonaktif/pilihan utama, edit `changes` maupun `documentChanges` beserta operasi berkas dan anotasi perubahan), dan `workspace/executeCommand`. Request server ke klien dijawab supaya server tidak menggantung: `workspace/applyEdit` diteruskan ke penangan aplikasi (`LspClient::set_apply_edit_handler`), refresh (`workspace/inlayHint/refresh` dan sejenisnya) dicatat sebagai notifikasi, dan metode tak dikenal dijawab error `-32601`.
+
+Permukaan editornya ada di `nyawit_editor::assist` dan widget `CodeEditor`: inlay hint digambar sebagai teks sisipan non-buffer yang menggeser teks sesudahnya (petunjuk parameter sebagai chip, petunjuk tipe redup miring; kolom kursor/seleksi/klik memperhitungkannya), popup bantuan tanda tangan tampil di atas baris kursor dengan parameter aktif disorot saat mengetik `(` atau `,` (karakter pemicu bisa diganti dari kemampuan server), dan menu code action dibuka dengan Ctrl+. dari posisi kursor/diagnostik lalu dinavigasi ↑/↓/Enter/Escape. Widget menerbitkan event pemicu (`SignatureHelpRequested`, `CodeActionRequested`, dan kawan-kawannya); aplikasi yang berbicara ke server dan memperbarui model `SignatureHelpPopup`/`CodeActionMenu`/`EditorInlayHint`. Edit code action diterapkan ke dokumen dengan `EditorState::apply_workspace_edit` sebagai satu langkah undo; edit dokumen lain, operasi berkas, dan kelompok beranotasi perlu-konfirmasi ditolak utuh dengan alasan `ApplyEditError` supaya aplikasi menanganinya sendiri.
+
 ```rust
 use nyawit_editor::lsp::{LspClient, LspPosition, StdioTransport};
 
@@ -182,7 +186,7 @@ let _items = client.completion("file:///proyek/main.rs", LspPosition::new(0, 3))
 let _diagnostics = client.diagnostics("file:///proyek/main.rs");
 ```
 
-Contoh di atas menjalankan proses eksternal sehingga tidak ikut `docs_examples`; jalur yang sama teruji penuh melawan server palsu in-memory di tes `lsp::tests::mock_server_diagnostics_completion_hover`. Diagnostik hasil `client.diagnostics(uri)` dipasang ke editor dengan `editor.set_diagnostics(...)`, dan konversi posisi byte ↔ LSP (satuan UTF-16) tersedia lewat `byte_to_lsp_position` / `lsp_position_to_byte`.
+Contoh di atas menjalankan proses eksternal sehingga tidak ikut `docs_examples`; jalur yang sama teruji penuh melawan server palsu in-memory di tes `lsp::tests::mock_server_diagnostics_completion_hover` dan `lsp::tests::mock_server_inlay_signature_code_action`. Diagnostik hasil `client.diagnostics(uri)` dipasang ke editor dengan `editor.set_diagnostics(...)`, dan konversi posisi byte ↔ LSP (satuan UTF-16) tersedia lewat `byte_to_lsp_position` / `lsp_position_to_byte`.
 
 ## Modul & Komponen Penyusun
 

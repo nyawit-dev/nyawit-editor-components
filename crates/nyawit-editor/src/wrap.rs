@@ -19,6 +19,17 @@
 //! karakter dasarnya. Baris lanjutan menjorok mengikuti indentasi
 //! baris buffernya (hanging indent), dibatasi agar ruang isi tetap
 //! tersisa.
+//!
+//! Inlay hint ikut dalam peta yang sama lewat
+//! [`VisualLineMap::build_with_inlays`]: lebar hint adalah sel
+//! tampilan atomik yang disisipkan sebelum karakter pada offsetnya,
+//! jadi pemutusan baris, kolom kursor/seleksi, klik, dan gerak
+//! vertikal semuanya memperhitungkan hint dan wrap sekaligus, bukan
+//! hint digeser belakangan di atas baris yang sudah terputus. Hint
+//! tepat di titik putus milik baris lanjutan berikutnya (sama
+//! seperti kursor di titik putus), hint di ujung baris buffer milik
+//! baris visual terakhir baris itu, dan kursor tepat di offset hint
+//! duduk sesudah hint-nya.
 
 use std::ops::Range;
 
@@ -168,6 +179,9 @@ pub struct VisualLine {
     /// Jorokan tampilan baris lanjutan (hanging indent) dalam sel;
     /// nol untuk baris visual pertama satu baris buffer.
     pub hanging_columns: usize,
+    /// Total sel inlay hint yang digambar pada baris visual ini.
+    /// Nol bila peta dibangun tanpa inlay.
+    pub inlay_cells: usize,
 }
 
 impl VisualLine {
@@ -176,16 +190,19 @@ impl VisualLine {
         self.start_column > 0
     }
 
-    /// Lebar tampilan potongan ini dalam sel, termasuk jorokan.
+    /// Lebar tampilan potongan ini dalam sel, termasuk jorokan
+    /// dan inlay hint pada baris visual ini.
     pub const fn display_width(&self) -> usize {
-        self.hanging_columns + (self.end_column - self.start_column)
+        self.hanging_columns + (self.end_column - self.start_column) + self.inlay_cells
     }
 
-    /// Kolom tampilan offset byte di dalam potongan ini.
+    /// Kolom tampilan offset byte di dalam potongan ini, hanya dari
+    /// teks buffer dan jorokan (tanpa inlay hint).
     ///
     /// `line_text` adalah teks baris buffer pemiliknya dan
     /// `line_start` offset byte awal baris itu. Offset dijepit ke
-    /// rentang potongan.
+    /// rentang potongan. Untuk kolom yang memperhitungkan inlay
+    /// hint pakai [`VisualLineMap::display_position`].
     pub fn display_column(&self, line_text: &str, line_start: usize, offset: usize) -> usize {
         let offset = offset.clamp(self.range.start, self.range.end);
         let column = visual_column(line_text, offset.saturating_sub(line_start));
@@ -203,6 +220,7 @@ pub struct VisualLineMap {
     rows: Vec<VisualLine>,
     line_rows: Vec<Option<Range<usize>>>,
     wrap_column: Option<usize>,
+    inlays: Vec<(usize, usize)>,
 }
 
 impl VisualLineMap {
@@ -216,7 +234,49 @@ impl VisualLineMap {
         wrap_column: Option<usize>,
         is_hidden: impl Fn(usize) -> bool,
     ) -> Self {
+        Self::build_with_inlays(text, wrap_column, is_hidden, &[])
+    }
+
+    /// Membangun peta dari teks dokumen beserta lebar inlay hint.
+    ///
+    /// `inlays` adalah pasangan `(offset byte, lebar sel)` hint yang
+    /// digambar sebelum karakter pada offset itu (di ujung baris
+    /// berarti sesudah karakter terakhir). Urutan bebas; hint di
+    /// luar teks, bukan di batas karakter, atau berlebar nol
+    /// diabaikan. Lebar hint ikut menentukan pemutusan baris dan
+    /// semua kolom tampilan peta ini, jadi baris visual tidak
+    /// meluber hanya karena hint disisipkan. Hint pada baris
+    /// tersembunyi lipatan tidak digambar dan tidak menggeser
+    /// kolom baris lain.
+    pub fn build_with_inlays(
+        text: &str,
+        wrap_column: Option<usize>,
+        is_hidden: impl Fn(usize) -> bool,
+        inlays: &[(usize, usize)],
+    ) -> Self {
         let wrap_column = wrap_column.map(|column| column.max(1));
+        let mut inlays: Vec<(usize, usize)> = inlays
+            .iter()
+            .copied()
+            .filter(|(offset, cells)| {
+                *cells > 0 && *offset <= text.len() && text.is_char_boundary(*offset)
+            })
+            .map(|(offset, cells)| {
+                // Offset tepat sebelum '\n' pada akhiran CRLF adalah
+                // ujung isi baris, sama seperti offset sebelum '\r'.
+                let offset = if offset > 0
+                    && offset < text.len()
+                    && text.as_bytes()[offset - 1] == b'\r'
+                    && text.as_bytes()[offset] == b'\n'
+                {
+                    offset - 1
+                } else {
+                    offset
+                };
+                (offset, cells)
+            })
+            .collect();
+        inlays.sort_unstable();
         let mut rows = Vec::new();
         let mut line_rows = Vec::new();
         let mut line_start = 0_usize;
@@ -233,11 +293,18 @@ impl VisualLineMap {
                 line_rows.push(None);
             } else {
                 let first = rows.len();
+                let inlay_start = inlays.partition_point(|(offset, _)| *offset < line_start);
+                let inlay_end = inlays.partition_point(|(offset, _)| *offset <= content_end);
+                let line_inlays: Vec<(usize, usize)> = inlays[inlay_start..inlay_end]
+                    .iter()
+                    .map(|(offset, cells)| (offset - line_start, *cells))
+                    .collect();
                 wrap_line(
                     &text[line_start..content_end],
                     buffer_line,
                     line_start,
                     wrap_column,
+                    &line_inlays,
                     &mut rows,
                 );
                 line_rows.push(Some(first..rows.len()));
@@ -252,7 +319,14 @@ impl VisualLineMap {
             rows,
             line_rows,
             wrap_column,
+            inlays,
         }
+    }
+
+    /// Inlay hint yang diterima peta ini sebagai pasangan
+    /// `(offset byte, lebar sel)`, terurut menurut offset.
+    pub fn inlays(&self) -> &[(usize, usize)] {
+        &self.inlays
     }
 
     /// Kolom putus peta ini, bila wrap aktif.
@@ -315,27 +389,96 @@ impl VisualLineMap {
         Some(candidate)
     }
 
+    /// Apakah inlay hint pada `offset` digambar pada baris visual
+    /// `row_index`: di dalam rentangnya, atau tepat di ujung baris
+    /// buffer pada baris visual terakhir baris itu. Hint tepat di
+    /// titik putus milik baris lanjutan berikutnya.
+    fn inlay_on_row(&self, row_index: usize, offset: usize) -> bool {
+        let Some(row) = self.rows.get(row_index) else {
+            return false;
+        };
+        (row.range.start <= offset && offset < row.range.end)
+            || (offset == row.range.end
+                && self
+                    .rows
+                    .get(row_index + 1)
+                    .is_none_or(|next| next.buffer_line != row.buffer_line))
+    }
+
     /// Baris visual dan kolom tampilan offset byte, untuk
-    /// menggambar kursor/seleksi/preedit IME.
+    /// menggambar kursor/seleksi/preedit IME. Kolom memperhitungkan
+    /// jorokan lanjutan dan inlay hint pada baris visual itu yang
+    /// jatuh pada atau sebelum offset (kursor tepat di offset hint
+    /// duduk sesudah hint-nya).
     pub fn display_position(&self, text: &str, offset: usize) -> Option<(usize, usize)> {
         let row_index = self.row_for_offset(offset)?;
         let row = &self.rows[row_index];
         let line_start = line_start_of(text, row.buffer_line);
         let line_text = line_text_of(text, row.buffer_line);
-        Some((row_index, row.display_column(line_text, line_start, offset)))
+        let clamped = offset.clamp(row.range.start, row.range.end);
+        let inlay_cells: usize = self
+            .inlays
+            .iter()
+            .filter(|(inlay_offset, _)| {
+                *inlay_offset <= clamped && self.inlay_on_row(row_index, *inlay_offset)
+            })
+            .map(|(_, cells)| cells)
+            .sum();
+        Some((
+            row_index,
+            row.display_column(line_text, line_start, offset) + inlay_cells,
+        ))
     }
 
     /// Offset byte pada baris visual `row` dan kolom tampilan
     /// `display_column`, dijepit ke rentang baris visual itu.
-    /// Kebalikan [`VisualLineMap::display_position`].
+    /// Kebalikan [`VisualLineMap::display_position`]: kolom yang
+    /// jatuh di atas teks inlay hint mendarat di offset sisipan
+    /// hint itu, kolom sesudahnya memetakan ke byte buffer yang
+    /// benar.
     pub fn offset_at(&self, text: &str, row: usize, display_column: usize) -> Option<usize> {
         let visual = self.rows.get(row)?;
-        let line_start = line_start_of(text, visual.buffer_line);
-        let line_text = line_text_of(text, visual.buffer_line);
         let inner = display_column.saturating_sub(visual.hanging_columns);
-        let target = visual.start_column + inner;
-        let byte = line_start + byte_at_visual(line_text, target);
-        Some(byte.clamp(visual.range.start, visual.range.end))
+        let row_inlays: Vec<(usize, usize)> = self
+            .inlays
+            .iter()
+            .copied()
+            .filter(|(offset, _)| self.inlay_on_row(row, *offset))
+            .collect();
+        let mut column = 0_usize;
+        let mut inlay_index = 0_usize;
+        // Hint pada offset tertentu digambar sebelum karakter di
+        // offset itu; kembalikan offset hint bila kolom target
+        // jatuh di lebarnya.
+        let consume_inlays =
+            |column: &mut usize, inlay_index: &mut usize, before_offset: usize| -> Option<usize> {
+                while let Some((offset, cells)) = row_inlays.get(*inlay_index) {
+                    if *offset > before_offset {
+                        break;
+                    }
+                    if inner < *column + cells {
+                        return Some(*offset);
+                    }
+                    *column += cells;
+                    *inlay_index += 1;
+                }
+                None
+            };
+        for (index, ch) in text[visual.range.clone()].char_indices() {
+            let byte = visual.range.start + index;
+            if let Some(offset) = consume_inlays(&mut column, &mut inlay_index, byte) {
+                return Some(offset);
+            }
+            let cells = char_cells(ch);
+            if inner <= column + cells / 2 {
+                return Some(byte);
+            }
+            column += cells;
+        }
+        if let Some(offset) = consume_inlays(&mut column, &mut inlay_index, visual.range.end) {
+            return Some(offset);
+        }
+        Some(visual.range.end)
     }
 
     /// Gerak vertikal `delta_rows` baris visual dari `offset`,
@@ -395,21 +538,42 @@ fn line_text_of(text: &str, line: usize) -> &str {
     &text[start..end]
 }
 
+/// Satu satuan tampilan dalam satu baris buffer: karakter buffer
+/// atau inlay hint atomik yang disisipkan sebelum karakter pada
+/// offset yang sama.
+struct WrapItem {
+    /// Offset byte di dalam baris buffer.
+    byte: usize,
+    /// Lebar tampilan dalam sel.
+    cells: usize,
+    /// Benar bila satuan ini inlay hint, bukan teks buffer.
+    inlay: bool,
+    /// Benar bila baris visual boleh putus sesudah satuan ini
+    /// (spasi, tab, tanda hubung).
+    break_after: bool,
+    /// Kolom tampilan awal satuan ini di dalam baris buffer,
+    /// termasuk inlay sebelumnya.
+    disp_before: usize,
+}
+
 fn wrap_line(
     line_text: &str,
     buffer_line: usize,
     line_start: usize,
     wrap_column: Option<usize>,
+    line_inlays: &[(usize, usize)],
     rows: &mut Vec<VisualLine>,
 ) {
     let total_column = visual_column(line_text, line_text.len());
-    let Some(wrap) = wrap_column.filter(|wrap| total_column > *wrap) else {
+    let total_inlay: usize = line_inlays.iter().map(|(_, cells)| cells).sum();
+    let Some(wrap) = wrap_column.filter(|wrap| total_column + total_inlay > *wrap) else {
         rows.push(VisualLine {
             buffer_line,
             range: line_start..line_start + line_text.len(),
             start_column: 0,
             end_column: total_column,
             hanging_columns: 0,
+            inlay_cells: total_inlay,
         });
         return;
     };
@@ -421,11 +585,43 @@ fn wrap_line(
     // Jorokan lanjutan mengikuti indentasi, tetapi sisakan ruang
     // isi yang masuk akal pada lebar putus sempit.
     let hanging = indent.min(wrap.saturating_sub(8).max(wrap / 3));
-    let mut row_start_byte = 0_usize;
-    let mut row_start_column = 0_usize;
-    let mut column = 0_usize;
-    let mut last_break: Option<(usize, usize)> = None;
-    let mut first = true;
+
+    // Aliran satuan tampilan: inlay pada satu offset mendahului
+    // karakter di offset itu, inlay di ujung baris sesudah karakter
+    // terakhir.
+    let mut items: Vec<WrapItem> = Vec::new();
+    let mut disp = 0_usize;
+    let mut inlay_index = 0_usize;
+    let mut push_inlays = |items: &mut Vec<WrapItem>, disp: &mut usize, upto: usize| {
+        while let Some((byte, cells)) = line_inlays.get(inlay_index) {
+            if *byte > upto {
+                break;
+            }
+            items.push(WrapItem {
+                byte: *byte,
+                cells: *cells,
+                inlay: true,
+                break_after: false,
+                disp_before: *disp,
+            });
+            *disp += cells;
+            inlay_index += 1;
+        }
+    };
+    for (index, ch) in line_text.char_indices() {
+        push_inlays(&mut items, &mut disp, index);
+        let cells = char_cells(ch);
+        items.push(WrapItem {
+            byte: index,
+            cells,
+            inlay: false,
+            break_after: ch == ' ' || ch == '\t' || ch == '-',
+            disp_before: disp,
+        });
+        disp += cells;
+    }
+    push_inlays(&mut items, &mut disp, line_text.len());
+
     let width = |first: bool| {
         if first {
             wrap
@@ -433,92 +629,79 @@ fn wrap_line(
             wrap.saturating_sub(hanging).max(1)
         }
     };
-    for (index, ch) in line_text.char_indices() {
-        let cells = char_cells(ch);
-        if cells > 0
-            && column > row_start_column
-            && column - row_start_column + cells > width(first)
-        {
-            // Putus sebelum karakter ini: di batas kata terakhir
-            // bila ada di dalam baris visual ini, selain itu potong
-            // keras tepat di sini. Karakter lebar yang tidak muat
-            // di sisa satu sel ikut pindah utuh ke baris berikutnya.
-            let (break_byte, break_column) = match last_break {
-                Some((byte, break_column))
-                    if byte > row_start_byte && break_column > row_start_column =>
-                {
-                    (byte, break_column)
-                }
-                _ => (index, column),
-            };
+    // Mendorong satu baris visual dari satuan `start..end`; rentang
+    // byte-nya dari byte satuan pertama sampai `end_byte`.
+    let push_row =
+        |rows: &mut Vec<VisualLine>, start: usize, end: usize, end_byte: usize, first: bool| {
+            let start_byte = items.get(start).map_or(line_text.len(), |item| item.byte);
             rows.push(VisualLine {
                 buffer_line,
-                range: line_start + row_start_byte..line_start + break_byte,
-                start_column: row_start_column,
-                end_column: break_column,
+                range: line_start + start_byte..line_start + end_byte,
+                start_column: visual_column(line_text, start_byte),
+                end_column: visual_column(line_text, end_byte),
                 hanging_columns: if first { 0 } else { hanging },
+                inlay_cells: items[start..end]
+                    .iter()
+                    .filter(|item| item.inlay)
+                    .map(|item| item.cells)
+                    .sum(),
             });
-            first = false;
-            row_start_byte = break_byte;
-            row_start_column = break_column;
-            last_break = None;
-            // Sesudah putus di batas kata, kata yang sedang berjalan
-            // mungkin tetap lebih panjang dari satu baris visual;
-            // potong keras berulang sampai karakter ini muat.
-            while column > row_start_column && column - row_start_column + cells > width(first) {
-                let (hard_byte, hard_column) =
-                    hard_break_before(line_text, row_start_byte, row_start_column, width(first));
-                if hard_byte <= row_start_byte {
-                    break;
-                }
-                rows.push(VisualLine {
-                    buffer_line,
-                    range: line_start + row_start_byte..line_start + hard_byte,
-                    start_column: row_start_column,
-                    end_column: hard_column,
-                    hanging_columns: hanging,
-                });
-                row_start_byte = hard_byte;
-                row_start_column = hard_column;
-            }
-        }
-        column += cells;
-        if ch == ' ' || ch == '\t' || ch == '-' {
-            // Peluang putus sesudah spasi/tanda hubung, selama
-            // baris visual berikutnya tidak diawali sisa spasi saja
-            // yang lebih panjang dari lebarnya; itu ditangani
-            // potong keras di atas.
-            last_break = Some((index + ch.len_utf8(), column));
-        }
-    }
-    rows.push(VisualLine {
-        buffer_line,
-        range: line_start + row_start_byte..line_start + line_text.len(),
-        start_column: row_start_column,
-        end_column: column,
-        hanging_columns: if first { 0 } else { hanging },
-    });
-}
+        };
 
-/// Titik potong keras pertama sesudah `start_byte` yang muat dalam
-/// `width` sel; mengembalikan byte dan kolomnya. Selalu maju
-/// setidaknya satu karakter agar pemanggil tidak berputar selamanya
-/// pada lebar yang lebih sempit dari satu karakter lebar.
-fn hard_break_before(
-    line_text: &str,
-    start_byte: usize,
-    start_column: usize,
-    width: usize,
-) -> (usize, usize) {
-    let mut column = start_column;
-    for (index, ch) in line_text[start_byte..].char_indices() {
-        let cells = char_cells(ch);
-        if cells > 0 && column > start_column && column - start_column + cells > width {
-            return (start_byte + index, column);
+    let mut row_start = 0_usize;
+    let mut first = true;
+    let mut last_break: Option<usize> = None;
+    let mut index = 0_usize;
+    while index < items.len() {
+        let item = &items[index];
+        let used = item.disp_before - items[row_start].disp_before;
+        if item.cells > 0 && index > row_start && used + item.cells > width(first) {
+            // Putus sebelum satuan ini: di batas kata terakhir bila
+            // ada di dalam baris visual ini, selain itu potong keras
+            // tepat di sini. Inlay yang mendahului karakter ini ikut
+            // pindah ke baris berikutnya bersama karakternya.
+            if let Some(break_item) = last_break.filter(|break_item| *break_item + 1 > row_start) {
+                let end_byte = items[break_item + 1].byte;
+                push_row(rows, row_start, break_item + 1, end_byte, first);
+                row_start = break_item + 1;
+            } else {
+                let mut start = index;
+                while start > row_start
+                    && items[start - 1].inlay
+                    && items[start - 1].byte == item.byte
+                {
+                    start -= 1;
+                }
+                if start > row_start {
+                    push_row(rows, row_start, start, item.byte, first);
+                    row_start = start;
+                } else {
+                    // Satuan pertama baris ini (atau inlay beserta
+                    // karakter pertamanya) lebih lebar dari lebar
+                    // putus; terima meluber daripada berputar
+                    // selamanya atau memotong inlay/karakter lebar.
+                    if item.break_after {
+                        last_break = Some(index);
+                    }
+                    index += 1;
+                    continue;
+                }
+            }
+            first = false;
+            last_break = None;
+            // Pindai ulang dari awal baris visual baru: kata yang
+            // sedang berjalan mungkin tetap lebih panjang dari satu
+            // baris, dan batas kata di dalamnya harus ditemukan
+            // lagi sebelum potong keras berikutnya.
+            index = row_start;
+            continue;
         }
-        column += cells;
+        if item.break_after {
+            last_break = Some(index);
+        }
+        index += 1;
     }
-    (line_text.len(), column)
+    push_row(rows, row_start, items.len(), line_text.len(), first);
 }
 
 #[cfg(test)]
@@ -661,5 +844,111 @@ mod tests {
         // Naik di baris visual pertama berhenti di awal baris itu.
         let (moved, _) = map.move_vertical(text, 3, -1, None);
         assert_eq!(moved, 0);
+    }
+
+    #[test]
+    fn inlay_menggeser_kolom_tanpa_wrap() {
+        // "tanam(75);" hint "jumlah: " (8 sel) sebelum "75" (offset 6).
+        let text = "tanam(75);";
+        let map = VisualLineMap::build_with_inlays(text, None, |_| false, &[(6, 8)]);
+        assert_eq!(map.row_count(), 1);
+        assert_eq!(map.rows()[0].inlay_cells, 8);
+        assert_eq!(map.rows()[0].display_width(), text.len() + 8);
+        // Sebelum hint kolom tidak berubah; di offset hint kursor
+        // duduk sesudah hint; ujung baris bergeser 8 sel.
+        assert_eq!(map.display_position(text, 5), Some((0, 5)));
+        assert_eq!(map.display_position(text, 6), Some((0, 14)));
+        assert_eq!(
+            map.display_position(text, text.len()),
+            Some((0, text.len() + 8))
+        );
+        // Klik di atas teks hint mendarat di offset sisipannya,
+        // klik sesudah hint memetakan ke byte buffer yang benar.
+        assert_eq!(map.offset_at(text, 0, 6), Some(6));
+        assert_eq!(map.offset_at(text, 0, 10), Some(6));
+        assert_eq!(map.offset_at(text, 0, 14), Some(6));
+        assert_eq!(map.offset_at(text, 0, 15), Some(7));
+        assert_eq!(map.offset_at(text, 0, text.len() + 8), Some(text.len()));
+    }
+
+    #[test]
+    fn inlay_ikut_menentukan_putus_wrap() {
+        // Tanpa hint "satu dua tiga" muat 10 sel di baris pertama
+        // sampai "satu dua "; hint 4 sel sebelum "dua" (offset 5)
+        // membuat baris pertama putus lebih awal dan tidak ada
+        // baris visual yang meluber.
+        let text = "satu dua tiga empat";
+        let map = VisualLineMap::build_with_inlays(text, Some(10), |_| false, &[(5, 4)]);
+        assert_eq!(segments(text, &map).concat(), text);
+        for row in map.rows() {
+            assert!(row.display_width() <= 10, "{row:?}");
+        }
+        assert_eq!(segments(text, &map)[0], "satu ");
+        // Hint digambar pada baris visual yang memuat "dua".
+        let hint_row = map
+            .rows()
+            .iter()
+            .position(|row| row.inlay_cells == 4)
+            .unwrap();
+        assert!(segments(text, &map)[hint_row].contains("dua"));
+        // Kolom kursor di awal "dua" sesudah hint, di baris hint.
+        let (row, column) = map.display_position(text, 5).unwrap();
+        assert_eq!(row, hint_row);
+        assert_eq!(column, map.rows()[row].hanging_columns + 4);
+        assert_eq!(map.offset_at(text, row, column), Some(5));
+    }
+
+    #[test]
+    fn inlay_di_titik_putus_milik_baris_lanjutan() {
+        // Potong keras di offset 5; hint di offset 5 ikut baris
+        // lanjutan bersama karakternya, bukan tertinggal di atas.
+        let text = "abcdefghij";
+        let map = VisualLineMap::build_with_inlays(text, Some(5), |_| false, &[(5, 2)]);
+        assert_eq!(map.rows()[0].inlay_cells, 0);
+        assert_eq!(map.rows()[1].inlay_cells, 2);
+        assert_eq!(map.display_position(text, 5), Some((1, 2)));
+        assert_eq!(map.offset_at(text, 1, 0), Some(5));
+        assert_eq!(map.offset_at(text, 1, 1), Some(5));
+        assert_eq!(map.offset_at(text, 1, 2), Some(5));
+    }
+
+    #[test]
+    fn inlay_ujung_baris_dan_baris_tersembunyi() {
+        let text = "let x = 1;\nfn sembunyi() {}\nlet y = 2;";
+        // Hint tipe di ujung baris pertama, hint pada baris
+        // tersembunyi tidak menggeser apa pun.
+        let map =
+            VisualLineMap::build_with_inlays(text, None, |line| line == 1, &[(10, 5), (15, 7)]);
+        assert_eq!(map.row_count(), 2);
+        assert_eq!(map.rows()[0].inlay_cells, 5);
+        assert_eq!(map.display_position(text, 10), Some((0, 15)));
+        assert_eq!(map.offset_at(text, 0, 12), Some(10));
+        assert_eq!(map.rows()[1].inlay_cells, 0);
+    }
+
+    #[test]
+    fn inlay_lebih_lebar_dari_wrap_tidak_berputar() {
+        let text = "ab cd";
+        let map = VisualLineMap::build_with_inlays(text, Some(4), |_| false, &[(0, 9)]);
+        assert_eq!(segments(text, &map).concat(), text);
+        assert_eq!(map.rows()[0].inlay_cells, 9);
+        // Kursor sesudah hint tetap dapat dipetakan bolak-balik.
+        let (row, column) = map.display_position(text, 0).unwrap();
+        assert_eq!(map.offset_at(text, row, column), Some(0));
+    }
+
+    #[test]
+    fn gerak_vertikal_memperhitungkan_inlay() {
+        // Baris pertama punya hint 4 sel di awal; turun dari kolom
+        // tampilan 6 mendarat di kolom 6 baris kedua, dan naik lagi
+        // kembali ke byte yang sama.
+        let text = "0123456789\n0123456789";
+        let map = VisualLineMap::build_with_inlays(text, None, |_| false, &[(0, 4)]);
+        assert_eq!(map.display_position(text, 2), Some((0, 6)));
+        let (moved, goal) = map.move_vertical(text, 2, 1, None);
+        assert_eq!(goal, 6);
+        assert_eq!(moved, 11 + 6);
+        let (back, _) = map.move_vertical(text, moved, -1, Some(goal));
+        assert_eq!(back, 2);
     }
 }
