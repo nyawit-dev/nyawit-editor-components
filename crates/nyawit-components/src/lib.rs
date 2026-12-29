@@ -15,13 +15,17 @@ use nyawit_editor_theme::{Color, Theme};
 pub mod collab;
 pub mod editor_advanced;
 pub mod examples;
+pub mod fonts;
 pub mod general;
 pub mod git_graph;
 pub mod material3;
+pub mod motion;
 pub mod native;
 pub mod style;
 
+pub use motion::{Easing, Interaction, Ripple, Tween};
 pub use native::ComponentEvent;
+pub use nyawit_editor_theme::FontChoice;
 pub use style::{
     ComponentColors, ComponentState, ComponentStyle, ComponentView, CornerRadius, Density, Padding,
     ResolvedStyle, Scale, StateColors, StyleExt, StyleOverride, Styled, TransformOrigin,
@@ -1448,7 +1452,7 @@ impl Button {
                     .size(resolved.font_size)
                     .font(iced::Font {
                         weight: iced::font::Weight::Semibold,
-                        ..iced::Font::default()
+                        ..crate::fonts::ui_font(theme)
                     })
                     .into(),
             );
@@ -1461,7 +1465,7 @@ impl Button {
                     .size(resolved.font_size)
                     .font(iced::Font {
                         weight: iced::font::Weight::Semibold,
-                        ..iced::Font::default()
+                        ..crate::fonts::ui_font(theme)
                     })
                     .into(),
             );
@@ -1527,7 +1531,7 @@ impl IconButton {
         let element: Element<'_, ComponentEvent> =
             button(text(icon_glyph(&self.icon)).size(12.5).font(iced::Font {
                 weight: iced::font::Weight::Semibold,
-                ..iced::Font::default()
+                ..crate::fonts::ui_font(theme)
             }))
             .padding([0.0, 12.0])
             .height(height)
@@ -1845,7 +1849,7 @@ impl List {
                 themed_text(if item.selected { "●" } else { "▣" }, 11.0, theme.accent),
                 text(item.label.clone())
                     .size(12)
-                    .font(iced::Font::MONOSPACE)
+                    .font(crate::fonts::mono_font(theme))
                     .color(iced_color(fg))
                     .into(),
             ];
@@ -1908,7 +1912,7 @@ impl TreeNode {
                             .into(),
                         text(format!("{prefix}{}", node.label))
                             .size(12)
-                            .font(iced::Font::MONOSPACE)
+                            .font(crate::fonts::mono_font(theme))
                             .color(iced_color(fg))
                             .into(),
                     ])
@@ -2216,7 +2220,7 @@ impl Modal {
         let modal_button = |label: &str, bg: Color, fg: Color, event: ComponentEvent| {
             button(text(label.to_owned()).size(12.5).font(iced::Font {
                 weight: iced::font::Weight::Semibold,
-                ..iced::Font::default()
+                ..crate::fonts::ui_font(theme)
             }))
             .padding([0.0, 12.0])
             .height(30.0)

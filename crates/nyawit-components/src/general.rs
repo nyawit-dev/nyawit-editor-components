@@ -8,6 +8,7 @@
 //! (clamping) nilai; interaksi view dilaporkan sebagai
 //! [`crate::native::ComponentEvent`].
 
+use crate::motion::{duration, indeterminate_canvas, IndeterminateKind};
 use crate::native::{
     accent_bg, faint, hover, iced_color, icon_glyph, muted, muted_text, on_accent, raised,
     surface_style, themed_text, ComponentEvent,
@@ -2370,8 +2371,10 @@ fn slider_style(theme: &Theme, tone_color: Color, thin: bool) -> slider::Style {
 impl ProgressBar {
     /// Gambar batang kemajuan lama: label tebal 12.5px + persen redup
     /// 12px berjarak 8 (bukan rata kanan), batang tinggi 9 (Medium)
-    /// radius penuh, trek `raised`, isi warna nada. Tak tentu tampil
-    /// fraksi statis 0.4 dengan teks "tak tentu" seperti lama.
+    /// radius penuh, trek `raised`, isi warna nada. Tak tentu kini
+    /// segmen meluncur yang meminta redraw sendiri (tanpa tick host)
+    /// dengan teks "tak tentu"; nonaktif/reduced-motion tampil
+    /// statis seperti lama.
     pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
         let girth = match self.size {
             Size::Small => 6.0,
@@ -2388,12 +2391,26 @@ impl ProgressBar {
         } else {
             self.fraction()
         };
-        let theme_bar = theme.clone();
-        let bar: Element<'_, ComponentEvent> = progress_bar(0.0..=1.0, fraction)
-            .length(Length::Fill)
-            .girth(Length::Fixed(girth))
-            .style(move |_iced_theme| progress_style(&theme_bar, bar_color, girth / 2.0))
-            .into();
+        let bar: Element<'_, ComponentEvent> = if self.indeterminate && !self.disabled {
+            indeterminate_canvas(
+                theme,
+                IndeterminateKind::LinearBar,
+                true,
+                bar_color,
+                raised(theme),
+                0.0,
+                duration::EXTRA_LONG_4,
+                Length::Fill,
+                Length::Fixed(girth),
+            )
+        } else {
+            let theme_bar = theme.clone();
+            progress_bar(0.0..=1.0, fraction)
+                .length(Length::Fill)
+                .girth(Length::Fixed(girth))
+                .style(move |_iced_theme| progress_style(&theme_bar, bar_color, girth / 2.0))
+                .into()
+        };
         let mut content = column![].spacing(8).width(Length::Fill);
         if self.label.is_some() || self.show_percent {
             let mut header = row![].spacing(8).align_y(Alignment::Center);
@@ -2430,38 +2447,37 @@ impl ProgressBar {
 
 impl Spinner {
     /// Gambar indikator lama: 8 titik 7px berjarak 4, warna nada dengan
-    /// jejak opacity menurun dari titik aktif; berhenti tampil redup
-    /// rata. Label (bila ada) redup 12.5px di kanan.
+    /// jejak opacity menurun dari titik aktif; label (bila ada) redup
+    /// 12.5px di kanan.
+    ///
+    /// Selama `running`, titik aktif bergerak sendiri berbasis waktu
+    /// dan canvas meminta redraw berikutnya — host tidak perlu lagi
+    /// memanggil [`Spinner::tick`] (API lama itu tetap ada untuk
+    /// yang menggerakkan sudutnya sendiri; sudut terakhirnya menjadi
+    /// sudut awal animasi). Berhenti atau reduced-motion tampil
+    /// redup rata/statis dan tidak meminta redraw sama sekali.
     pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
         let tone = self.tone.color(theme);
-        let active = ((self.fraction() * 8.0) as usize).min(7);
-        let dots: Vec<Element<'_, ComponentEvent>> = (0..8)
-            .map(|index| {
-                let distance = (index + 8 - active) % 8;
-                let alpha = if self.running {
-                    1.0 - (distance as f32 / 8.0) * 0.85
-                } else {
-                    0.35
-                };
-                let color = tone.with_alpha((alpha * 255.0) as u8);
-                container(Space::new().width(7.0).height(7.0))
-                    .style(move |_iced_theme| container::Style {
-                        text_color: None,
-                        background: Some(Background::Color(iced_color(color))),
-                        border: Border {
-                            color: iced_color(color),
-                            width: 0.0,
-                            radius: 3.5.into(),
-                        },
-                        shadow: Shadow::default(),
-                        snap: false,
-                    })
-                    .into()
-            })
-            .collect();
-        let mut content = row![row(dots).spacing(4).align_y(Alignment::Center)]
-            .spacing(8)
-            .align_y(Alignment::Center);
+        let period =
+            if self.speed_degrees_per_second.is_finite() && self.speed_degrees_per_second > 0.0 {
+                std::time::Duration::from_secs_f32(
+                    (360.0 / self.speed_degrees_per_second).clamp(0.1, 10.0),
+                )
+            } else {
+                duration::EXTRA_LONG_4
+            };
+        let dots = indeterminate_canvas(
+            theme,
+            IndeterminateKind::SpinnerDots,
+            self.running,
+            tone,
+            tone,
+            self.angle_degrees,
+            period,
+            Length::Fixed(84.0),
+            Length::Fixed(7.0),
+        );
+        let mut content = row![dots].spacing(8).align_y(Alignment::Center);
         if let Some(label) = &self.label {
             content = content.push(themed_text(label.clone(), 12.5, muted(theme)));
         }
@@ -2664,7 +2680,7 @@ impl SegmentedControl {
                     } else {
                         Weight::Normal
                     },
-                    ..Font::DEFAULT
+                    ..crate::fonts::ui_font(theme)
                 }))
                 .padding([6.0, 0.0])
                 .width(Length::FillPortion(1))
@@ -2755,7 +2771,7 @@ impl Pagination {
             let enabled = page.is_some();
             button(text(label.to_owned()).size(11.5).font(Font {
                 weight: Weight::Semibold,
-                ..Font::DEFAULT
+                ..crate::fonts::ui_font(&theme)
             }))
             .padding([0.0, 8.0])
             .height(24.0)
@@ -2804,7 +2820,7 @@ impl Pagination {
                             } else {
                                 Weight::Normal
                             },
-                            ..Font::DEFAULT
+                            ..crate::fonts::ui_font(&theme)
                         }))
                         .padding(0)
                         .width(28.0)
@@ -2872,7 +2888,7 @@ impl Accordion {
                             .size(12.5)
                             .font(Font {
                                 weight: Weight::Semibold,
-                                ..Font::DEFAULT
+                                ..crate::fonts::ui_font(theme)
                             })
                             .color(iced_color(if item.disabled {
                                 theme.line_number
@@ -3167,7 +3183,7 @@ impl Thumbnail {
                     .size(11)
                     .font(Font {
                         weight: Weight::Semibold,
-                        ..Font::DEFAULT
+                        ..crate::fonts::ui_font(theme)
                     })
                     .color(iced_color(theme.accent)),
             )

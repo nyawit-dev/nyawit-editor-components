@@ -15,6 +15,22 @@
   elevasi, dan density-nya; override kosong merender persis seperti
   semula tanpa pembungkus. Warna teks/ukuran font eksplisit di dalam
   komponen dan scale visual tetap lewat `Styled::resolve`.
+- **Font terbundel + motion bawaan**: tema menyediakan font UI Inter
+  dan font mono JetBrains Mono (keduanya SIL OFL 1.1, lisensi ikut
+  terbundel) dengan opsi kembali ke font sistem
+  (`Theme::with_system_fonts`); pendaftaran iced lewat
+  `nyawit_components::fonts` (`Application::font`/`default_font` saat
+  boot atau `iced::font::load` saat runtime). Berkas `.ttf` resmi
+  belum masuk repo (unduhan gagal dari lingkungan build; lihat
+  `docs/PROVENANCE.md`), mekanismenya siap drop-in dan sementara
+  jatuh ke font sistem. Modul `nyawit_components::motion` baru:
+  easing Material (standard/decelerate/accelerate), token durasi,
+  `Tween` berbasis `Instant`, state-layer beranimasi, ripple
+  permukaan interaktif, dan Spinner/ProgressIndicator/ProgressBar
+  tak tentu yang berputar/meluncur meminta redraw sendiri tanpa
+  tick host (API lama `Spinner::tick` tetap ada). Reduced-motion
+  lewat `Theme::with_reduced_motion(true)` atau saklar global
+  mematikan animasi non-esensial.
 - **Grid editor karakter gabungan**: tanda combining, pemilih variasi,
   ZWJ, dan kontrol kini nol sel (sebelumnya satu sel), sehingga kolom
   kursor/seleksi tidak bergeser pada teks beraksen gabungan dan emoji

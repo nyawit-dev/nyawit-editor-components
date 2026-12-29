@@ -5,6 +5,7 @@
 //! Tidak ada kode atau aset dari berkas Figma yang disalin; warna selalu
 //! dipetakan ke token tema Hutan Malam/Siang.
 
+use crate::motion::{duration, indeterminate_canvas, IndeterminateKind};
 use crate::native::{
     accent_bg, faint, hover, iced_color, icon_glyph, muted, muted_text, on_accent, raised,
     themed_text, tone_bg, ComponentEvent,
@@ -2071,24 +2072,20 @@ impl ProgressIndicator {
     /// Indikator lama: batang tinggi 4 radius penuh trek `hover` isi
     /// aksen; label "Linear {persen}%" redup 12 di atasnya. Sirkular
     /// lingkaran berbingkai aksen berisi persen.
+    ///
+    /// Bentuk tak tentu (`value: None`) kini beranimasi sendiri
+    /// berbasis waktu dan meminta redraw berikutnya tanpa tick host:
+    /// linear segmen meluncur, sirkular busur berputar. Bentuk
+    /// tertentu dan reduced-motion tampil statis dan tidak meminta
+    /// redraw sama sekali.
     pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
         let fraction = self.fraction();
         let percent = (fraction * 100.0).round() as i32;
         match self.kind {
             ProgressKind::Linear => {
                 let (track, bar) = (hover(theme), theme.accent);
-                let shown = if self.value.is_some() { fraction } else { 0.35 };
-                column(vec![
-                    themed_text(
-                        if self.value.is_some() {
-                            format!("Linear {percent}%")
-                        } else {
-                            "Linear tak tentu".to_owned()
-                        },
-                        12.0,
-                        muted(theme),
-                    ),
-                    progress_bar(0.0..=1.0, shown)
+                let bar_element: iced::Element<'_, ComponentEvent> = match self.value {
+                    Some(_) => progress_bar(0.0..=1.0, fraction)
                         .girth(4.0)
                         .style(move |_| progress_bar::Style {
                             background: Background::Color(iced_color(track)),
@@ -2100,19 +2097,38 @@ impl ProgressIndicator {
                             },
                         })
                         .into(),
+                    None => indeterminate_canvas(
+                        theme,
+                        IndeterminateKind::LinearBar,
+                        true,
+                        bar,
+                        track,
+                        0.0,
+                        duration::EXTRA_LONG_4,
+                        Length::Fill,
+                        Length::Fixed(4.0),
+                    ),
+                };
+                column(vec![
+                    themed_text(
+                        if self.value.is_some() {
+                            format!("Linear {percent}%")
+                        } else {
+                            "Linear tak tentu".to_owned()
+                        },
+                        12.0,
+                        muted(theme),
+                    ),
+                    bar_element,
                 ])
                 .spacing(8.0)
                 .width(Length::Fill)
                 .into()
             }
             ProgressKind::Circular => {
-                let glyph_label = match self.value {
-                    Some(_) => format!("{percent}%"),
-                    None => "↻".to_owned(),
-                };
-                column(vec![
-                    boxed(
-                        centered(themed_text(glyph_label, 14.0, theme.accent)),
+                let circle: iced::Element<'_, ComponentEvent> = match self.value {
+                    Some(_) => boxed(
+                        centered(themed_text(format!("{percent}%"), 14.0, theme.accent)),
                         theme.accent,
                         theme.background.with_alpha(0),
                         Some(theme.accent),
@@ -2121,6 +2137,20 @@ impl ProgressIndicator {
                     .width(56.0)
                     .height(56.0)
                     .into(),
+                    None => indeterminate_canvas(
+                        theme,
+                        IndeterminateKind::CircularArc,
+                        true,
+                        theme.accent,
+                        hover(theme),
+                        0.0,
+                        duration::EXTRA_LONG_4,
+                        Length::Fixed(56.0),
+                        Length::Fixed(56.0),
+                    ),
+                };
+                column(vec![
+                    circle,
                     themed_text(
                         if self.value.is_some() {
                             format!("Sirkular {percent}%")

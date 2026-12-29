@@ -67,7 +67,10 @@ pub fn background_style(theme: &Theme, radius: f32) -> container::Style {
     }
 }
 
-/// Teks bertema dengan ukuran dan warna tertentu.
+/// Teks bertema dengan ukuran dan warna tertentu. Tanpa tema font
+/// eksplisit, jadi mengikuti `default_font` aplikasi (yang host
+/// atur ke Inter terbundel lewat `crate::fonts`); pakai
+/// [`themed_text_in`] bila temanya tersedia.
 pub fn themed_text<'a>(
     content: impl Into<String>,
     size: f32,
@@ -79,6 +82,36 @@ pub fn themed_text<'a>(
         .into()
 }
 
+/// Teks UI dengan font tema (Inter terbundel atau font sistem,
+/// sesuai [`Theme::font_choice`]).
+pub fn themed_text_in<'a>(
+    content: impl Into<String>,
+    size: f32,
+    color: Color,
+    theme: &Theme,
+) -> Element<'a, ComponentEvent> {
+    text(content.into())
+        .size(size)
+        .color(iced_color(color))
+        .font(crate::fonts::ui_font(theme))
+        .into()
+}
+
+/// Teks mono dengan font tema (JetBrains Mono terbundel atau
+/// monospace sistem, sesuai [`Theme::font_choice`]).
+pub fn mono_text<'a>(
+    content: impl Into<String>,
+    size: f32,
+    color: Color,
+    theme: &Theme,
+) -> Element<'a, ComponentEvent> {
+    text(content.into())
+        .size(size)
+        .color(iced_color(color))
+        .font(crate::fonts::mono_font(theme))
+        .into()
+}
+
 /// Teks redup (muted) bertema: warna komentar sintaksis, sama seperti
 /// `pal.muted` render GPUI lama (bukan `line_number` yang lebih pudar).
 pub fn muted_text<'a>(
@@ -86,7 +119,7 @@ pub fn muted_text<'a>(
     size: f32,
     theme: &Theme,
 ) -> Element<'a, ComponentEvent> {
-    themed_text(content, size, theme.syntax.comment)
+    themed_text_in(content, size, theme.syntax.comment, theme)
 }
 
 /// Permukaan terangkat lama (`pal.raised`): panel dicampur foreground 7%.

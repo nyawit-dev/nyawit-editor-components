@@ -6,6 +6,10 @@
 
 #![warn(missing_docs)]
 
+pub mod fonts;
+
+pub use fonts::FontChoice;
+
 use std::fmt;
 
 /// Warna RGBA 8-bit per kanal.
@@ -371,6 +375,13 @@ pub struct Theme {
     pub syntax: SyntaxTheme,
     /// Kepadatan layout global aplikasi (density + font scale).
     pub density: Density,
+    /// Sumber font: terbundel (Inter + JetBrains Mono, bawaan) atau
+    /// font sistem. Lihat [`fonts`].
+    pub font_choice: FontChoice,
+    /// Gerakan dikurangi: animasi non-esensial (ripple, transisi,
+    /// putaran indikator tak tentu) dimatikan dan diganti tampilan
+    /// statis, untuk pengguna yang sensitif terhadap gerakan.
+    pub reduced_motion: bool,
 }
 
 impl Theme {
@@ -390,6 +401,24 @@ impl Theme {
     pub fn with_font_scale(self, font_scale: f32) -> Self {
         let current = self.density;
         self.with_density(current.with_font_scale(font_scale))
+    }
+
+    /// Salinan tema dengan pilihan sumber font baru.
+    pub fn with_font_choice(mut self, font_choice: FontChoice) -> Self {
+        self.font_choice = font_choice;
+        self
+    }
+
+    /// Salinan tema yang kembali memakai font sistem, bukan font
+    /// terbundel Inter/JetBrains Mono.
+    pub fn with_system_fonts(self) -> Self {
+        self.with_font_choice(FontChoice::System)
+    }
+
+    /// Salinan tema dengan pengaturan gerakan dikurangi baru.
+    pub fn with_reduced_motion(mut self, reduced_motion: bool) -> Self {
+        self.reduced_motion = reduced_motion;
+        self
     }
 
     /// Warna sintaksis untuk satu jenis token.
@@ -435,6 +464,8 @@ impl Theme {
                 error: Color::rgb(0xFF, 0x6B, 0x6B),
             },
             density: Density::DEFAULT,
+            font_choice: FontChoice::Bundled,
+            reduced_motion: false,
         }
     }
 
@@ -476,6 +507,8 @@ impl Theme {
                 error: Color::rgb(0xB3, 0x00, 0x1B),
             },
             density: Density::DEFAULT,
+            font_choice: FontChoice::Bundled,
+            reduced_motion: false,
         }
     }
 
@@ -569,6 +602,19 @@ mod tests {
             .with_font_scale(1.2);
         assert_eq!(theme.density, Density::new(1.3, 1.2));
         assert_eq!(Theme::hutan_siang().density, Density::DEFAULT);
+    }
+
+    #[test]
+    fn font_terbundel_bawaan_dan_bisa_kembali_ke_sistem() {
+        for theme in [Theme::hutan_malam(), Theme::hutan_siang()] {
+            assert_eq!(theme.font_choice, FontChoice::Bundled);
+            assert!(!theme.reduced_motion);
+        }
+        let sistem = Theme::hutan_malam().with_system_fonts();
+        assert_eq!(sistem.font_choice, FontChoice::System);
+        let tenang = Theme::hutan_siang().with_reduced_motion(true);
+        assert!(tenang.reduced_motion);
+        assert_eq!(tenang.font_choice, FontChoice::Bundled);
     }
 
     #[test]
