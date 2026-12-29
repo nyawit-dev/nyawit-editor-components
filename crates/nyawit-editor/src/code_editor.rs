@@ -12,7 +12,11 @@
 //!     CodeEditorEvent::Action(action) => { state.apply(action); }
 //!     CodeEditorEvent::SetSelection(selection) => state.set_selection(selection),
 //!     CodeEditorEvent::Scroll(delta) => {
-//!         scroll_line = (scroll_line as f32 + delta).max(0.0) as usize;
+//!         scroll_line = apply_scroll_delta(
+//!             scroll_line,
+//!             delta,
+//!             state.buffer().line_count(),
+//!         );
 //!     }
 //! }
 //! ```
@@ -29,13 +33,27 @@
 //! per karakter/kata/baris, dan roda mouse 3 baris per takik.
 //!
 //! `scroll_line` bersifat terkendali (controlled) seperti adapter
-//! lama: widget tidak menggesernya sendiri, melainkan menerbitkan
-//! [`CodeEditorEvent::Scroll`]. Sesudah menerapkan
-//! [`CodeEditorEvent::Action`] atau [`CodeEditorEvent::SetSelection`],
-//! aplikasi wajib menjaga kursor tetap terlihat, persis
-//! `ensure_cursor_visible` adapter lama; pakai
-//! [`ensure_visible_scroll`] dengan jumlah baris dari
-//! [`CodeEditor::visible_rows`].
+//! lama: widget menerbitkan [`CodeEditorEvent::Scroll`] dan aplikasi
+//! menerapkannya (jepit dengan [`apply_scroll_delta`]). Tetapi
+//! tampilan tidak lagi bergantung penuh pada aplikasi: widget
+//! melacak baris visual pertama yang efektif di dalam dirinya,
+//! sehingga roda mouse, seret bilah gulir, minimap, dan kepala
+//! sticky tetap menggulir sampai baris visual terakhir walaupun
+//! aplikasi mengabaikan event gulir atau menjepitnya per baris
+//! buffer (yang tidak bisa menyatakan baris lanjutan soft-wrap).
+//! Begitu kursor berpindah (Enter, tempel, Ctrl+End, PageDown,
+//! klik) dan jatuh di luar viewport, widget menggeser tampilan
+//! mengikuti kursor berdasarkan tinggi widget yang sebenarnya,
+//! bukan perkiraan aplikasi. Aplikasi yang menerapkan event gulir
+//! dan menjaga kursor terlihat dengan [`ensure_visible_scroll`]
+//! (jumlah baris dari [`CodeEditor::visible_rows`] pada tinggi
+//! editor sebenarnya) tetap menjadi sumber kebenaran: perubahan
+//! `scroll_line`/`scroll_row` dari luar yang bukan hasil event
+//! widget selalu menang atas pelacakan internal. Menggulir dengan
+//! roda menjauhi kursor tidak dibatalkan selama kursor tidak
+//! berpindah, dan roda yang sudah mentok di tepi dokumen tidak
+//! ditangkap widget, sehingga halaman induk yang bisa digulir
+//! tetap menerima gulirnya.
 //!
 //! Yang tidak bisa sama persis dengan panel lama, karena widget ini
 //! hanya area kode (bukan panel showcase utuh): bilah tab, toolbar,
@@ -508,6 +526,192 @@ pub fn ensure_visible_scroll_row(
     ensure_visible_scroll(scroll_row, cursor_row, visible_rows)
 }
 
+/// Nilai gulir terbesar untuk dokumen dengan `total_units` satuan
+/// gulir (baris buffer untuk `scroll_line`, baris visual untuk
+/// [`CodeEditor::scroll_row`]): baris terakhir boleh menjadi baris
+/// pertama yang ditampilkan, jadi batasnya `total_units - 1`.
+pub fn max_scroll_line(total_units: usize) -> usize {
+    total_units.saturating_sub(1)
+}
+
+/// Menerapkan delta [`CodeEditorEvent::Scroll`] ke nilai gulir
+/// aplikasi, dijepit ke `0..=max_scroll_line(total_units)` di kedua
+/// ujung. Inilah penjepitan yang benar di sisi aplikasi: menjepit
+/// hanya ke bawah (`.max(0.0)`) membiarkan nilai lari melewati
+/// akhir dokumen, dan menjepit per baris buffer saat soft-wrap
+/// aktif tidak bisa menyatakan baris lanjutan (widget tetap
+/// menggulir tampilannya sendiri dalam kasus itu).
+pub fn apply_scroll_delta(current: usize, delta: f32, total_units: usize) -> usize {
+    if !delta.is_finite() {
+        return current.min(max_scroll_line(total_units));
+    }
+    (current as f32 + delta)
+        .clamp(0.0, max_scroll_line(total_units) as f32)
+        .round() as usize
+}
+
+/// Jumlah baris yang digerakkan PageUp/PageDown pada viewport
+/// berkapasitas `capacity_rows` baris penuh: satu halaman penuh
+/// dikurangi satu baris tumpang tindih sebagai konteks, tidak
+/// pernah nol.
+fn page_rows(capacity_rows: usize) -> usize {
+    capacity_rows.saturating_sub(1).max(1)
+}
+
+/// Baris visual tujuan gulir roda dari `start_row` sebesar
+/// `whole_delta` baris (positif ke bawah), dijepit ke
+/// `0..=baris_terakhir`. `None` bila sudah mentok di tepi itu:
+/// pemanggil tidak boleh menangkap event rodanya, agar halaman
+/// induk yang bisa digulir tetap bisa bergerak.
+fn wheel_scroll_target(start_row: usize, whole_delta: isize, row_count: usize) -> Option<usize> {
+    if whole_delta == 0 || row_count == 0 {
+        return None;
+    }
+    let target = (start_row as isize + whole_delta).clamp(0, row_count as isize - 1) as usize;
+    (target != start_row).then_some(target)
+}
+
+/// Kolom geser mendatar tujuan dari `h_offset` sebesar
+/// `whole_delta` kolom (positif ke kanan), dijepit ke
+/// `0..=max_column`. `None` bila sudah mentok, sama seperti
+/// [`wheel_scroll_target`].
+fn horizontal_scroll_target(
+    h_offset: usize,
+    whole_delta: isize,
+    max_column: usize,
+) -> Option<usize> {
+    if whole_delta == 0 {
+        return None;
+    }
+    let target = (h_offset as isize + whole_delta).clamp(0, max_column as isize) as usize;
+    (target != h_offset).then_some(target)
+}
+
+/// Geometri thumb bilah gulir: `(offset_y, tinggi)` di dalam trek
+/// setinggi `track_height`. Tinggi thumb sebanding kapasitas
+/// viewport terhadap seluruh baris visual (tetap selama menggulir,
+/// tidak menyusut saat baris terakhir mendekat), dan posisinya
+/// sebanding `start_row / (total_rows - 1)`, persis kebalikan
+/// pemetaan klik/seret [`scrollbar_target`], sehingga thumb
+/// mencapai dasar trek tepat saat baris terakhir menjadi baris
+/// pertama yang ditampilkan.
+fn scrollbar_thumb(
+    track_height: f32,
+    capacity_rows: usize,
+    total_rows: usize,
+    start_row: usize,
+    min_thumb_height: f32,
+) -> (f32, f32) {
+    if track_height <= 0.0 || total_rows == 0 {
+        return (0.0, 0.0);
+    }
+    let ratio = (capacity_rows.max(1) as f32 / total_rows as f32).clamp(0.0, 1.0);
+    let thumb_height = (track_height * ratio)
+        .max(min_thumb_height)
+        .min(track_height);
+    let position = if total_rows <= 1 {
+        0.0
+    } else {
+        (start_row.min(total_rows - 1) as f32 / (total_rows - 1) as f32).clamp(0.0, 1.0)
+    };
+    (
+        position * (track_height - thumb_height).max(0.0),
+        thumb_height,
+    )
+}
+
+/// Nilai gulir yang dikendalikan aplikasi: `(scroll_row,
+/// scroll_line)` persis seperti diberikan ke widget.
+type HostScroll = (Option<usize>, usize);
+
+/// Pelacak gulir internal widget di atas nilai terkendali
+/// aplikasi.
+///
+/// `override_row` adalah baris visual pertama pilihan widget
+/// sendiri (roda, bilah gulir, minimap, sticky, seret seleksi,
+/// atau mengikuti kursor). Ia dipakai selama aplikasi belum
+/// menyusulnya: bila aplikasi menerapkan [`CodeEditorEvent::Scroll`]
+/// persis seperti yang diterbitkan widget (`predicted_host`),
+/// tampilan sudah sama dan override boleh bertahan; bila aplikasi
+/// mengubah nilai gulirnya ke nilai lain (lompat ke hasil cari,
+/// membuka dokumen lain), perubahan luar itu menang dan override
+/// dibuang. Tanpa pelacak ini, satu baris buffer yang terputus
+/// soft-wrap menjadi seratus baris visual tidak pernah bisa
+/// digulir turun lewat `scroll_line`, karena satuan aplikasi
+/// menjepitnya ke jumlah baris buffer.
+#[derive(Debug, Default)]
+struct ScrollTracker {
+    override_row: Option<usize>,
+    last_host: Option<HostScroll>,
+    predicted_host: Option<HostScroll>,
+    last_cursor_head: Option<usize>,
+    last_capacity: Option<usize>,
+}
+
+impl ScrollTracker {
+    /// Menyamakan pelacak dengan nilai gulir aplikasi pada layout
+    /// ini. Perubahan luar yang bukan hasil event widget membuang
+    /// override; nilai yang sama seperti sebelumnya berarti
+    /// aplikasi mengabaikan atau menjepit event gulir widget,
+    /// sehingga override tetap berlaku.
+    fn sync_host(&mut self, host: HostScroll) {
+        if let Some(last) = self.last_host {
+            if host != last && Some(host) != self.predicted_host {
+                self.override_row = None;
+            }
+        }
+        self.last_host = Some(host);
+        self.predicted_host = None;
+    }
+
+    /// Baris visual pertama yang efektif ditampilkan.
+    fn effective_start(&self, host_row: usize, row_count: usize) -> usize {
+        let last = row_count.saturating_sub(1);
+        self.override_row
+            .map_or(host_row.min(last), |row| row.min(last))
+    }
+
+    /// Mencatat gulir pilihan widget beserta nilai aplikasi yang
+    /// diharapkan bila aplikasi menerapkan event-nya.
+    fn set_override(&mut self, row: usize, predicted_host: HostScroll) {
+        self.override_row = Some(row);
+        self.predicted_host = Some(predicted_host);
+    }
+
+    /// Menggeser tampilan mengikuti kursor bila kursor berpindah
+    /// (atau viewport menyusut) dan baris visual kursor jatuh di
+    /// luar `capacity_rows` baris penuh yang terlihat. Layout
+    /// pertama hanya mencatat posisi, agar gulir awal pilihan
+    /// aplikasi dihormati. Menggulir menjauhi kursor tidak
+    /// dibatalkan: tanpa perpindahan kursor, fungsi ini diam.
+    fn reveal_cursor(
+        &mut self,
+        cursor_head: usize,
+        cursor_row: Option<usize>,
+        capacity_rows: usize,
+        host_row: usize,
+        row_count: usize,
+    ) {
+        let cursor_moved = self
+            .last_cursor_head
+            .is_some_and(|last| last != cursor_head);
+        let viewport_shrank = self.last_capacity.is_some_and(|last| capacity_rows < last);
+        self.last_cursor_head = Some(cursor_head);
+        self.last_capacity = Some(capacity_rows);
+        if !cursor_moved && !viewport_shrank {
+            return;
+        }
+        let Some(cursor_row) = cursor_row else {
+            return;
+        };
+        let capacity = capacity_rows.max(1);
+        let start = self.effective_start(host_row, row_count);
+        if cursor_row < start || cursor_row >= start + capacity {
+            self.override_row = Some(ensure_visible_scroll(start, cursor_row, capacity));
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Metrics {
     font_size: f32,
@@ -536,6 +740,19 @@ impl Metrics {
 
     fn rows_for_height(&self, height: f32) -> usize {
         (((height - self.pad_top * 2.0) / self.line_height).ceil() as usize).max(1)
+    }
+
+    /// Baris yang muat penuh (tidak terpotong tepi bawah) pada
+    /// tinggi ini: kapasitas yang dipakai mengikuti kursor,
+    /// PageUp/PageDown, dan rasio thumb bilah gulir. Baris
+    /// sebagian di tepi bawah tetap digambar oleh
+    /// [`Metrics::rows_for_height`], tetapi kursor tidak boleh
+    /// berhenti di baris yang hanya terlihat separuh.
+    fn full_rows_for_height(&self, height: f32) -> usize {
+        if !height.is_finite() || self.line_height <= 0.0 {
+            return 1;
+        }
+        (((height - self.pad_top) / self.line_height).floor() as usize).max(1)
     }
 
     fn code_right(&self, bounds: Rectangle) -> f32 {
@@ -625,6 +842,7 @@ struct Internal {
     scrollbar_dragging: bool,
     goal_column: Option<usize>,
     visual_cache: Option<VisualCache>,
+    scroll: ScrollTracker,
 }
 
 /// Peta baris visual tersimpan beserta kunci keabsahannya: versi
@@ -654,6 +872,7 @@ impl Default for Internal {
             scrollbar_dragging: false,
             goal_column: None,
             visual_cache: None,
+            scroll: ScrollTracker::default(),
         }
     }
 }
@@ -999,10 +1218,15 @@ impl CodeEditor<'_> {
         }
     }
 
-    /// Indeks baris visual pertama yang ditampilkan menurut satuan
-    /// gulir host (`scroll_row` bila diberikan, selain itu baris
-    /// buffer `scroll_line`).
-    fn start_row(&self, map: &VisualLineMap) -> usize {
+    /// Nilai gulir terkendali aplikasi saat ini.
+    fn host_scroll(&self) -> HostScroll {
+        (self.scroll_row, self.scroll_line)
+    }
+
+    /// Indeks baris visual pertama menurut satuan gulir aplikasi
+    /// saja (`scroll_row` bila diberikan, selain itu baris buffer
+    /// `scroll_line`), tanpa pelacakan internal widget.
+    fn host_start_row(&self, map: &VisualLineMap) -> usize {
         if let Some(scroll_row) = self.scroll_row {
             return scroll_row.min(map.row_count().saturating_sub(1));
         }
@@ -1019,52 +1243,68 @@ impl CodeEditor<'_> {
         }
     }
 
+    /// Indeks baris visual pertama yang benar-benar ditampilkan:
+    /// pilihan internal widget selama aplikasi belum menyusulnya,
+    /// selain itu nilai aplikasi. Semua gambar, klik, roda, dan
+    /// bilah gulir memakai baris ini agar konsisten.
+    fn start_row(&self, map: &VisualLineMap, internal: &Internal) -> usize {
+        internal
+            .scroll
+            .effective_start(self.host_start_row(map), map.row_count())
+    }
+
     /// Indeks baris visual yang terlihat pada tinggi ini.
     fn visible_visual_rows(
         &self,
         map: &VisualLineMap,
         bounds: Rectangle,
         metrics: &Metrics,
+        internal: &Internal,
     ) -> Vec<usize> {
-        let start = self.start_row(map);
+        let start = self.start_row(map, internal);
         let max_rows = metrics.rows_for_height(bounds.height);
         (start..(start + max_rows).min(map.row_count())).collect()
     }
 
-    /// Satuan gulir host saat ini dan jumlah satuannya: baris
-    /// visual bila `scroll_row` dipakai, selain itu baris buffer.
-    fn scroll_units(&self, map: &VisualLineMap, doc: &Document<'_>) -> (usize, usize) {
+    /// Rencana menggulir tampilan ke baris visual `target_row`:
+    /// delta [`CodeEditorEvent::Scroll`] dalam satuan aplikasi
+    /// (relatif terhadap nilai aplikasi saat ini, agar aplikasi
+    /// yang menerapkannya mendarat di satuan tujuan) dan nilai
+    /// aplikasi yang diharapkan sesudahnya. Satuan aplikasi
+    /// `scroll_line` tidak bisa menyatakan baris lanjutan
+    /// soft-wrap; delta-nya berhenti di baris buffer pemiliknya
+    /// dan pelacak internal yang membawa baris persisnya.
+    fn scroll_publish_plan(&self, map: &VisualLineMap, target_row: usize) -> (f32, HostScroll) {
+        let target_row = target_row.min(map.row_count().saturating_sub(1));
         if self.scroll_row.is_some() {
-            (self.start_row(map), map.row_count().max(1))
-        } else {
+            let current = self.scroll_row.unwrap_or(0);
             (
-                self.scroll_line.min(doc.line_count().saturating_sub(1)),
-                doc.line_count().max(1),
+                target_row as f32 - current as f32,
+                (Some(target_row), self.scroll_line),
+            )
+        } else {
+            let target_line = map
+                .row(target_row)
+                .map_or(self.scroll_line, |row| row.buffer_line);
+            (
+                target_line as f32 - self.scroll_line as f32,
+                (None, target_line),
             )
         }
     }
 
-    /// Delta [`CodeEditorEvent::Scroll`] untuk menggulir ke baris
-    /// buffer `line`, dalam satuan gulir host.
-    fn scroll_delta_to_line(&self, map: &VisualLineMap, doc: &Document<'_>, line: usize) -> f32 {
-        if self.scroll_row.is_some() {
-            let target = map
-                .first_row_of_line(line)
-                .unwrap_or_else(|| self.start_row(map));
-            target as f32 - self.start_row(map) as f32
-        } else {
-            let current = self.scroll_line.min(doc.line_count().saturating_sub(1));
-            line.min(doc.line_count().saturating_sub(1)) as f32 - current as f32
-        }
-    }
-
     /// Kepala scope menempel untuk viewport ini, bila sticky aktif.
-    fn sticky_headers_for(&self, doc: &Document<'_>, map: &VisualLineMap) -> Vec<StickyScope> {
+    fn sticky_headers_for(
+        &self,
+        doc: &Document<'_>,
+        map: &VisualLineMap,
+        internal: &Internal,
+    ) -> Vec<StickyScope> {
         if !self.sticky_scroll || self.sticky_max_headers == 0 {
             return Vec::new();
         }
         let first_line = map
-            .row(self.start_row(map))
+            .row(self.start_row(map, internal))
             .map_or(0, |row| row.buffer_line);
         let scopes = sticky_scopes(&doc.text, &doc.folds);
         sticky_headers(&scopes, first_line, self.sticky_max_headers)
@@ -1082,7 +1322,7 @@ impl CodeEditor<'_> {
     ) -> (usize, usize) {
         let metrics = self.metrics();
         let map = self.visual_map(doc, internal, bounds, &metrics);
-        let rows = self.visible_visual_rows(&map, bounds, &metrics);
+        let rows = self.visible_visual_rows(&map, bounds, &metrics, internal);
         let rel_y = point.y - bounds.y - metrics.pad_top;
         let row = if rel_y <= 0.0 {
             0
@@ -1092,7 +1332,7 @@ impl CodeEditor<'_> {
         let row_index = rows
             .get(row.min(rows.len().saturating_sub(1)))
             .copied()
-            .unwrap_or_else(|| self.start_row(&map));
+            .unwrap_or_else(|| self.start_row(&map, internal));
         let Some(visual) = map.row(row_index) else {
             return (0, 0);
         };
@@ -1120,10 +1360,11 @@ impl CodeEditor<'_> {
         map: &VisualLineMap,
         bounds: Rectangle,
         metrics: &Metrics,
+        internal: &Internal,
         offset: usize,
     ) -> Option<usize> {
         let row = map.row_for_offset(offset)?;
-        let start = self.start_row(map);
+        let start = self.start_row(map, internal);
         let max_rows = metrics.rows_for_height(bounds.height);
         if row >= start && row < start + max_rows {
             Some(row - start)
@@ -1161,9 +1402,37 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
         let internal = tree.state.downcast_mut::<Internal>();
         self.refresh_cache(internal);
         let metrics = self.metrics();
-        let max = limits.max();
+        // Ukuran widget sebenarnya, bukan batas ruang yang
+        // tersedia: tinggi/lebar tetap yang lebih kecil dari ruang
+        // induk harus menentukan kapasitas viewport dan kolom
+        // putus soft-wrap, bukan ruang induknya.
+        let node = layout::atomic(limits, self.width, self.height);
+        let max = node.size();
         if max.width.is_finite() && max.height.is_finite() {
             self.refresh_visual_cache(internal, max.width, &metrics);
+            {
+                // Samakan pelacak gulir dengan nilai aplikasi, lalu
+                // ikuti kursor bila ia berpindah keluar viewport
+                // (Enter/tempel/Ctrl+End di akhir teks panjang
+                // membuat tampilan turun mengikuti, berapa pun
+                // perkiraan tinggi di sisi aplikasi).
+                let doc = self.document(internal.cache.as_ref());
+                let bounds = Rectangle::new(Point::ORIGIN, max);
+                let map = self.visual_map(&doc, internal, bounds, &metrics);
+                let host_row = self.host_start_row(&map);
+                let cursor_head = self.state.selection().head.min(doc.text.len());
+                let cursor_row = map.row_for_offset(cursor_head);
+                let capacity = metrics.full_rows_for_height(max.height);
+                let row_count = map.row_count();
+                internal.scroll.sync_host(self.host_scroll());
+                internal.scroll.reveal_cursor(
+                    cursor_head,
+                    cursor_row,
+                    capacity,
+                    host_row,
+                    row_count,
+                );
+            }
             if self.wrap_enabled() {
                 // Baris terputus selalu mulai di tepi kiri; tidak
                 // ada geser mendatar saat soft-wrap aktif.
@@ -1172,7 +1441,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 let doc = self.document(internal.cache.as_ref());
                 let bounds = Rectangle::new(Point::ORIGIN, max);
                 let map = self.visual_map(&doc, internal, bounds, &metrics);
-                let rows = self.visible_visual_rows(&map, bounds, &metrics);
+                let rows = self.visible_visual_rows(&map, bounds, &metrics, internal);
                 let cursor = self.state.selection().head;
                 let line = doc.line_of(cursor.min(doc.text.len()));
                 // Geser mendatar tidak boleh melewati ujung baris
@@ -1184,14 +1453,23 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     .map(|visual| visual.end_column)
                     .max()
                     .unwrap_or(0);
+                let cursor_column = rows
+                    .iter()
+                    .any(|row| {
+                        map.row(*row)
+                            .is_some_and(|visual| visual.buffer_line == line)
+                    })
+                    .then(|| {
+                        let range = doc.line_range(line);
+                        visual_column(
+                            doc.line_text(line),
+                            cursor.min(range.end) - range.start,
+                        )
+                    });
+                drop(map);
+                drop(doc);
                 internal.h_offset = internal.h_offset.min(max_column);
-                if rows.iter().any(|row| {
-                    map.row(*row)
-                        .is_some_and(|visual| visual.buffer_line == line)
-                }) {
-                    let range = doc.line_range(line);
-                    let column =
-                        visual_column(doc.line_text(line), cursor.min(range.end) - range.start);
+                if let Some(column) = cursor_column {
                     let columns_visible = self.editor_columns(max.width, &metrics);
                     if column < internal.h_offset {
                         internal.h_offset = column;
@@ -1201,7 +1479,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 }
             }
         }
-        layout::atomic(limits, self.width, self.height)
+        node
     }
 
     fn operate(
@@ -1236,7 +1514,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
         let doc = self.document(internal.cache.as_ref());
         let total_lines = doc.line_count();
         let map = self.visual_map(&doc, internal, bounds, &metrics);
-        let rows = self.visible_visual_rows(&map, bounds, &metrics);
+        let rows = self.visible_visual_rows(&map, bounds, &metrics, internal);
         let h_offset = if self.wrap_enabled() {
             0
         } else {
@@ -1641,7 +1919,8 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
 
             for selection in selections {
                 let head = selection.head.min(doc.text.len());
-                let Some(row) = self.screen_row_of_offset(&map, bounds, &metrics, head) else {
+                let Some(row) = self.screen_row_of_offset(&map, bounds, &metrics, internal, head)
+                else {
                     continue;
                 };
                 let Some((_, column)) = map.display_position(&doc.text, head) else {
@@ -1703,7 +1982,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
 
             // Kepala scope menempel di atas viewport, menutupi
             // baris-baris teratas yang sudah tergulir keluar.
-            let sticky = self.sticky_headers_for(&doc, &map);
+            let sticky = self.sticky_headers_for(&doc, &map, internal);
             for (index, header) in sticky.iter().enumerate() {
                 let y = bounds.y + metrics.pad_top + index as f32 * metrics.line_height;
                 fill_rect(
@@ -1757,21 +2036,18 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
             if metrics.scrollbar_width > 0.0 {
                 let track_x = code_right + metrics.dp(1.0);
                 let track_height = bounds.height;
-                let (scroll_unit, total_units) = self.scroll_units(&map, &doc);
-                let visible = rows.len().max(1) as f32;
-                let ratio = (visible / total_units.max(1) as f32).clamp(0.15, 1.0);
-                let thumb_height = (track_height * ratio)
-                    .max(metrics.dp(28.0))
-                    .min(track_height.max(0.0));
-                let position = if total_units <= 1 {
-                    0.0
-                } else {
-                    (scroll_unit.min(total_units - 1) as f32 / (total_units - 1) as f32)
-                        .clamp(0.0, 1.0)
-                };
-                // Sebanding dengan jarak tempuh thumb, sama seperti
-                // pemetaan klik/seret bilah gulir.
-                let thumb_y = bounds.y + position * (track_height - thumb_height).max(0.0);
+                // Thumb mencerminkan baris visual yang efektif
+                // ditampilkan (termasuk baris lanjutan soft-wrap),
+                // bukan satuan aplikasi, dan ukurannya tetap
+                // sebanding kapasitas viewport selama menggulir.
+                let (thumb_offset, thumb_height) = scrollbar_thumb(
+                    track_height,
+                    metrics.full_rows_for_height(bounds.height),
+                    map.row_count(),
+                    self.start_row(&map, internal),
+                    metrics.dp(28.0),
+                );
+                let thumb_y = bounds.y + thumb_offset;
                 fill_rounded(
                     renderer,
                     Rectangle::new(
@@ -1809,7 +2085,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 // (paling banyak 8 per baris minimap).
                 let capacity = minimap_capacity(total_lines, bounds.height, &metrics).max(1);
                 let first_visible_line = map
-                    .row(self.start_row(&map))
+                    .row(self.start_row(&map, internal))
                     .map_or(0, |row| row.buffer_line);
                 let last_visible_line = rows
                     .last()
@@ -1931,7 +2207,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                         internal.h_offset
                     };
                     let cursor_rect = match (
-                        self.screen_row_of_offset(&map, bounds, &metrics, head),
+                        self.screen_row_of_offset(&map, bounds, &metrics, internal, head),
                         map.display_position(&doc.text, head),
                     ) {
                         (Some(row), Some((_, column))) => Rectangle::new(
@@ -1985,10 +2261,13 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     let index = row * total / capacity;
                     let target = index.saturating_sub(5).min(total.saturating_sub(1));
                     let map = self.visual_map(&doc, internal, bounds, &metrics);
-                    let delta = self.scroll_delta_to_line(&map, &doc, target);
-                    if delta != 0.0 {
-                        shell.publish(CodeEditorEvent::Scroll(delta));
-                    }
+                    let target_row = map
+                        .first_row_of_line(target)
+                        .unwrap_or_else(|| self.start_row(&map, internal));
+                    let plan = self.scroll_publish_plan(&map, target_row);
+                    drop(map);
+                    drop(doc);
+                    apply_scroll_plan(internal, target_row, plan, shell);
                     shell.capture_event();
                     shell.request_redraw();
                     return;
@@ -2002,11 +2281,15 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     internal.scrollbar_dragging = true;
                     let doc = self.document(internal.cache.as_ref());
                     let map = self.visual_map(&doc, internal, bounds, &metrics);
-                    let (current, total_units) = self.scroll_units(&map, &doc);
-                    let target = scrollbar_target(bounds, total_units, point.y);
-                    if target != current {
-                        shell.publish(CodeEditorEvent::Scroll(target as f32 - current as f32));
-                    }
+                    // Satuan bilah gulir adalah baris visual,
+                    // sama seperti thumb yang digambar: seret ke
+                    // dasar mencapai baris visual terakhir juga
+                    // saat satu baris buffer terputus soft-wrap.
+                    let target_row = scrollbar_target(bounds, map.row_count(), point.y);
+                    let plan = self.scroll_publish_plan(&map, target_row);
+                    drop(map);
+                    drop(doc);
+                    apply_scroll_plan(internal, target_row, plan, shell);
                     shell.capture_event();
                     shell.request_redraw();
                     return;
@@ -2016,17 +2299,20 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 // baris kepalanya, bukan memilih teks di bawahnya.
                 {
                     let map = self.visual_map(&doc, internal, bounds, &metrics);
-                    let sticky = self.sticky_headers_for(&doc, &map);
+                    let sticky = self.sticky_headers_for(&doc, &map, internal);
                     let rel_y = point.y - bounds.y - metrics.pad_top;
                     if rel_y >= 0.0 {
                         let index = (rel_y / metrics.line_height).floor() as usize;
                         if let Some(header) = sticky.get(index) {
+                            let target_row = map
+                                .first_row_of_line(header.start_line)
+                                .unwrap_or_else(|| self.start_row(&map, internal));
+                            let plan = self.scroll_publish_plan(&map, target_row);
+                            drop(map);
+                            drop(doc);
                             internal.focused = true;
                             internal.goal_column = None;
-                            let delta = self.scroll_delta_to_line(&map, &doc, header.start_line);
-                            if delta != 0.0 {
-                                shell.publish(CodeEditorEvent::Scroll(delta));
-                            }
+                            apply_scroll_plan(internal, target_row, plan, shell);
                             shell.capture_event();
                             shell.request_redraw();
                             return;
@@ -2044,7 +2330,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 // Klik di area kosong bawah baris terakhir tidak
                 // boleh melipat baris terakhir yang dijepit offset_at.
                 let map = self.visual_map(&doc, internal, bounds, &metrics);
-                let drawn = self.visible_visual_rows(&map, bounds, &metrics);
+                let drawn = self.visible_visual_rows(&map, bounds, &metrics, internal);
                 let drawn_rows = drawn.len();
                 let rel_y = point.y - bounds.y - metrics.pad_top;
                 let clicked_row = if rel_y >= 0.0 {
@@ -2148,11 +2434,11 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     let metrics = self.metrics();
                     let doc = self.document(internal.cache.as_ref());
                     let map = self.visual_map(&doc, internal, bounds, &metrics);
-                    let (current, total_units) = self.scroll_units(&map, &doc);
-                    let target = scrollbar_target(bounds, total_units, position.y);
-                    if target != current {
-                        shell.publish(CodeEditorEvent::Scroll(target as f32 - current as f32));
-                    }
+                    let target_row = scrollbar_target(bounds, map.row_count(), position.y);
+                    let plan = self.scroll_publish_plan(&map, target_row);
+                    drop(map);
+                    drop(doc);
+                    apply_scroll_plan(internal, target_row, plan, shell);
                     shell.capture_event();
                     shell.request_redraw();
                     return;
@@ -2161,10 +2447,29 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     return;
                 };
                 let metrics = self.metrics();
-                if position.y < bounds.y + metrics.pad_top {
-                    shell.publish(CodeEditorEvent::Scroll(-1.0));
+                // Menyeret seleksi melewati tepi atas/bawah
+                // menggulir tampilan satu baris visual per gerakan,
+                // lewat pelacak internal agar tetap bergerak juga
+                // di dalam baris lanjutan soft-wrap.
+                let drag_delta = if position.y < bounds.y + metrics.pad_top {
+                    -1_isize
                 } else if position.y > bounds.y + bounds.height - metrics.pad_top {
-                    shell.publish(CodeEditorEvent::Scroll(1.0));
+                    1
+                } else {
+                    0
+                };
+                if drag_delta != 0 {
+                    let doc = self.document(internal.cache.as_ref());
+                    let map = self.visual_map(&doc, internal, bounds, &metrics);
+                    let start = self.start_row(&map, internal);
+                    if let Some(target_row) =
+                        wheel_scroll_target(start, drag_delta, map.row_count())
+                    {
+                        let plan = self.scroll_publish_plan(&map, target_row);
+                        drop(map);
+                        drop(doc);
+                        apply_scroll_plan(internal, target_row, plan, shell);
+                    }
                 }
                 let doc = self.document(internal.cache.as_ref());
                 let (_, offset) = self.offset_at(&doc, internal, bounds, *position);
@@ -2203,30 +2508,98 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 if !cursor.is_over(bounds) {
                     return;
                 }
-                // Akumulasi pecahan: roda trackpad mengirim delta
-                // kecil yang hilang bila langsung dibulatkan.
-                let (delta_x, delta_y) = match delta {
-                    mouse::ScrollDelta::Lines { x, y } => (*x * 3.0, -*y * 3.0),
-                    mouse::ScrollDelta::Pixels { x, y } => (*x / 20.0, -*y / 20.0),
+                // Delta iced positif berarti isi bergerak ke
+                // kanan/bawah (viewport ke kiri/atas), jadi jumlah
+                // gulir turun/kanan adalah negasinya. Akumulasi
+                // pecahan: roda trackpad mengirim delta kecil yang
+                // hilang bila langsung dibulatkan.
+                let (scroll_right, scroll_down) = match delta {
+                    mouse::ScrollDelta::Lines { x, y } => (-*x * 3.0, -*y * 3.0),
+                    mouse::ScrollDelta::Pixels { x, y } => (-*x / 20.0, -*y / 20.0),
                 };
-                if delta_x != 0.0 || delta_y != 0.0 {
-                    if internal.modifiers.shift() {
-                        let raw = if delta_y != 0.0 { delta_y } else { delta_x };
-                        internal.h_wheel_accum += raw * 4.0;
-                        let whole = internal.h_wheel_accum.trunc();
-                        if whole != 0.0 {
-                            internal.h_wheel_accum -= whole;
-                            internal.h_offset =
-                                internal.h_offset.saturating_add_signed(whole as isize);
-                        }
-                    } else if delta_y != 0.0 {
-                        internal.wheel_accum += delta_y;
-                        let whole = internal.wheel_accum.trunc();
-                        if whole != 0.0 {
-                            internal.wheel_accum -= whole;
-                            shell.publish(CodeEditorEvent::Scroll(whole));
+                if scroll_right == 0.0 && scroll_down == 0.0 {
+                    return;
+                }
+                let shift = internal.modifiers.shift();
+                // Shift+roda menggulir mendatar; macOS menukar
+                // sumbu roda saat Shift, jadi di sana sumbu x yang
+                // membawa gerakan vertikal roda (sama seperti
+                // widget scrollable iced).
+                let (vertical_raw, horizontal_raw) = if shift {
+                    let raw = if cfg!(target_os = "macos") && scroll_right != 0.0 {
+                        scroll_right
+                    } else if scroll_down != 0.0 {
+                        scroll_down
+                    } else {
+                        scroll_right
+                    };
+                    (0.0, raw)
+                } else {
+                    (scroll_down, scroll_right)
+                };
+                // Batas gulir saat ini, untuk memutuskan apakah
+                // roda ini menggerakkan editor atau diteruskan ke
+                // halaman induk yang bisa digulir.
+                let metrics = self.metrics();
+                let (start_row, row_count, max_column) = {
+                    let doc = self.document(internal.cache.as_ref());
+                    let map = self.visual_map(&doc, internal, bounds, &metrics);
+                    let start_row = self.start_row(&map, internal);
+                    let rows = self.visible_visual_rows(&map, bounds, &metrics, internal);
+                    let max_column = rows
+                        .iter()
+                        .filter_map(|row| map.row(*row))
+                        .map(|visual| visual.end_column)
+                        .max()
+                        .unwrap_or(0);
+                    (start_row, map.row_count(), max_column)
+                };
+                let mut moved = false;
+                if vertical_raw != 0.0 {
+                    internal.wheel_accum += vertical_raw;
+                    let whole = internal.wheel_accum.trunc();
+                    if whole != 0.0 {
+                        internal.wheel_accum -= whole;
+                        if let Some(target_row) =
+                            wheel_scroll_target(start_row, whole as isize, row_count)
+                        {
+                            let doc = self.document(internal.cache.as_ref());
+                            let map = self.visual_map(&doc, internal, bounds, &metrics);
+                            let plan = self.scroll_publish_plan(&map, target_row);
+                            drop(map);
+                            drop(doc);
+                            apply_scroll_plan(internal, target_row, plan, shell);
+                            moved = true;
                         }
                     }
+                }
+                // Roda mendatar (trackpad/tilt wheel) dan
+                // Shift+roda menggeser baris panjang tanpa wrap;
+                // dengan soft-wrap tidak ada geser mendatar.
+                if horizontal_raw != 0.0 && !self.wrap_enabled() {
+                    internal.h_wheel_accum += horizontal_raw * 4.0;
+                    let whole = internal.h_wheel_accum.trunc();
+                    if whole != 0.0 {
+                        internal.h_wheel_accum -= whole;
+                        if let Some(target) =
+                            horizontal_scroll_target(internal.h_offset, whole as isize, max_column)
+                        {
+                            internal.h_offset = target;
+                            moved = true;
+                        }
+                    }
+                }
+                // Hanya tangkap roda yang benar-benar menggerakkan
+                // editor, atau pecahan trackpad yang sedang
+                // terakumulasi ke arah yang masih bisa bergerak:
+                // di tepi dokumen gulir diteruskan ke halaman
+                // induk, bukan ditelan editor.
+                let can_move_vertical = (vertical_raw > 0.0 && start_row + 1 < row_count)
+                    || (vertical_raw < 0.0 && start_row > 0);
+                let can_move_horizontal = !self.wrap_enabled()
+                    && ((horizontal_raw > 0.0 && internal.h_offset < max_column)
+                        || (horizontal_raw < 0.0 && internal.h_offset > 0));
+                if moved || can_move_vertical || can_move_horizontal {
                     shell.capture_event();
                     shell.request_redraw();
                 }
@@ -2305,7 +2678,9 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
             let doc = self.document(internal.cache.as_ref());
             let (line, _) = self.offset_at(&doc, internal, bounds, point);
             let map = self.visual_map(&doc, internal, bounds, &metrics);
-            let drawn_rows = self.visible_visual_rows(&map, bounds, &metrics).len();
+            let drawn_rows = self
+                .visible_visual_rows(&map, bounds, &metrics, internal)
+                .len();
             let rel_y = point.y - bounds.y - metrics.pad_top;
             if rel_y >= 0.0
                 && rel_y < drawn_rows as f32 * metrics.line_height
@@ -2315,6 +2690,24 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
             }
         }
         mouse::Interaction::Text
+    }
+}
+
+/// Menerapkan rencana gulir ke baris visual `target_row`:
+/// mencatatnya di pelacak internal (tampilan bergerak seketika,
+/// juga bila aplikasi mengabaikan atau menjepit event-nya) dan
+/// menerbitkan [`CodeEditorEvent::Scroll`] bila satuan aplikasi
+/// ikut berpindah.
+fn apply_scroll_plan(
+    internal: &mut Internal,
+    target_row: usize,
+    plan: (f32, HostScroll),
+    shell: &mut Shell<'_, CodeEditorEvent>,
+) {
+    let (delta, predicted_host) = plan;
+    internal.scroll.set_override(target_row, predicted_host);
+    if delta != 0.0 {
+        shell.publish(CodeEditorEvent::Scroll(delta));
     }
 }
 
@@ -2419,11 +2812,16 @@ impl CodeEditor<'_> {
         // langsung; multi-kursor diteruskan sebagai Action agar
         // EditorState menggerakkan semuanya sekaligus menurut
         // konfigurasi wrap-nya.
+        // PageUp/PageDown bergerak satu halaman viewport
+        // sebenarnya (kapasitas baris penuh widget ini), bukan
+        // jumlah baris tetap yang tidak berhubungan dengan
+        // tinggi editor.
+        let page = page_rows(self.metrics().full_rows_for_height(bounds.height)) as isize;
         let vertical_delta = match key.as_ref() {
             Key::Named(key::Named::ArrowUp) => Some(-1_isize),
             Key::Named(key::Named::ArrowDown) => Some(1),
-            Key::Named(key::Named::PageUp) => Some(-12),
-            Key::Named(key::Named::PageDown) => Some(12),
+            Key::Named(key::Named::PageUp) => Some(-page),
+            Key::Named(key::Named::PageDown) => Some(page),
             _ => None,
         };
         if vertical_delta.is_none() {
@@ -2545,7 +2943,7 @@ impl CodeEditor<'_> {
 
         match key.as_ref() {
             Key::Named(key::Named::PageUp) => {
-                for _ in 0..12 {
+                for _ in 0..page {
                     shell.publish(CodeEditorEvent::Action(Action::MoveUp { extend: shift }));
                 }
                 shell.capture_event();
@@ -2553,7 +2951,7 @@ impl CodeEditor<'_> {
                 return;
             }
             Key::Named(key::Named::PageDown) => {
-                for _ in 0..12 {
+                for _ in 0..page {
                     shell.publish(CodeEditorEvent::Action(Action::MoveDown { extend: shift }));
                 }
                 shell.capture_event();
@@ -2830,8 +3228,9 @@ impl CodeEditor<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{char_cells, visual_column};
+    use super::*;
     use crate::wrap::byte_at_visual;
+    use crate::{Action, EditorState, Language};
 
     #[test]
     fn sel_karakter_lebar_dan_biasa() {
@@ -2857,5 +3256,196 @@ mod tests {
         assert_eq!(visual_column(line, line.len()), 5);
         assert_eq!(byte_at_visual(line, 0), 0);
         assert_eq!(byte_at_visual(line, 5), line.len());
+    }
+
+    #[test]
+    fn batas_scroll_maksimum_teks_panjang() {
+        // 5000 baris: roda turun terus mencapai baris terakhir
+        // sebagai baris pertama, tidak pernah melewatinya, dan
+        // roda naik kembali ke nol.
+        assert_eq!(max_scroll_line(5000), 4999);
+        assert_eq!(max_scroll_line(1), 0);
+        assert_eq!(max_scroll_line(0), 0);
+        let mut scroll = 0usize;
+        for _ in 0..3000 {
+            scroll = apply_scroll_delta(scroll, 3.0, 5000);
+        }
+        assert_eq!(scroll, 4999);
+        assert_eq!(apply_scroll_delta(scroll, 300.0, 5000), 4999);
+        for _ in 0..3000 {
+            scroll = apply_scroll_delta(scroll, -3.0, 5000);
+        }
+        assert_eq!(scroll, 0);
+        // Tujuan roda mentok di tepi: None berarti event tidak
+        // ditangkap dan halaman induk boleh menggulir.
+        assert_eq!(wheel_scroll_target(4999, 3, 5000), None);
+        assert_eq!(wheel_scroll_target(0, -3, 5000), None);
+        assert_eq!(wheel_scroll_target(4998, 3, 5000), Some(4999));
+        assert_eq!(wheel_scroll_target(2, -3, 5000), Some(0));
+    }
+
+    #[test]
+    fn ensure_visible_ke_baris_terakhir() {
+        // Kursor di baris terakhir 5000 baris selalu masuk
+        // viewport, dari posisi gulir mana pun.
+        for scroll in [0, 100, 4969, 4999] {
+            let next = ensure_visible_scroll(scroll, 4999, 31);
+            assert!(
+                next <= 4999 && 4999 < next + 31,
+                "scroll {scroll} -> {next}"
+            );
+        }
+        assert_eq!(ensure_visible_scroll(0, 4999, 31), 4969);
+        assert_eq!(ensure_visible_scroll_row(0, 99, 31), 69);
+    }
+
+    #[test]
+    fn enter_dan_tempel_di_akhir_menggeser_tampilan_mengikuti() {
+        // Simulasi layout widget: kapasitas viewport kecil
+        // (jendela minimum), aplikasi tidak menjaga kursor sama
+        // sekali (scroll_line tetap 0). Pelacak internal harus
+        // tetap membuat tampilan turun mengikuti Enter/tempel.
+        let capacity = 20;
+        let mut state = EditorState::with_text(&"baris\n".repeat(4999), Language::PlainText);
+        assert_eq!(state.buffer().line_count(), 5000);
+        let mut tracker = ScrollTracker::default();
+        tracker.sync_host((None, 0));
+        tracker.reveal_cursor(0, Some(0), capacity, 0, 5000);
+        assert_eq!(tracker.effective_start(0, 5000), 0);
+
+        // Ctrl+End: kursor melompat ke baris terakhir.
+        state.apply(Action::MoveDocumentEnd { extend: false });
+        let head = state.selection().head;
+        let row = state.cursor_position().line;
+        tracker.reveal_cursor(head, Some(row), capacity, 0, 5000);
+        let start = tracker.effective_start(0, 5000);
+        assert_eq!(start, 4999 + 1 - capacity);
+        assert!(row >= start && row < start + capacity);
+
+        // Enter di akhir menambah baris; tampilan turun satu lagi.
+        state.apply(Action::Insert("\n".to_owned()));
+        assert_eq!(state.buffer().line_count(), 5001);
+        let head = state.selection().head;
+        let row = state.cursor_position().line;
+        tracker.reveal_cursor(head, Some(row), capacity, 0, 5001);
+        let start = tracker.effective_start(0, 5001);
+        assert_eq!(row, 5000);
+        assert!(row >= start && row < start + capacity);
+
+        // Tempel teks panjang di akhir juga diikuti.
+        state.apply(Action::Insert("tempel\n".repeat(500)));
+        let total = state.buffer().line_count();
+        let head = state.selection().head;
+        let row = state.cursor_position().line;
+        tracker.reveal_cursor(head, Some(row), capacity, 0, total);
+        let start = tracker.effective_start(0, total);
+        assert!(
+            row >= start && row < start + capacity,
+            "baris {row} dari {start}"
+        );
+    }
+
+    #[test]
+    fn gulir_roda_menjauhi_kursor_tidak_dibatalkan() {
+        // Kursor tidak berpindah: roda ke tengah dokumen bertahan
+        // melewati layout berikutnya, tidak disnap balik ke kursor.
+        let mut tracker = ScrollTracker::default();
+        tracker.sync_host((None, 0));
+        tracker.reveal_cursor(0, Some(0), 20, 0, 5000);
+        tracker.set_override(2500, (None, 2500));
+        tracker.sync_host((None, 2500));
+        tracker.reveal_cursor(0, Some(0), 20, 2500, 5000);
+        assert_eq!(tracker.effective_start(2500, 5000), 2500);
+        // Tetapi mengetik (kursor berpindah) di luar viewport
+        // membawa tampilan kembali ke kursor.
+        tracker.reveal_cursor(5, Some(0), 20, 2500, 5000);
+        assert_eq!(tracker.effective_start(2500, 5000), 0);
+    }
+
+    #[test]
+    fn pelacak_menang_atas_host_yang_mengabaikan_dan_kalah_dari_lompatan_luar() {
+        let mut tracker = ScrollTracker::default();
+        tracker.sync_host((None, 0));
+        // Widget menggulir ke baris visual 99, aplikasi menjepit
+        // delta-nya ke baris buffer 0 (tidak berubah): override
+        // tetap berlaku.
+        tracker.set_override(99, (None, 0));
+        tracker.sync_host((None, 0));
+        assert_eq!(tracker.effective_start(0, 100), 99);
+        // Aplikasi melompat sendiri (hasil cari): nilai luar itu
+        // menang dan override dibuang.
+        tracker.sync_host((None, 40));
+        assert_eq!(tracker.effective_start(40, 5000), 40);
+    }
+
+    #[test]
+    fn baris_sangat_panjang_dengan_soft_wrap_bisa_turun_sampai_akhir() {
+        // Satu baris buffer 5000 karakter terputus menjadi 100
+        // baris visual. Jalur lama (scroll_line dijepit ke
+        // line_count-1 = 0) tidak pernah bisa turun; pelacak
+        // baris visual bisa, sampai baris visual terakhir.
+        let text = "x".repeat(5000);
+        let map = VisualLineMap::build(&text, Some(50), |_| false);
+        assert_eq!(map.row_count(), 100);
+        let mut start = 0usize;
+        for _ in 0..100 {
+            if let Some(target) = wheel_scroll_target(start, 3, map.row_count()) {
+                start = target;
+            }
+        }
+        assert_eq!(start, 99);
+        // Kursor di akhir baris: baris visual 99, ensure per baris
+        // visual menggeser tampilan ke sana.
+        let cursor_row = map.row_for_offset(text.len()).unwrap();
+        assert_eq!(cursor_row, 99);
+        assert_eq!(ensure_visible_scroll_row(0, cursor_row, 20), 80);
+        // Bilah gulir memakai satuan yang sama: seret ke dasar
+        // mencapai baris visual terakhir.
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(520.0, 600.0));
+        assert_eq!(scrollbar_target(bounds, map.row_count(), 600.0), 99);
+        assert_eq!(scrollbar_target(bounds, map.row_count(), 0.0), 0);
+    }
+
+    #[test]
+    fn baris_sangat_panjang_tanpa_wrap_gulir_mendatar() {
+        // Tanpa wrap satu baris adalah satu baris visual; yang
+        // bergerak adalah geser mendatar, dijepit ke kolom akhir
+        // baris dan mentok di kedua tepi.
+        let text = "y".repeat(5000);
+        let map = VisualLineMap::build(&text, None, |_| false);
+        assert_eq!(map.row_count(), 1);
+        let max_column = map.row(0).unwrap().end_column;
+        assert_eq!(max_column, 5000);
+        assert_eq!(horizontal_scroll_target(0, 12, max_column), Some(12));
+        assert_eq!(horizontal_scroll_target(4995, 12, max_column), Some(5000));
+        assert_eq!(horizontal_scroll_target(5000, 12, max_column), None);
+        assert_eq!(horizontal_scroll_target(0, -12, max_column), None);
+        assert_eq!(horizontal_scroll_target(12, -12, max_column), Some(0));
+    }
+
+    #[test]
+    fn thumb_bilah_gulir_mencerminkan_posisi_dan_ukuran_tetap() {
+        // Ukuran thumb sebanding kapasitas/total dan tidak
+        // menyusut saat mendekati dasar; posisinya mencapai dasar
+        // trek tepat di baris terakhir, kebalikan scrollbar_target.
+        let (offset_top, height_top) = scrollbar_thumb(600.0, 31, 100, 0, 28.0);
+        let (offset_bottom, height_bottom) = scrollbar_thumb(600.0, 31, 100, 99, 28.0);
+        assert_eq!(height_top, height_bottom);
+        assert!((height_top - 186.0).abs() < 0.01);
+        assert_eq!(offset_top, 0.0);
+        assert!((offset_bottom + height_bottom - 600.0).abs() < 0.01);
+        let (offset_mid, _) = scrollbar_thumb(600.0, 31, 100, 50, 28.0);
+        assert!(offset_mid > offset_top && offset_mid < offset_bottom);
+        // Dokumen yang muat seluruhnya: thumb memenuhi trek.
+        let (offset, height) = scrollbar_thumb(600.0, 31, 10, 0, 28.0);
+        assert_eq!((offset, height), (0.0, 600.0));
+    }
+
+    #[test]
+    fn page_rows_satu_halaman_viewport() {
+        assert_eq!(page_rows(37), 36);
+        assert_eq!(page_rows(20), 19);
+        assert_eq!(page_rows(1), 1);
+        assert_eq!(page_rows(0), 1);
     }
 }

@@ -22,7 +22,10 @@ pub mod minimap;
 pub mod structure;
 pub mod wrap;
 
-pub use code_editor::{CodeEditor, CodeEditorEvent, CompletionKey, EditorDiagnostic};
+pub use code_editor::{
+    apply_scroll_delta, ensure_visible_scroll, ensure_visible_scroll_row, max_scroll_line,
+    CodeEditor, CodeEditorEvent, CompletionKey, EditorDiagnostic,
+};
 
 pub use find::{expand_replacement, find_all, FindError, FindMatch, FindQuery, FindState};
 pub use lsp::{
