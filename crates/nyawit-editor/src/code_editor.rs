@@ -628,10 +628,54 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 fn char_cells(ch: char) -> usize {
     match ch {
         '\t' => 4,
-        '\r' => 0,
+        ch if is_zero_width(ch) => 0,
         ch if is_wide(ch) => 2,
         _ => 1,
     }
+}
+
+/// Karakter yang tidak memakan sel grid sendiri: tanda gabung
+/// (combining marks), pemilih variasi, penggabung lebar-nol, dan
+/// kontrol. Tanpa ini, teks seperti "e\u{301}" atau emoji berurutan
+/// ZWJ menggeser kolom kursor/seleksi dari glif yang digambar.
+fn is_zero_width(ch: char) -> bool {
+    matches!(ch as u32,
+        0x00..=0x1F
+        | 0x7F..=0x9F
+        | 0x0300..=0x036F
+        | 0x0483..=0x0489
+        | 0x0591..=0x05BD
+        | 0x0610..=0x061A
+        | 0x064B..=0x065F
+        | 0x0670
+        | 0x06D6..=0x06DC
+        | 0x0E31
+        | 0x0E34..=0x0E3A
+        | 0x0E47..=0x0E4E
+        | 0x1AB0..=0x1AFF
+        | 0x1DC0..=0x1DFF
+        | 0x200B..=0x200F
+        | 0x202A..=0x202E
+        | 0x2060..=0x2064
+        | 0x20D0..=0x20FF
+        | 0x3099..=0x309A
+        | 0xFE00..=0xFE0F
+        | 0xFE20..=0xFE2F
+        | 0xFEFF
+        | 0xFFF9..=0xFFFB
+        | 0x101FD
+        | 0x102E0
+        | 0x10376..=0x1037A
+        | 0x10A01..=0x10A0F
+        | 0x1BCA0..=0x1BCAF
+        | 0x1D165..=0x1D169
+        | 0x1D16D..=0x1D172
+        | 0x1D17B..=0x1D182
+        | 0x1D185..=0x1D18B
+        | 0x1D1AA..=0x1D1AD
+        | 0x1D242..=0x1D244
+        | 0xE0020..=0xE007F
+        | 0xE0100..=0xE01EF)
 }
 
 fn is_wide(ch: char) -> bool {
@@ -1457,7 +1501,8 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 if selection.head == self.state.selection().head {
                     if let Some(preedit) = &internal.preedit {
                         if !preedit.is_empty() {
-                            let width = preedit.chars().count() as f32 * metrics.char_width;
+                            let width =
+                                visual_column(preedit, preedit.len()) as f32 * metrics.char_width;
                             fill_rect(
                                 renderer,
                                 Rectangle::new(Point::new(x, y), Size::new(width, cursor_height)),
@@ -2409,5 +2454,36 @@ impl CodeEditor<'_> {
             delete_range.end,
         )));
         publish_action(shell, Action::DeleteBackward);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{byte_at_visual, char_cells, visual_column};
+
+    #[test]
+    fn sel_karakter_lebar_dan_biasa() {
+        assert_eq!(char_cells('a'), 1);
+        assert_eq!(char_cells('\t'), 4);
+        assert_eq!(char_cells('あ'), 2);
+        assert_eq!(char_cells('🦀'), 2);
+    }
+
+    #[test]
+    fn tanda_gabung_tidak_memakan_sel() {
+        // e + combining acute digambar sebagai satu glif satu sel.
+        assert_eq!(visual_column("e\u{301}x", "e\u{301}x".len()), 2);
+        // Pemilih variasi dan ZWJ tidak menambah kolom.
+        assert_eq!(visual_column("✈\u{FE0F}", "✈\u{FE0F}".len()), 1);
+        assert_eq!(char_cells('\u{200D}'), 0);
+        assert_eq!(char_cells('\r'), 0);
+    }
+
+    #[test]
+    fn kolom_visual_dan_byte_saling_konsisten() {
+        let line = "aあe\u{301}b";
+        assert_eq!(visual_column(line, line.len()), 5);
+        assert_eq!(byte_at_visual(line, 0), 0);
+        assert_eq!(byte_at_visual(line, 5), line.len());
     }
 }

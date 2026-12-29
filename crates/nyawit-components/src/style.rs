@@ -39,16 +39,22 @@
 
 use std::ops::{Deref, DerefMut};
 
+use iced::widget::container;
+use iced::{Background, Border, Element, Length, Shadow, Vector};
 use nyawit_editor_theme::{Color, Theme};
+
+use crate::git_graph::GitLogGraph;
+use crate::native::{iced_color, ComponentEvent};
 
 pub use nyawit_editor_theme::Density;
 
 use crate::collab::{
-    AgentMessage, AgentPanel, DiagnosticIndicator, Facepile, GitStatusIndicator, GitStatusSummary,
-    KeybindingDisplay, ParticipantAvatar, PromptInput, ToolCallCard,
+    AgentMessage, AgentPanel, AgentThread, DiagnosticIndicator, Facepile, GitStatusIndicator,
+    GitStatusSummary, KeybindingDisplay, ParticipantAvatar, PromptInput, ToolCallCard,
 };
 use crate::editor_advanced::{
-    CompletionItem, CompletionPopup, FindReplaceBar, Gutter, HoverPopup, InlineDiagnostics, Minimap,
+    CompletionItem, CompletionPopup, DiagnosticSummary, FindReplaceBar, Gutter, HoverPopup,
+    InlineDiagnostics, Minimap,
 };
 use crate::general::{
     Accordion, Breadcrumb, Image, MarkdownPreview, Pagination, ProgressBar, RadioButton,
@@ -965,6 +971,189 @@ impl<T: ComponentStyle> Styled<T> {
     }
 }
 
+/// Komponen katalog yang bisa menggambar dirinya sebagai element iced.
+///
+/// Diimplementasikan seluruh komponen katalog yang punya metode
+/// `view(&self, theme)`, sehingga [`Styled::view`] bisa merender
+/// komponen apa pun beserta override-nya tanpa aplikasi menulis
+/// ulang pembungkus gaya sendiri.
+pub trait ComponentView {
+    /// Gambar komponen dengan tema yang diberikan.
+    fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent>;
+}
+
+macro_rules! impl_component_view {
+    ($($type:ty),* $(,)?) => {
+        $(
+            impl ComponentView for $type {
+                fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+                    // Metode inherent komponen; trait ini hanya
+                    // menyeragamkan tanda tangannya.
+                    <$type>::view(self, theme)
+                }
+            }
+        )*
+    };
+}
+
+impl_component_view!(
+    Label,
+    Icon,
+    Divider,
+    Avatar,
+    Chip,
+    Button,
+    IconButton,
+    Toggle,
+    Checkbox,
+    Tooltip,
+    Tab,
+    TabBar,
+    List,
+    TreeNode,
+    Scrollbar,
+    Menu,
+    Popover,
+    Modal,
+    Notification,
+    Banner,
+    Callout,
+    DataTable,
+    TextField,
+    Badge,
+    Fab,
+    ExtendedFab,
+    Card,
+    NavigationBar,
+    NavigationRail,
+    NavigationDrawer,
+    TopAppBar,
+    BottomAppBar,
+    SearchBar,
+    SearchView,
+    Dialog,
+    BottomSheet,
+    Snackbar,
+    SnackbarHost,
+    DatePicker,
+    TimePicker,
+    Carousel,
+    ProgressIndicator,
+    ProgressBar,
+    Spinner,
+    Slider,
+    RadioGroup,
+    SegmentedControl,
+    Breadcrumb,
+    Pagination,
+    Accordion,
+    Splitter,
+    Image,
+    Thumbnail,
+    MarkdownPreview,
+    ParticipantAvatar,
+    Facepile,
+    ToolCallCard,
+    AgentMessage,
+    AgentThread,
+    PromptInput,
+    AgentPanel,
+    KeybindingDisplay,
+    DiagnosticIndicator,
+    GitStatusIndicator,
+    GitStatusSummary,
+    Gutter,
+    Minimap,
+    DiagnosticSummary,
+    InlineDiagnostics,
+    CompletionPopup,
+    HoverPopup,
+    FindReplaceBar,
+    GitLogGraph,
+);
+
+impl<T: ComponentView> Styled<T> {
+    /// Gambar komponen beserta override gaya per-instance ini.
+    ///
+    /// Override kosong merender komponen persis seperti
+    /// `komponen.view(theme)` tanpa pembungkus tambahan. Override
+    /// terisi diterapkan sebagai permukaan pembungkus di sekeliling
+    /// komponen: warna latar, warna teks bawaan, border, radius
+    /// sudut, padding, lebar, tinggi, alpha, dan bayangan elevasi
+    /// benar-benar terlihat; density/font-scale override diteruskan
+    /// ke tema yang dipakai komponen menggambar dirinya.
+    ///
+    /// Batas yang jujur: warna teks dan ukuran font yang sudah
+    /// ditetapkan eksplisit di dalam komponen, serta scale visual,
+    /// tidak bisa ditimpa dari pembungkus generik ini; untuk itu
+    /// pakai [`Styled::resolve`] dan gambar sendiri seperti contoh
+    /// showcase, atau ubah field komponennya langsung.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        if self.style.is_empty() {
+            return self.component.view(theme);
+        }
+        let themed;
+        let theme = match self.style.density {
+            Some(density) => {
+                themed = theme.clone().with_density(density);
+                &themed
+            }
+            None => theme,
+        };
+        let inner = self.component.view(theme);
+        let style = &self.style;
+        let colors = style.colors.enabled;
+        let alpha = style.alpha.unwrap_or(1.0);
+        let background = colors.background.map(|color| apply_alpha(color, alpha));
+        let foreground = colors.foreground.map(|color| apply_alpha(color, alpha));
+        let border_color = colors
+            .border
+            .and_then(|border| border)
+            .map(|color| apply_alpha(color, alpha));
+        let shape = style.shape.unwrap_or(CornerRadius::ZERO);
+        let elevation = style.elevation.unwrap_or(0.0);
+        let mut element = container(inner).style(move |_| container::Style {
+            text_color: foreground.map(iced_color),
+            background: background.map(|color| Background::Color(iced_color(color))),
+            border: Border {
+                color: border_color.map_or(iced::Color::TRANSPARENT, iced_color),
+                width: if border_color.is_some() { 1.0 } else { 0.0 },
+                radius: iced::border::Radius {
+                    top_left: shape.top_left,
+                    top_right: shape.top_right,
+                    bottom_right: shape.bottom_right,
+                    bottom_left: shape.bottom_left,
+                },
+            },
+            shadow: if elevation > 0.0 {
+                Shadow {
+                    color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+                    offset: Vector::new(0.0, elevation),
+                    blur_radius: elevation * 2.0,
+                }
+            } else {
+                Shadow::default()
+            },
+            snap: false,
+        });
+        if let Some(padding) = style.padding {
+            element = element.padding(iced::Padding {
+                top: padding.top,
+                right: padding.right,
+                bottom: padding.bottom,
+                left: padding.left,
+            });
+        }
+        if let Some(width) = style.width {
+            element = element.width(Length::Fixed(width));
+        }
+        if let Some(height) = style.height {
+            element = element.height(Length::Fixed(height));
+        }
+        element.into()
+    }
+}
+
 impl<T> Deref for Styled<T> {
     type Target = T;
 
@@ -1863,6 +2052,32 @@ mod tests {
         assert_eq!(khusus.padding.left, 32.0);
         assert!(khusus.has_shadow());
         assert_eq!(khusus.visual_height(100.0), 110.0);
+    }
+
+    #[test]
+    fn styled_view_merender_override_dan_kosong() {
+        let theme = theme();
+        // Override kosong: jalur tanpa pembungkus.
+        let biasa = Chip::new("Biasa").styled();
+        let _biasa = biasa.view(&theme);
+        // Override terisi: permukaan pembungkus diterapkan.
+        let kustom = Chip::new("Kustom")
+            .styled()
+            .background(Color::rgb(0x7C, 0x3A, 0xED))
+            .foreground(Color::rgb(0xFF, 0xFF, 0xFF))
+            .shape(8.0)
+            .padding(12.0)
+            .width(160.0)
+            .height(48.0)
+            .elevation(4.0)
+            .alpha(0.9);
+        let _kustom = kustom.view(&theme);
+        // Density override diteruskan ke tema komponen.
+        let padat = Button::filled("Padat").styled().density_factor(1.25);
+        let _padat = padat.view(&theme);
+        // Komponen dari modul lain ikut ter-cover trait yang sama.
+        let label = Label::new("Judul").styled().shape(6.0);
+        let _label = label.view(&theme);
     }
 
     #[test]

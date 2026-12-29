@@ -8,6 +8,17 @@
   widget iced native `CodeEditor` di `nyawit-editor`, dan crate renderer
   GPUI (`nyawit-editor-gpui`) dihapus. Showcase ditulis ulang sebagai
   aplikasi iced. Versi crates.io 0.3.0 belum diterbitkan.
+- **`Styled::view` menerapkan override sungguhan**: trait `ComponentView`
+  menyeragamkan `view(&self, theme)` seluruh komponen katalog, dan
+  `komponen.styled()....view(theme)` kini merender komponen beserta
+  override latar, teks bawaan, border, radius, padding, ukuran, alpha,
+  elevasi, dan density-nya; override kosong merender persis seperti
+  semula tanpa pembungkus. Warna teks/ukuran font eksplisit di dalam
+  komponen dan scale visual tetap lewat `Styled::resolve`.
+- **Grid editor karakter gabungan**: tanda combining, pemilih variasi,
+  ZWJ, dan kontrol kini nol sel (sebelumnya satu sel), sehingga kolom
+  kursor/seleksi tidak bergeser pada teks beraksen gabungan dan emoji
+  berurutan; lebar preedit IME memakai kolom visual yang sama.
 
 ## 0.2.0 — 2026-12-16
 

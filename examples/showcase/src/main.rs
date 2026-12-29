@@ -378,6 +378,7 @@ struct App {
     inline_single: InlineDiagnostics,
     chips: Vec<Chip>,
     chip_biasa: Chip,
+    chip_styled: Styled<Chip>,
     chip_selected: bool,
     toggle: Toggle,
     switch: Switch,
@@ -775,6 +776,12 @@ impl App {
             inline_single: InlineDiagnostics::new(),
             chips,
             chip_biasa: Chip::new("Chip biasa"),
+            chip_styled: Chip::new("Styled::view")
+                .styled()
+                .background(Color::rgb(0x7C, 0x3A, 0xED))
+                .shape(8.0)
+                .padding(10.0)
+                .elevation(4.0),
             chip_selected: true,
             toggle: Toggle {
                 on: true,
@@ -3094,6 +3101,9 @@ fn customize_cards<'a>(app: &'a App, theme: &Theme, pal: Pal) -> Element<'a, Mes
                 .into(),
                 row8(vec![
                     map("Chip", app.chip_biasa.view(theme)),
+                    // Render library langsung: override diterapkan
+                    // Styled::view, bukan digambar ulang showcase.
+                    map("Chip", app.chip_styled.view(theme)),
                     styled_btn(
                         "Chip kustom",
                         Button::filled("Chip kustom")

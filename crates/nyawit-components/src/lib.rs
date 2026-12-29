@@ -23,8 +23,8 @@ pub mod style;
 
 pub use native::ComponentEvent;
 pub use style::{
-    ComponentColors, ComponentState, ComponentStyle, CornerRadius, Density, Padding, ResolvedStyle,
-    Scale, StateColors, StyleExt, StyleOverride, Styled, TransformOrigin,
+    ComponentColors, ComponentState, ComponentStyle, ComponentView, CornerRadius, Density, Padding,
+    ResolvedStyle, Scale, StateColors, StyleExt, StyleOverride, Styled, TransformOrigin,
 };
 
 /// Ukuran standar komponen interaktif.
