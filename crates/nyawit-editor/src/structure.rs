@@ -339,6 +339,45 @@ pub fn matching_bracket(
     None
 }
 
+/// Semua pasangan bracket yang memuat `range` (isi pasangan
+/// memuat range, atau range mencakup pasangan itu persis),
+/// terurut dari yang terdalam ke terluar. Bracket di dalam string
+/// dan komentar diabaikan, sama seperti [`matching_bracket`].
+/// Dipakai seleksi isi bracket yang diperluas berulang.
+pub fn enclosing_bracket_pairs(
+    text: &str,
+    range: &Range<usize>,
+    pairs: &[BracketPair],
+    highlights: &[HighlightSpan],
+) -> Vec<(Range<usize>, Range<usize>)> {
+    let mut stack: Vec<(char, usize)> = Vec::new();
+    let mut enclosing: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+    for (index, ch) in text.char_indices() {
+        if in_string_or_comment(highlights, index) {
+            continue;
+        }
+        if pairs.iter().any(|pair| pair.open == ch) {
+            stack.push((ch, index));
+        } else if let Some(pair) = pairs.iter().find(|pair| pair.close == ch) {
+            // Pasangan hanya sah bila bracket teratas tumpukan
+            // adalah pembukanya; bracket tak seimbang diabaikan.
+            if let Some(position) = stack.iter().rposition(|(open, _)| *open == pair.open) {
+                let (_, open_index) = stack[position];
+                stack.truncate(position);
+                let open = open_index..open_index + pair.open.len_utf8();
+                let close = index..index + ch.len_utf8();
+                let contains_inside = open.end <= range.start && range.end <= close.start;
+                let equals_including = range.start == open.start && range.end == close.end;
+                if contains_inside || equals_including {
+                    enclosing.push((open, close));
+                }
+            }
+        }
+    }
+    enclosing.sort_by_key(|(open, close)| close.end - open.start);
+    enclosing
+}
+
 /// Satu garis panduan indentasi untuk digambar widget iced CodeEditor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct IndentGuide {

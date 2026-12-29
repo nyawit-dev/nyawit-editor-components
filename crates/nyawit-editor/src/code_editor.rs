@@ -26,11 +26,26 @@
 //! tinggi baris `font * 1.55`, gutter selebar 66px berisi batang git,
 //! titik diagnostik, nomor baris 11px, dan penanda lipatan `▾`/`▸`,
 //! padding teks 10px, kursor 2px setinggi `font + 3`, chip `…` pada
-//! baris terlipat, chip pesan diagnostik di ujung baris, smart-home,
-//! Tab/Shift+Tab indent-outdent, Ctrl+Shift+D duplikat baris,
-//! Ctrl+Shift+K hapus baris, salin/potong baris penuh saat selection
-//! kosong, klik ganda pilih kata, klik tiga kali pilih baris, drag
-//! per karakter/kata/baris, dan roda mouse 3 baris per takik.
+//! baris terlipat, chip pesan diagnostik di ujung baris, salin/potong
+//! baris penuh saat selection kosong, klik ganda pilih kata, klik
+//! tiga kali pilih baris, Alt+klik tambah kursor, Shift+klik perluas
+//! selection, drag per karakter/kata/baris, dan roda mouse 3 baris
+//! per takik.
+//!
+//! Kontrol keyboard sepenuhnya dari [`Keymap`] yang bisa
+//! dikustomisasi aplikasi lewat [`CodeEditor::with_keymap`]: ikat
+//! ulang action apa pun, hapus ikatan, atau buat urutan tombol
+//! (chord, mis. Ctrl+K Ctrl+0 melipat semua). Keymap bawaan
+//! bergaya editor modern: gerak kata/baris/dokumen/halaman dengan
+//! Shift untuk selection, smart-home, Tab/Shift+Tab
+//! indent-outdent, hapus kata/baris/tepi baris, duplikat/pindah/
+//! gabung/sisip baris, Ctrl+/ komentar, fold/unfold di kursor dan
+//! semua, lompat/pilih isi bracket, Ctrl+D kemunculan berikutnya,
+//! multi-kursor atas/bawah dan akhir baris, pisah selection per
+//! baris. Ikatan Ctrl berlaku juga untuk Cmd/Meta. Yang tetap di
+//! widget hanya salin/potong/tempel clipboard dan penerusan tombol
+//! aplikasi; keduanya kalah bila aplikasi mengikat tombol itu
+//! sendiri di keymap.
 //!
 //! `scroll_line` bersifat terkendali (controlled) seperti adapter
 //! lama: widget menerbitkan [`CodeEditorEvent::Scroll`] dan aplikasi
@@ -57,10 +72,12 @@
 //!
 //! Yang tidak bisa sama persis dengan panel lama, karena widget ini
 //! hanya area kode (bukan panel showcase utuh): bilah tab, toolbar,
-//! bilah cari/ganti, popup penyelesaian, dan bilah status adalah
-//! tanggung jawab aplikasi; Ctrl+S/Ctrl+F/Ctrl+H/Ctrl+Space dan
-//! Ctrl+=/Ctrl+- diteruskan tanpa ditangkap supaya aplikasi yang
-//! menanganinya. Minimap tersedia lewat
+//! bilah cari/ganti, popup penyelesaian, masukan go-to-line, dan
+//! bilah status adalah tanggung jawab aplikasi;
+//! Ctrl+S/Ctrl+F/Ctrl+H/Ctrl+G/Ctrl+Space dan Ctrl+=/Ctrl+-
+//! diteruskan tanpa ditangkap supaya aplikasi yang menanganinya
+//! (action-nya tersedia: [`Action::GoToLine`],
+//! [`Action::FindNext`], dan pencarian di [`EditorState`]). Minimap tersedia lewat
 //! [`CodeEditor::show_minimap`] (bawaan mati). Kursor digambar
 //! sebagai overlay, bukan menyisip di aliran teks seperti GPUI lama
 //! (teks sesudah kursor tidak bergeser 2px), dan tidak berkedip,
@@ -69,11 +86,9 @@
 //! mesin sehingga fallback proporsional membuat teks renggang);
 //! lebar karakter tetap `0.6 * font_size`, bukan shaping per glyph, jadi
 //! karakter lebar ganda dihitung 2 sel dan emoji/karakter gabungan
-//! bisa meleset satu sel. Keadaan terlipat dilacak internal dari
-//! klik penanda lipatan karena [`EditorState::fold_state`] hanya
-//! bisa diakses dengan `&mut`; melipat lewat jalur lain (menu,
-//! `Action::FoldAll` dari aplikasi) tidak terlihat widget sampai
-//! ada akses baca `&self` untuk keadaan lipatan.
+//! bisa meleset satu sel. Keadaan terlipat disamakan dari
+//! [`EditorState::folded_lines_snapshot`], jadi melipat lewat
+//! action/menu aplikasi ikut terlihat widget.
 //!
 //! Soft-wrap ([`SoftWrap`], dari state atau
 //! [`CodeEditor::soft_wrap`]) memutus baris panjang menjadi baris
@@ -111,8 +126,8 @@ use iced::{
 
 use crate::wrap::{char_cells, is_zero_width, visual_column, VisualLineMap};
 use crate::{
-    compute_fold_ranges, sticky_headers, sticky_scopes, Action, BracketPair, Color,
-    DiagnosticSeverity, EditorState, FoldRange, HighlightSpan, KeyCode, KeyEvent, Keymap,
+    compute_fold_ranges, sticky_headers, sticky_scopes, Action, BracketPair, ChordResolution,
+    Color, DiagnosticSeverity, EditorState, FoldRange, HighlightSpan, KeyCode, KeyEvent, Keymap,
     LanguageRegistry, MinimapTexture, Modifiers, Selection, SoftWrap, StickyScope, Theme,
 };
 
@@ -843,6 +858,8 @@ struct Internal {
     goal_column: Option<usize>,
     visual_cache: Option<VisualCache>,
     scroll: ScrollTracker,
+    pending_chord: Vec<KeyEvent>,
+    last_state_folded: Option<BTreeSet<usize>>,
 }
 
 /// Peta baris visual tersimpan beserta kunci keabsahannya: versi
@@ -873,6 +890,8 @@ impl Default for Internal {
             goal_column: None,
             visual_cache: None,
             scroll: ScrollTracker::default(),
+            pending_chord: Vec::new(),
+            last_state_folded: None,
         }
     }
 }
@@ -1600,6 +1619,20 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
         let node = layout::atomic(limits, self.width, self.height);
         let max = node.size();
         if max.width.is_finite() && max.height.is_finite() {
+            // Lipatan yang diubah aplikasi lewat action
+            // (FoldAll, ToggleFoldAtCursor, dan sebagainya)
+            // diadopsi tampilan; klik penanda lipatan widget
+            // sendiri sudah tercermin di sana sesudah aplikasi
+            // menerapkan ToggleFold-nya.
+            let state_folded: BTreeSet<usize> =
+                self.state.folded_lines_snapshot().into_iter().collect();
+            if internal.last_state_folded.as_ref() != Some(&state_folded) {
+                if internal.last_state_folded.is_some() {
+                    internal.folded = state_folded.clone();
+                    internal.visual_cache = None;
+                }
+                internal.last_state_folded = Some(state_folded);
+            }
             self.refresh_visual_cache(internal, max.width, &metrics);
             {
                 // Samakan pelacak gulir dengan nilai aplikasi, lalu
@@ -2561,6 +2594,15 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 }
                 internal.focused = true;
                 internal.goal_column = None;
+                if internal.modifiers.alt() {
+                    // Alt+klik menambah kursor di titik klik
+                    // tanpa membuang kursor yang sudah ada.
+                    shell.publish(CodeEditorEvent::Action(Action::AddCursorAt { offset }));
+                    internal.last_click = None;
+                    shell.capture_event();
+                    shell.request_redraw();
+                    return;
+                }
                 let now = Instant::now();
                 let click_count = next_click_count(internal.last_click, now, point);
                 internal.last_click = Some((now, point, click_count));
@@ -2582,7 +2624,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                         });
                     }
                     _ => {
-                        if internal.modifiers.shift() && !self.wrap_enabled() {
+                        if internal.modifiers.shift() {
                             let anchor = self.state.selection().anchor;
                             shell.publish(CodeEditorEvent::SetSelection(Selection::new(
                                 anchor, offset,
@@ -2917,43 +2959,152 @@ fn to_key_event(key: &Key, modifiers: IcedModifiers, latin: Option<char>) -> Opt
         Key::Named(key::Named::Tab) => KeyCode::Tab,
         Key::Named(key::Named::Escape) => KeyCode::Escape,
         Key::Named(key::Named::Space) => KeyCode::Char(' '),
+        Key::Named(key::Named::F1) => KeyCode::Function(1),
+        Key::Named(key::Named::F2) => KeyCode::Function(2),
+        Key::Named(key::Named::F3) => KeyCode::Function(3),
+        Key::Named(key::Named::F4) => KeyCode::Function(4),
+        Key::Named(key::Named::F5) => KeyCode::Function(5),
+        Key::Named(key::Named::F6) => KeyCode::Function(6),
+        Key::Named(key::Named::F7) => KeyCode::Function(7),
+        Key::Named(key::Named::F8) => KeyCode::Function(8),
+        Key::Named(key::Named::F9) => KeyCode::Function(9),
+        Key::Named(key::Named::F10) => KeyCode::Function(10),
+        Key::Named(key::Named::F11) => KeyCode::Function(11),
+        Key::Named(key::Named::F12) => KeyCode::Function(12),
         Key::Character(text) => {
-            // Pintasan perintah memakai huruf Latin tombol fisik agar
-            // Ctrl+Z/Y/A tetap bekerja pada tata letak non-Latin.
-            if command {
+            // Pintasan perintah/Alt memakai huruf Latin tombol
+            // fisik agar Ctrl+Z/Y/A dan Alt+huruf tetap bekerja
+            // pada tata letak non-Latin.
+            if command || modifiers.alt() {
                 if let Some(ch) = latin {
-                    return Some(KeyEvent::new(
-                        KeyCode::Char(ch),
-                        Modifiers {
-                            ctrl: true,
-                            shift: modifiers.shift(),
-                            alt: modifiers.alt(),
-                            meta: false,
-                        },
-                    ));
+                    KeyCode::Char(ch)
+                } else {
+                    let mut chars = text.chars();
+                    let ch = chars.next()?;
+                    if chars.next().is_some() {
+                        return None;
+                    }
+                    KeyCode::Char(ch.to_ascii_lowercase())
                 }
+            } else {
+                let mut chars = text.chars();
+                let ch = chars.next()?;
+                if chars.next().is_some() {
+                    return None;
+                }
+                KeyCode::Char(ch)
             }
-            let mut chars = text.chars();
-            let ch = chars.next()?;
-            if chars.next().is_some() {
-                return None;
-            }
-            KeyCode::Char(if command { ch.to_ascii_lowercase() } else { ch })
         }
         _ => return None,
     };
     Some(KeyEvent::new(
         code,
         Modifiers {
-            ctrl: command,
+            ctrl: modifiers.control(),
             shift: modifiers.shift(),
             alt: modifiers.alt(),
-            meta: false,
+            meta: modifiers.logo(),
         },
     ))
 }
 
 impl CodeEditor<'_> {
+    /// Menerbitkan action dari keymap, mengisi jumlah baris
+    /// halaman dari kapasitas viewport sebenarnya dan menangani
+    /// gerak vertikal soft-wrap satu kursor selebar widget ini
+    /// (lebar EditorWidth hanya widget yang tahu). `true` bila
+    /// action sudah ditangani di sini.
+    fn publish_keymap_action(
+        &self,
+        internal: &mut Internal,
+        bounds: Rectangle,
+        action: Action,
+        shell: &mut Shell<'_, CodeEditorEvent>,
+    ) -> bool {
+        let page = page_rows(self.metrics().full_rows_for_height(bounds.height));
+        let action = match action {
+            Action::MovePageUp { extend, rows: 0 } => Action::MovePageUp { extend, rows: page },
+            Action::MovePageDown { extend, rows: 0 } => Action::MovePageDown { extend, rows: page },
+            other => other,
+        };
+        // Escape dengan satu kursor melepaskan fokus tanpa
+        // ditangkap, agar aplikasi tetap menerima Escape untuk
+        // menutup modal/pencarian/popup-nya.
+        if action == Action::RemoveSecondaryCursors && self.state.cursor_count() <= 1 {
+            internal.focused = false;
+            internal.preedit = None;
+            internal.pending_chord.clear();
+            shell.request_redraw();
+            return true;
+        }
+        let vertical = match &action {
+            Action::MoveUp { extend } => Some((-1_isize, *extend)),
+            Action::MoveDown { extend } => Some((1, *extend)),
+            Action::MovePageUp { extend, rows } => Some((-(*rows as isize), *extend)),
+            Action::MovePageDown { extend, rows } => Some((*rows as isize, *extend)),
+            _ => None,
+        };
+        if vertical.is_none() {
+            internal.goal_column = None;
+        }
+        if self.wrap_enabled() && self.state.cursor_count() == 1 {
+            if let Some((delta, extend)) = vertical {
+                let metrics = self.metrics();
+                let doc = self.document(internal.cache.as_ref());
+                let map = self.visual_map(&doc, internal, bounds, &metrics);
+                let selection = self.state.selection();
+                let (target, goal) =
+                    map.move_vertical(&doc.text, selection.head, delta, internal.goal_column);
+                internal.goal_column = Some(goal);
+                let next = if extend {
+                    selection.extend_to(target)
+                } else {
+                    Selection::cursor(target)
+                };
+                shell.publish(CodeEditorEvent::SetSelection(next));
+                shell.capture_event();
+                shell.request_redraw();
+                return true;
+            }
+            // Home/End mengikuti baris visual widget ini; Home
+            // berikutnya memakai smart-home baris buffer.
+            if let Action::MoveLineStart { extend } | Action::MoveLineEnd { extend } = action {
+                let to_start = matches!(action, Action::MoveLineStart { .. });
+                let metrics = self.metrics();
+                let doc = self.document(internal.cache.as_ref());
+                let map = self.visual_map(&doc, internal, bounds, &metrics);
+                let selection = self.state.selection();
+                if let Some(visual) = map
+                    .row_for_offset(selection.head)
+                    .and_then(|row| map.row(row))
+                {
+                    let target = if to_start {
+                        if visual.is_continuation() && selection.head != visual.range.start {
+                            Some(visual.range.start)
+                        } else {
+                            None
+                        }
+                    } else {
+                        Some(visual.range.end)
+                    };
+                    if let Some(target) = target {
+                        let next = if extend {
+                            selection.extend_to(target)
+                        } else {
+                            Selection::cursor(target)
+                        };
+                        shell.publish(CodeEditorEvent::SetSelection(next));
+                        shell.capture_event();
+                        shell.request_redraw();
+                        return true;
+                    }
+                }
+            }
+        }
+        publish_action(shell, action);
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn handle_key(
         &self,
@@ -2968,7 +3119,6 @@ impl CodeEditor<'_> {
         shell: &mut Shell<'_, CodeEditorEvent>,
     ) {
         let command = modifiers.control() || modifiers.logo();
-        let shift = modifiers.shift();
 
         // Popup penyelesaian aplikasi mengambil alih tombol navigasi;
         // tanpa ini ↑/↓ menggerakkan kursor dan Enter menyisipkan
@@ -2989,232 +3139,115 @@ impl CodeEditor<'_> {
             }
         }
 
-        // Dengan soft-wrap, navigasi vertikal mengikuti baris
-        // visual selebar widget ini (termasuk EditorWidth, yang
-        // lebarnya hanya widget yang tahu). Satu kursor digerakkan
-        // langsung; multi-kursor diteruskan sebagai Action agar
-        // EditorState menggerakkan semuanya sekaligus menurut
-        // konfigurasi wrap-nya.
-        // PageUp/PageDown bergerak satu halaman viewport
-        // sebenarnya (kapasitas baris penuh widget ini), bukan
-        // jumlah baris tetap yang tidak berhubungan dengan
-        // tinggi editor.
-        let page = page_rows(self.metrics().full_rows_for_height(bounds.height)) as isize;
-        let vertical_delta = match key.as_ref() {
-            Key::Named(key::Named::ArrowUp) => Some(-1_isize),
-            Key::Named(key::Named::ArrowDown) => Some(1),
-            Key::Named(key::Named::PageUp) => Some(-page),
-            Key::Named(key::Named::PageDown) => Some(page),
-            _ => None,
-        };
-        if vertical_delta.is_none() {
-            internal.goal_column = None;
-        }
-        if self.wrap_enabled() && !command && !modifiers.alt() {
-            if let Some(delta) = vertical_delta {
-                if self.state.cursor_count() == 1 {
-                    let metrics = self.metrics();
-                    let doc = self.document(internal.cache.as_ref());
-                    let map = self.visual_map(&doc, internal, bounds, &metrics);
-                    let selection = self.state.selection();
-                    let (target, goal) =
-                        map.move_vertical(&doc.text, selection.head, delta, internal.goal_column);
-                    internal.goal_column = Some(goal);
-                    let next = if shift {
-                        selection.extend_to(target)
-                    } else {
-                        Selection::cursor(target)
-                    };
-                    shell.publish(CodeEditorEvent::SetSelection(next));
+        let latin = key.to_latin(physical_key).map(|ch| ch.to_ascii_lowercase());
+        let key_event = to_key_event(key, modifiers, latin);
+
+        // Urutan tombol (chord) dari keymap aplikasi, misalnya
+        // Ctrl+K Ctrl+0. Escape membatalkan urutan yang menunggu.
+        if let Some(event) = key_event {
+            if !internal.pending_chord.is_empty()
+                && matches!(key.as_ref(), Key::Named(key::Named::Escape))
+            {
+                internal.pending_chord.clear();
+                shell.capture_event();
+                shell.request_redraw();
+                return;
+            }
+            match self.keymap.resolve_chord(&internal.pending_chord, event) {
+                ChordResolution::Action(action) => {
+                    internal.pending_chord.clear();
+                    self.publish_keymap_action(internal, bounds, action, shell);
+                    return;
+                }
+                ChordResolution::Pending => {
+                    internal.pending_chord.push(event);
                     shell.capture_event();
                     shell.request_redraw();
                     return;
                 }
-            }
-            if matches!(key.as_ref(), Key::Named(key::Named::End)) && self.state.cursor_count() == 1
-            {
-                let metrics = self.metrics();
-                let doc = self.document(internal.cache.as_ref());
-                let map = self.visual_map(&doc, internal, bounds, &metrics);
-                let selection = self.state.selection();
-                if let Some(visual) = map
-                    .row_for_offset(selection.head)
-                    .and_then(|row| map.row(row))
-                {
-                    let next = if shift {
-                        selection.extend_to(visual.range.end)
-                    } else {
-                        Selection::cursor(visual.range.end)
-                    };
-                    shell.publish(CodeEditorEvent::SetSelection(next));
-                    shell.capture_event();
-                    shell.request_redraw();
-                    return;
-                }
-            }
-        }
-
-        if command && modifiers.alt() {
-            let latin = key.to_latin(physical_key).map(|ch| ch.to_ascii_lowercase());
-            if let Some(action) =
-                to_key_event(key, modifiers, latin).and_then(|event| self.keymap.resolve(event))
-            {
-                publish_action(shell, action);
-            } else if let Some(text) =
-                text.filter(|text| !text.is_empty() && text.chars().all(|ch| !ch.is_control()))
-            {
-                // AltGr pada banyak tata letak = Ctrl+Alt dan
-                // menghasilkan karakter tercetak (mis. @); jangan
-                // telan karakter itu.
-                publish_action(shell, Action::Insert(text.to_owned()));
-            }
-            return;
-        }
-
-        if command {
-            let latin = key.to_latin(physical_key).map(|ch| ch.to_ascii_lowercase());
-            match latin {
-                Some('c') => {
-                    self.copy_editor(internal, false, clipboard, shell);
-                    return;
-                }
-                Some('x') => {
-                    self.copy_editor(internal, true, clipboard, shell);
-                    return;
-                }
-                Some('v') => {
-                    if let Some(contents) = clipboard.read(clipboard::Kind::Standard) {
-                        let normalized = contents.replace("\r\n", "\n");
-                        if !normalized.is_empty() {
-                            shell.publish(CodeEditorEvent::Action(Action::Insert(normalized)));
+                ChordResolution::None => {
+                    if internal.pending_chord.len() == 1 {
+                        // Urutan gagal: tombol pertama yang punya
+                        // ikatan tunggal tetap dijalankan, lalu
+                        // tombol ini diproses normal di bawah.
+                        let first = internal.pending_chord[0];
+                        internal.pending_chord.clear();
+                        if let Some(action) = self.keymap.binding_for(first).cloned() {
+                            self.publish_keymap_action(internal, bounds, action, shell);
                         }
-                    }
-                    shell.capture_event();
-                    shell.request_redraw();
-                    return;
-                }
-                Some('d') if shift => {
-                    self.duplicate_current_line(internal, shell);
-                    return;
-                }
-                Some('k') if shift => {
-                    self.delete_current_line(internal, shell);
-                    return;
-                }
-                Some('s' | 'f' | 'h') => return,
-                _ => {}
-            }
-            if matches!(key.as_ref(), Key::Named(key::Named::Space)) {
-                return;
-            }
-            if let Some(action) =
-                to_key_event(key, modifiers, latin).and_then(|event| self.keymap.resolve(event))
-            {
-                publish_action(shell, action);
-            } else if matches!(key.as_ref(), Key::Named(key::Named::Home | key::Named::End)) {
-                publish_action(
-                    shell,
-                    if matches!(key.as_ref(), Key::Named(key::Named::Home)) {
-                        Action::MoveDocumentStart { extend: shift }
                     } else {
-                        Action::MoveDocumentEnd { extend: shift }
-                    },
-                );
+                        internal.pending_chord.clear();
+                    }
+                }
             }
-            return;
         }
 
-        match key.as_ref() {
-            Key::Named(key::Named::PageUp) => {
-                for _ in 0..page {
-                    shell.publish(CodeEditorEvent::Action(Action::MoveUp { extend: shift }));
+        // Tombol milik aplikasi (cari/ganti/simpan/go-to-line/
+        // penyelesaian/zoom) diteruskan tanpa ditangkap, kecuali
+        // aplikasi mengikatnya sendiri di keymap editor: ikatan
+        // aplikasi selalu menang atas bawaan widget.
+        if command && !modifiers.alt() {
+            let bound = key_event
+                .and_then(|event| self.keymap.binding_for(event))
+                .is_some();
+            if !bound {
+                match latin {
+                    Some('c') => {
+                        self.copy_editor(internal, false, clipboard, shell);
+                        return;
+                    }
+                    Some('x') => {
+                        self.copy_editor(internal, true, clipboard, shell);
+                        return;
+                    }
+                    Some('v') => {
+                        if let Some(contents) = clipboard.read(clipboard::Kind::Standard) {
+                            let normalized = contents.replace("\r\n", "\n");
+                            if !normalized.is_empty() {
+                                shell.publish(CodeEditorEvent::Action(Action::Insert(normalized)));
+                            }
+                        }
+                        shell.capture_event();
+                        shell.request_redraw();
+                        return;
+                    }
+                    Some('s' | 'f' | 'h' | 'g' | '=' | '+' | '-') => return,
+                    _ => {}
                 }
-                shell.capture_event();
-                shell.request_redraw();
-                return;
-            }
-            Key::Named(key::Named::PageDown) => {
-                for _ in 0..page {
-                    shell.publish(CodeEditorEvent::Action(Action::MoveDown { extend: shift }));
+                if matches!(key.as_ref(), Key::Named(key::Named::Space)) {
+                    return;
                 }
-                shell.capture_event();
-                shell.request_redraw();
+            }
+        }
+
+        // Keymap adalah sumber kebenaran binding: tombol bernama,
+        // ber-modifier, dan karakter terikat dijalankan dari sana,
+        // bukan dari cabang terkunci di widget.
+        if let Some(event) = key_event {
+            if let Some(action) = self.keymap.binding_for(event).cloned() {
+                self.publish_keymap_action(internal, bounds, action, shell);
                 return;
             }
-            Key::Named(key::Named::Home) => {
-                self.smart_home(internal, bounds, shift, shell);
-                return;
-            }
-            Key::Named(key::Named::Tab) => {
-                self.indent_or_outdent(internal, shift, shell);
-                return;
-            }
-            Key::Named(key::Named::Escape) => {
-                if self.state.cursor_count() > 1 {
-                    publish_action(shell, Action::RemoveSecondaryCursors);
-                } else {
-                    // Lepas fokus, tetapi jangan tangkap: aplikasi
-                    // tetap menerima Escape untuk menutup
-                    // modal/pencarian/popup-nya.
-                    internal.focused = false;
-                    internal.preedit = None;
-                    shell.request_redraw();
-                }
-                return;
-            }
-            Key::Named(
-                key::Named::ArrowLeft
-                | key::Named::ArrowRight
-                | key::Named::ArrowUp
-                | key::Named::ArrowDown
-                | key::Named::End
-                | key::Named::Backspace
-                | key::Named::Delete
-                | key::Named::Enter,
-            ) => {
-                let extendable = matches!(
-                    key.as_ref(),
-                    Key::Named(
-                        key::Named::ArrowLeft
-                            | key::Named::ArrowRight
-                            | key::Named::ArrowUp
-                            | key::Named::ArrowDown
-                            | key::Named::End
-                    )
-                );
-                let plain_modifiers = if shift && extendable {
-                    IcedModifiers::SHIFT
-                } else {
-                    IcedModifiers::empty()
-                };
-                if let Some(action) = to_key_event(key, modifiers, None)
-                    .and_then(|event| self.keymap.resolve(event))
-                    .or_else(|| {
-                        to_key_event(key, plain_modifiers, None)
-                            .and_then(|event| self.keymap.resolve(event))
-                    })
-                {
-                    publish_action(shell, action);
-                }
-                return;
-            }
-            _ => {}
         }
 
         if let Some(text) =
             text.filter(|text| !text.is_empty() && text.chars().all(|ch| !ch.is_control()))
         {
-            let mut chars = text.chars();
-            match (chars.next(), chars.next()) {
-                (Some(ch), None) => publish_action(shell, Action::InsertChar(ch)),
-                _ => publish_action(shell, Action::Insert(text.to_owned())),
+            // AltGr pada banyak tata letak = Ctrl+Alt dan
+            // menghasilkan karakter tercetak (mis. @); jangan
+            // telan karakter itu. Teks tercetak biasa juga masuk
+            // lewat sini agar komposisi/dead-key utuh.
+            if !command || modifiers.alt() {
+                let mut chars = text.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(ch), None) => publish_action(shell, Action::InsertChar(ch)),
+                    _ => publish_action(shell, Action::Insert(text.to_owned())),
+                }
+                return;
             }
-            return;
         }
-        if let Some(action) =
-            to_key_event(key, modifiers, None).and_then(|event| self.keymap.resolve(event))
-        {
-            publish_action(shell, action);
+        if let Some(action) = key_event.and_then(|event| self.keymap.resolve(event)) {
+            self.publish_keymap_action(internal, bounds, action, shell);
         }
     }
 
@@ -3232,7 +3265,7 @@ impl CodeEditor<'_> {
             let text = format!("{}\n", doc.line_text(line));
             clipboard.write(clipboard::Kind::Standard, text);
             if cut {
-                self.delete_current_line(internal, shell);
+                publish_action(shell, Action::DeleteLine);
                 return;
             }
         } else {
@@ -3254,158 +3287,6 @@ impl CodeEditor<'_> {
         }
         shell.capture_event();
         shell.request_redraw();
-    }
-
-    fn smart_home(
-        &self,
-        internal: &Internal,
-        bounds: Rectangle,
-        extend: bool,
-        shell: &mut Shell<'_, CodeEditorEvent>,
-    ) {
-        let doc = self.document(internal.cache.as_ref());
-        let selection = self.state.selection();
-        // Dengan soft-wrap, Home pertama berhenti di awal baris
-        // visual; Home berikutnya memakai smart-home baris buffer.
-        if self.wrap_enabled() {
-            let metrics = self.metrics();
-            let map = self.visual_map(&doc, internal, bounds, &metrics);
-            if let Some(visual) = map
-                .row_for_offset(selection.head)
-                .and_then(|row| map.row(row))
-            {
-                if visual.is_continuation() && selection.head != visual.range.start {
-                    let next = if extend {
-                        selection.extend_to(visual.range.start)
-                    } else {
-                        Selection::cursor(visual.range.start)
-                    };
-                    shell.publish(CodeEditorEvent::SetSelection(next));
-                    shell.capture_event();
-                    shell.request_redraw();
-                    return;
-                }
-            }
-        }
-        let line = doc.line_of(selection.head.min(doc.text.len()));
-        let range = doc.line_range(line);
-        let line_text = doc.line_text(line);
-        let indent_bytes = line_text.len() - line_text.trim_start().len();
-        let first_non_ws = range.start + indent_bytes;
-        let target = if selection.head == first_non_ws || indent_bytes == line_text.len() {
-            range.start
-        } else {
-            first_non_ws
-        };
-        let next = if extend {
-            selection.extend_to(target)
-        } else {
-            Selection::cursor(target)
-        };
-        shell.publish(CodeEditorEvent::SetSelection(next));
-        shell.capture_event();
-        shell.request_redraw();
-    }
-
-    fn indent_or_outdent(
-        &self,
-        internal: &Internal,
-        outdent: bool,
-        shell: &mut Shell<'_, CodeEditorEvent>,
-    ) {
-        let selection = self.state.selection();
-        if !outdent && selection.is_empty() {
-            publish_action(shell, Action::Insert("    ".to_owned()));
-            return;
-        }
-        let doc = self.document(internal.cache.as_ref());
-        let range = selection.range();
-        let start_line = doc.line_of(range.start.min(doc.text.len()));
-        let mut end_line = doc.line_of(range.end.min(doc.text.len()));
-        if range.end > range.start
-            && end_line > start_line
-            && range.end == doc.line_range(end_line).start
-        {
-            end_line -= 1;
-        }
-        let mut updated = Vec::new();
-        let mut deltas: Vec<(usize, isize)> = Vec::new();
-        for line in start_line..=end_line {
-            let text = doc.line_text(line);
-            let line_start = doc.line_range(line).start;
-            if outdent {
-                // Satu tab sama dengan satu tingkat indentasi.
-                let remove = if text.starts_with('\t') {
-                    1
-                } else {
-                    text.chars().take(4).take_while(|&ch| ch == ' ').count()
-                };
-                deltas.push((line_start, -(remove as isize)));
-                updated.push(text[remove..].to_owned());
-            } else {
-                deltas.push((line_start, 4));
-                updated.push(format!("    {text}"));
-            }
-        }
-        let start = doc.line_range(start_line).start;
-        let end = doc.line_range(end_line).end;
-        shell.publish(CodeEditorEvent::SetSelection(Selection::new(start, end)));
-        publish_action(shell, Action::Insert(updated.join("\n")));
-        // Petakan pilihan lama ke teks baru agar indent/outdent tidak
-        // membuang pilihan dan kolom kursor pengguna.
-        let map_offset = |offset: usize| {
-            let mut shift_before = 0isize;
-            for (line_start, delta) in &deltas {
-                if offset <= *line_start {
-                    break;
-                }
-                let next_start = deltas
-                    .iter()
-                    .find(|(start, _)| start > line_start)
-                    .map(|(start, _)| *start);
-                if next_start.is_none_or(|next| offset < next) {
-                    // Di baris ini: geser penuh, tetapi jangan
-                    // melewati awal baris baru saat outdent.
-                    let mapped = (offset as isize + shift_before + delta)
-                        .max(*line_start as isize + shift_before);
-                    return mapped.max(0) as usize;
-                }
-                shift_before += delta;
-            }
-            (offset as isize + shift_before).max(0) as usize
-        };
-        shell.publish(CodeEditorEvent::SetSelection(Selection::new(
-            map_offset(selection.anchor),
-            map_offset(selection.head),
-        )));
-    }
-
-    fn duplicate_current_line(&self, internal: &Internal, shell: &mut Shell<'_, CodeEditorEvent>) {
-        let doc = self.document(internal.cache.as_ref());
-        let line = doc.line_of(self.state.selection().head.min(doc.text.len()));
-        let range = doc.line_range(line);
-        let text = doc.line_text(line).to_owned();
-        shell.publish(CodeEditorEvent::SetSelection(Selection::cursor(range.end)));
-        publish_action(shell, Action::Insert(format!("\n{text}")));
-    }
-
-    fn delete_current_line(&self, internal: &Internal, shell: &mut Shell<'_, CodeEditorEvent>) {
-        let doc = self.document(internal.cache.as_ref());
-        let line = doc.line_of(self.state.selection().head.min(doc.text.len()));
-        let range = doc.line_range(line);
-        let len = doc.text.len();
-        let delete_range = if line + 1 < doc.line_count() {
-            range.start..(range.end + 1).min(len)
-        } else if line > 0 {
-            range.start.saturating_sub(1)..range.end
-        } else {
-            range
-        };
-        shell.publish(CodeEditorEvent::SetSelection(Selection::new(
-            delete_range.start,
-            delete_range.end,
-        )));
-        publish_action(shell, Action::DeleteBackward);
     }
 }
 
