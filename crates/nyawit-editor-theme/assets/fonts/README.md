@@ -6,13 +6,11 @@ sini: `LICENSE-Inter.txt` dan `LICENSE-JetBrainsMono.txt`.
 
 ## Status
 
-Berkas `.ttf`-nya **belum ada**: unduhan resmi gagal dari lingkungan
-build saat mekanisme ini dibuat (timeout/rate-limit), dan berkas font
-karangan atau salinan dari crate lain sengaja tidak dipakai. Selama
-berkas belum ditaruh, byte font kosong, `bundled_fonts_available()`
-mengembalikan `false`, dan tema jatuh ke font sistem. Menaruh berkas
-di bawah ini lalu build ulang langsung mengaktifkannya, tanpa
-mengubah kode.
+Berkas `.ttf` resmi sudah terbundel di folder ini (diunduh 2026-12-29
+dari rilis resmi di bawah), sehingga `bundled_fonts_available()`
+mengembalikan `true` dan tema memakai Inter + JetBrains Mono secara
+bawaan. Opsi font sistem tetap tersedia lewat
+`Theme::with_system_fonts`.
 
 ## Berkas yang dibutuhkan
 
