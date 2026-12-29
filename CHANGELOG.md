@@ -1,9 +1,10 @@
 # Changelog
 
-## 0.4.0 — belum diterbitkan
+## 0.4.0 — 2026-12-29
 
 Gelombang integrasi sesudah 0.3.0: editor setara editor modern,
-katalog naik 68 → 76 komponen, dan seluruh katalog direview.
+katalog naik 68 → 76 komponen, perbaikan menyeluruh seluruh komponen
+dan editor kode, serta pembaruan dependensi terbaru.
 
 - **Font terbundel sungguhan**: berkas resmi Inter v4.1 (UI) dan
   JetBrains Mono v2.304 (mono), keduanya SIL OFL 1.1 dengan lisensi

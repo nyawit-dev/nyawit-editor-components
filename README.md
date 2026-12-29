@@ -49,8 +49,8 @@ Atau tambahkan ke `Cargo.toml`:
 
 ```toml
 [dependencies]
-nyawit-components = "0.3" # versi workspace saat ini 0.4.0, belum diterbitkan
-nyawit-editor = "0.3"
+nyawit-components = "0.4"
+nyawit-editor = "0.4"
 ```
 
 ## Dokumentasi
