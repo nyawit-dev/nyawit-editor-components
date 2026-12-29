@@ -15,18 +15,26 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
+pub mod assist;
 pub mod code_editor;
 pub mod find;
 pub mod lsp;
 pub mod structure;
 
+pub use assist::{
+    signature_context_for_char, ApplyEditError, CodeActionMenu, EditorInlayHint,
+    SignatureHelpPopup, DEFAULT_SIGNATURE_TRIGGER_CHARS,
+};
 pub use code_editor::{CodeEditor, CodeEditorEvent, CompletionKey, EditorDiagnostic};
 
 pub use find::{expand_replacement, find_all, FindError, FindMatch, FindQuery, FindState};
 pub use lsp::{
-    read_message, write_message, CompletionKind as LspCompletionKind, DiagnosticSeverity,
-    LspClient, LspCompletionItem, LspDiagnostic, LspError, LspHover, LspPosition, LspRange,
-    LspTransport, MemoryTransport, StdioTransport,
+    read_message, write_message, CodeActionTriggerKind, CompletionKind as LspCompletionKind,
+    DiagnosticSeverity, InlayHintKind, InlayHintLabelPart, LspChangeAnnotation, LspClient,
+    LspCodeAction, LspCommand, LspCompletionItem, LspDiagnostic, LspDocumentChange, LspError,
+    LspHover, LspInlayHint, LspLocation, LspParameterInformation, LspPosition, LspRange,
+    LspSignatureHelp, LspSignatureHelpContext, LspSignatureInformation, LspTextEdit, LspTransport,
+    LspWorkspaceEdit, MemoryTransport, ParameterLabel, SignatureHelpTriggerKind, StdioTransport,
 };
 pub use nyawit_editor_core::{Buffer, Edit, EditError, Position, Selection, SelectionSet};
 pub use nyawit_editor_highlight::{
@@ -1987,6 +1995,7 @@ mod tests {
             message: "pohon".to_owned(),
             source: None,
             code: None,
+            data: None,
         }]);
         assert_eq!(state.diagnostics().len(), 1);
         assert_eq!(

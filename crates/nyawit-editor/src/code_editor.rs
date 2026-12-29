@@ -37,6 +37,26 @@
 //! [`ensure_visible_scroll`] dengan jumlah baris dari
 //! [`CodeEditor::visible_rows`].
 //!
+//! Bantuan LSP digambar widget dari model yang dipasok aplikasi:
+//! inlay hint ([`CodeEditor::inlay_hints`]) sebagai teks sisipan
+//! non-buffer yang menggeser teks sesudahnya (kolom kursor, seleksi,
+//! dan klik mouse memperhitungkannya; klik pada hint mendarat di
+//! offset sisipannya), popup bantuan tanda tangan
+//! ([`CodeEditor::signature_help`]) di atas baris jangkar dengan
+//! parameter aktif disorot, dan menu code action
+//! ([`CodeEditor::code_action_menu`]) di bawah baris jangkar.
+//! Mengetik karakter pemicu (bawaan `(` dan `,`, bisa diganti lewat
+//! [`CodeEditor::signature_trigger_chars`]) menerbitkan
+//! [`CodeEditorEvent::SignatureHelpRequested`] sesudah sisipan;
+//! kurung tutup, Backspace/Delete/Enter selagi popup tampil
+//! menerbitkan [`CodeEditorEvent::SignatureHelpRetrigger`], Escape
+//! menutupnya lewat [`CodeEditorEvent::SignatureHelpDismissed`].
+//! Ctrl+. menerbitkan [`CodeEditorEvent::CodeActionRequested`], dan
+//! selagi menu code action terbuka ↑/↓/Enter/Tab/Escape diteruskan
+//! sebagai [`CodeEditorEvent::CodeActionKey`]. Aplikasi yang
+//! berbicara ke server bahasa dan memperbarui model-model itu;
+//! widget tidak pernah mengubah buffer untuk bantuan ini.
+//!
 //! Yang tidak bisa sama persis dengan panel lama, karena widget ini
 //! hanya area kode (bukan panel showcase utuh): bilah tab, toolbar,
 //! bilah cari/ganti, popup penyelesaian, dan bilah status adalah
@@ -81,8 +101,10 @@ use iced::{
 };
 
 use crate::{
-    compute_fold_ranges, Action, BracketPair, Color, DiagnosticSeverity, EditorState, FoldRange,
-    HighlightSpan, KeyCode, KeyEvent, Keymap, LanguageRegistry, Modifiers, Selection,
+    compute_fold_ranges, signature_context_for_char, Action, BracketPair, CodeActionMenu, Color,
+    DiagnosticSeverity, EditorInlayHint, EditorState, FoldRange, HighlightSpan, InlayHintKind,
+    KeyCode, KeyEvent, Keymap, LanguageRegistry, Modifiers, Selection, SignatureHelpPopup,
+    DEFAULT_SIGNATURE_TRIGGER_CHARS,
 };
 
 /// Peristiwa yang diterbitkan [`CodeEditor`] ke aplikasi.
@@ -101,6 +123,30 @@ pub enum CodeEditorEvent {
     /// [`CodeEditor::completion_mode`] aktif; aplikasi yang
     /// menggerakkan popup-nya (editor tidak ikut bergerak/terisi).
     CompletionKey(CompletionKey),
+    /// Karakter pemicu bantuan tanda tangan baru disisipkan
+    /// (bawaan `(` atau `,`); aplikasi meminta
+    /// `textDocument/signatureHelp` ke server lalu menampilkan
+    /// [`SignatureHelpPopup`]-nya.
+    SignatureHelpRequested {
+        /// Karakter pemicu yang baru diketik.
+        trigger: char,
+    },
+    /// Isi berubah selagi popup bantuan tanda tangan tampil
+    /// (kurung tutup, Backspace/Delete, Enter); aplikasi meminta
+    /// ulang bantuan dan menutup popup bila server membalas
+    /// `null`.
+    SignatureHelpRetrigger,
+    /// Escape selagi popup bantuan tanda tangan tampil; aplikasi
+    /// menutup popup-nya (fokus editor tidak dilepas).
+    SignatureHelpDismissed,
+    /// Ctrl+. ditekan; aplikasi meminta `textDocument/codeAction`
+    /// untuk seleksi/kursor dan diagnostik yang bersinggungan,
+    /// lalu membuka [`CodeActionMenu`]-nya.
+    CodeActionRequested,
+    /// Tombol navigasi menu code action selagi menu terbuka;
+    /// aplikasi yang menggerakkan menu-nya (editor tidak ikut
+    /// bergerak/terisi), sama seperti [`CompletionKey`].
+    CodeActionKey(CompletionKey),
 }
 
 /// Tombol yang diteruskan ke popup penyelesaian aplikasi.
@@ -150,6 +196,10 @@ pub struct CodeEditor<'a> {
     show_minimap: bool,
     completion_mode: bool,
     diagnostics: Option<&'a [EditorDiagnostic]>,
+    inlay_hints: &'a [EditorInlayHint],
+    signature_help: Option<&'a SignatureHelpPopup>,
+    code_action_menu: Option<&'a CodeActionMenu>,
+    signature_trigger_chars: &'a str,
 }
 
 impl<'a> CodeEditor<'a> {
@@ -172,6 +222,10 @@ impl<'a> CodeEditor<'a> {
             show_minimap: false,
             completion_mode: false,
             diagnostics: None,
+            inlay_hints: &[],
+            signature_help: None,
+            code_action_menu: None,
+            signature_trigger_chars: DEFAULT_SIGNATURE_TRIGGER_CHARS,
         }
     }
 
@@ -274,6 +328,47 @@ impl<'a> CodeEditor<'a> {
     pub fn diagnostics(mut self, diagnostics: &'a [EditorDiagnostic]) -> Self {
         self.diagnostics = Some(diagnostics);
         self
+    }
+
+    /// Inlay hint tampilan dari aplikasi, digambar sebagai teks
+    /// sisipan non-buffer pada offset byte masing-masing (teks
+    /// sesudahnya bergeser; hint tidak masuk buffer/selection).
+    /// Urutan bebas; widget mengurutkannya per baris.
+    pub fn inlay_hints(mut self, inlay_hints: &'a [EditorInlayHint]) -> Self {
+        self.inlay_hints = inlay_hints;
+        self
+    }
+
+    /// Popup bantuan tanda tangan aplikasi; digambar di atas baris
+    /// jangkarnya selagi terbuka, dan Escape/kurung tutup
+    /// diteruskan sebagai event pemicu ulang/penutup.
+    pub fn signature_help(mut self, signature_help: &'a SignatureHelpPopup) -> Self {
+        self.signature_help = Some(signature_help);
+        self
+    }
+
+    /// Menu code action aplikasi; digambar di bawah baris
+    /// jangkarnya selagi terbuka, dan tombol navigasinya
+    /// diteruskan sebagai [`CodeEditorEvent::CodeActionKey`].
+    pub fn code_action_menu(mut self, code_action_menu: &'a CodeActionMenu) -> Self {
+        self.code_action_menu = Some(code_action_menu);
+        self
+    }
+
+    /// Karakter pemicu bantuan tanda tangan, biasanya dari
+    /// `signatureHelpProvider.triggerCharacters` server; bawaan
+    /// `"(,"`.
+    pub fn signature_trigger_chars(mut self, trigger_chars: &'a str) -> Self {
+        self.signature_trigger_chars = trigger_chars;
+        self
+    }
+
+    fn signature_popup_open(&self) -> bool {
+        self.signature_help.is_some_and(SignatureHelpPopup::is_open)
+    }
+
+    fn code_action_menu_open(&self) -> bool {
+        self.code_action_menu.is_some_and(CodeActionMenu::is_open)
     }
 
     /// Jumlah baris yang muat pada tinggi dan ukuran font tertentu,
@@ -718,6 +813,96 @@ fn byte_at_visual(line: &str, target_column: usize) -> usize {
     line.len()
 }
 
+/// Lebar sel gambar satu inlay hint.
+fn hint_cells(hint: &EditorInlayHint) -> usize {
+    visual_column(&hint.text, hint.text.len())
+}
+
+/// Inlay hint yang jatuh pada satu baris (termasuk tepat di ujung
+/// baris), terurut menurut offset sisipannya.
+fn hints_on_line<'b>(
+    hints: &'b [EditorInlayHint],
+    range: &Range<usize>,
+    line_text: &str,
+) -> Vec<&'b EditorInlayHint> {
+    let mut line_hints: Vec<&EditorInlayHint> = hints
+        .iter()
+        .filter(|hint| {
+            hint.offset >= range.start
+                && hint.offset <= range.end
+                && line_text.is_char_boundary(hint.offset - range.start)
+        })
+        .collect();
+    line_hints.sort_by_key(|hint| hint.offset);
+    line_hints
+}
+
+/// Kolom visual offset byte di dalam baris, termasuk lebar inlay
+/// hint yang disisipkan pada atau sebelum offset itu: teks sesudah
+/// hint bergeser sejauh lebar hint, dan kursor tepat di offset hint
+/// duduk sesudah hint-nya.
+fn visual_column_with_hints(
+    line: &str,
+    byte_in_line: usize,
+    line_start: usize,
+    hints: &[&EditorInlayHint],
+) -> usize {
+    let offset = line_start + byte_in_line;
+    visual_column(line, byte_in_line)
+        + hints
+            .iter()
+            .filter(|hint| hint.offset <= offset)
+            .map(|hint| hint_cells(hint))
+            .sum::<usize>()
+}
+
+/// Offset byte terdekat untuk kolom visual target di dalam baris
+/// yang memuat inlay hint; klik yang jatuh di atas teks hint
+/// mendarat di offset sisipan hint itu.
+fn byte_at_visual_with_hints(
+    line: &str,
+    target_column: usize,
+    line_start: usize,
+    hints: &[&EditorInlayHint],
+) -> usize {
+    if hints.is_empty() {
+        return byte_at_visual(line, target_column);
+    }
+    let mut column = 0_usize;
+    let mut hint_index = 0_usize;
+    // Hint pada offset tertentu digambar sebelum karakter di offset
+    // itu; kembalikan offset hint bila target jatuh di lebarnya.
+    let consume_hints =
+        |column: &mut usize, hint_index: &mut usize, before_offset: usize| -> Option<usize> {
+            while let Some(hint) = hints.get(*hint_index) {
+                if hint.offset > before_offset {
+                    break;
+                }
+                let width = hint_cells(hint);
+                if target_column < *column + width {
+                    return Some(hint.offset - line_start);
+                }
+                *column += width;
+                *hint_index += 1;
+            }
+            None
+        };
+    for (index, ch) in line.char_indices() {
+        if let Some(byte) = consume_hints(&mut column, &mut hint_index, line_start + index) {
+            return byte;
+        }
+        let cells = char_cells(ch);
+        if target_column <= column + cells / 2 {
+            return index;
+        }
+        column += cells;
+    }
+    if let Some(byte) = consume_hints(&mut column, &mut hint_index, line_start + line.len()) {
+        return byte;
+    }
+    line.len()
+}
+
 /// Mengembangkan tab menjadi 4 spasi untuk digambar; mengembalikan
 /// teks dan kolom visual akhir.
 fn expand_tabs(text: &str, start_column: usize) -> (String, usize) {
@@ -942,6 +1127,298 @@ fn ui_font() -> Font {
     Font::DEFAULT
 }
 
+/// Menggambar satu inlay hint pada posisi `x`, baris atas `y`:
+/// petunjuk parameter sebagai chip berlatar, petunjuk tipe/lainnya
+/// sebagai teks redup miring. Lebar gambar persis
+/// [`hint_cells`] sel supaya kolom teks sesudahnya konsisten.
+fn draw_inlay_hint(
+    renderer: &mut iced::Renderer,
+    hint: &EditorInlayHint,
+    x: f32,
+    y: f32,
+    metrics: &Metrics,
+    theme: &crate::Theme,
+    clip: Rectangle,
+) {
+    let width = hint_cells(hint) as f32 * metrics.char_width;
+    if width <= 0.0 || x + width < clip.x || x > clip.x + clip.width {
+        return;
+    }
+    let is_parameter = hint.kind == Some(InlayHintKind::Parameter);
+    if is_parameter {
+        let chip_height = metrics.line_height - metrics.dp(4.0);
+        fill_rounded(
+            renderer,
+            Rectangle::new(
+                Point::new(x, y + metrics.dp(2.0)),
+                Size::new(width, chip_height),
+            ),
+            iced_color(blend(theme.background, theme.accent, 0.16)),
+            metrics.dp(4.0),
+            iced_color(blend(theme.background, theme.accent, 0.16)),
+        );
+    }
+    draw_text(
+        renderer,
+        hint.text.clone(),
+        Point::new(x, y + metrics.line_height / 2.0),
+        width.max(metrics.char_width),
+        metrics.font_size,
+        metrics.line_height,
+        mono_font(false, !is_parameter),
+        iced_color(if is_parameter {
+            theme.foreground
+        } else {
+            theme.syntax.comment
+        }),
+        text::Alignment::Left,
+        clip,
+    );
+}
+
+/// Kotak popup di dekat jangkar: lebar `width` dijepit ke area kode,
+/// diletakkan di atas baris jangkar bila `prefer_above` dan ruangnya
+/// cukup, selain itu di bawahnya; selalu dijepit ke dalam widget.
+fn popup_bounds(
+    anchor: Point,
+    width: f32,
+    height: f32,
+    prefer_above: bool,
+    bounds: Rectangle,
+    code_right: f32,
+    metrics: &Metrics,
+) -> Rectangle {
+    let left = bounds.x + metrics.gutter_width;
+    let available = (code_right - left).max(0.0);
+    let width = width.min(available).max(0.0);
+    let x = anchor.x.clamp(left, (code_right - width).max(left));
+    let above_y = anchor.y - height;
+    let below_y = anchor.y + metrics.line_height;
+    let y = if prefer_above && above_y >= bounds.y {
+        above_y
+    } else if !prefer_above && below_y + height <= bounds.y + bounds.height {
+        below_y
+    } else if prefer_above {
+        below_y
+    } else {
+        above_y
+    };
+    let y = y.clamp(bounds.y, (bounds.y + bounds.height - height).max(bounds.y));
+    Rectangle::new(Point::new(x, y), Size::new(width, height))
+}
+
+/// Menggambar popup bantuan tanda tangan di atas baris jangkar:
+/// label overload aktif dengan parameter aktif tebal beraksen,
+/// penanda `n/m` overload di kanan, dan dokumentasi di bawahnya.
+fn draw_signature_popup(
+    renderer: &mut iced::Renderer,
+    popup: &SignatureHelpPopup,
+    anchor: Point,
+    bounds: Rectangle,
+    code_right: f32,
+    metrics: &Metrics,
+    theme: &crate::Theme,
+) {
+    let segments = popup.label_segments();
+    if segments.is_empty() {
+        return;
+    }
+    let documentation = popup.documentation_lines(2);
+    let counter = popup.counter_text();
+    let label_cells: usize = segments
+        .iter()
+        .map(|(text, _)| visual_column(text, text.len()))
+        .sum();
+    let counter_cells = counter
+        .as_ref()
+        .map_or(0, |text| visual_column(text, text.len()) + 2);
+    let doc_cells = documentation
+        .iter()
+        .map(|line| visual_column(line, line.len()))
+        .max()
+        .unwrap_or(0);
+    let padding = metrics.dp(8.0);
+    let width =
+        (label_cells + counter_cells).max(doc_cells) as f32 * metrics.char_width + padding * 2.0;
+    let height = metrics.line_height * (1 + documentation.len()) as f32 + metrics.dp(6.0);
+    let rect = popup_bounds(anchor, width, height, true, bounds, code_right, metrics);
+    fill_rounded(
+        renderer,
+        rect,
+        iced_color(theme.surface_variant),
+        metrics.dp(6.0),
+        iced_color(theme.border),
+    );
+    let inner = Rectangle {
+        x: rect.x + padding,
+        width: (rect.width - padding * 2.0).max(0.0),
+        ..rect
+    };
+    let mut x = inner.x;
+    for (segment, active) in &segments {
+        let segment_width = visual_column(segment, segment.len()) as f32 * metrics.char_width;
+        draw_text(
+            renderer,
+            segment.clone(),
+            Point::new(x, rect.y + metrics.dp(3.0) + metrics.line_height / 2.0),
+            segment_width.max(metrics.char_width),
+            metrics.font_size,
+            metrics.line_height,
+            mono_font(*active, false),
+            iced_color(if *active {
+                theme.accent
+            } else {
+                theme.foreground
+            }),
+            text::Alignment::Left,
+            inner,
+        );
+        x += segment_width;
+    }
+    if let Some(counter) = counter {
+        draw_text(
+            renderer,
+            counter,
+            Point::new(
+                inner.x + inner.width,
+                rect.y + metrics.dp(3.0) + metrics.line_height / 2.0,
+            ),
+            inner.width,
+            metrics.small_font,
+            metrics.line_height,
+            ui_font(),
+            iced_color(theme.syntax.comment),
+            text::Alignment::Right,
+            inner,
+        );
+    }
+    for (index, line) in documentation.iter().enumerate() {
+        draw_text(
+            renderer,
+            line.clone(),
+            Point::new(
+                inner.x,
+                rect.y
+                    + metrics.dp(3.0)
+                    + metrics.line_height * (index + 1) as f32
+                    + metrics.line_height / 2.0,
+            ),
+            inner.width,
+            metrics.small_font,
+            metrics.line_height,
+            ui_font(),
+            iced_color(theme.syntax.comment),
+            text::Alignment::Left,
+            inner,
+        );
+    }
+}
+
+/// Menggambar menu code action di bawah baris jangkar: judul action
+/// (★ untuk pilihan utama server), jenisnya di kanan, action
+/// nonaktif redup beserta alasannya, dan baris terpilih berlatar.
+fn draw_code_action_menu(
+    renderer: &mut iced::Renderer,
+    menu: &CodeActionMenu,
+    anchor: Point,
+    bounds: Rectangle,
+    code_right: f32,
+    metrics: &Metrics,
+    theme: &crate::Theme,
+) {
+    let visible = menu.visible_range(8);
+    if visible.is_empty() {
+        return;
+    }
+    let padding = metrics.dp(8.0);
+    let title_cells = menu
+        .items()
+        .iter()
+        .map(|action| {
+            let mut cells = visual_column(&action.title, action.title.len()) + 2;
+            if let Some(kind) = &action.kind {
+                cells += visual_column(kind, kind.len()) + 2;
+            }
+            if let Some(reason) = &action.disabled_reason {
+                cells += visual_column(reason, reason.len()) + 3;
+            }
+            cells
+        })
+        .max()
+        .unwrap_or(0);
+    let width = title_cells as f32 * metrics.char_width + padding * 2.0;
+    let height = metrics.line_height * visible.len() as f32 + metrics.dp(6.0);
+    let rect = popup_bounds(anchor, width, height, false, bounds, code_right, metrics);
+    fill_rounded(
+        renderer,
+        rect,
+        iced_color(theme.surface_variant),
+        metrics.dp(6.0),
+        iced_color(theme.border),
+    );
+    let selected = menu.selected_index();
+    for (row, index) in visible.enumerate() {
+        let action = &menu.items()[index];
+        let y = rect.y + metrics.dp(3.0) + row as f32 * metrics.line_height;
+        if selected == Some(index) {
+            fill_rect(
+                renderer,
+                Rectangle::new(
+                    Point::new(rect.x + metrics.dp(3.0), y),
+                    Size::new((rect.width - metrics.dp(6.0)).max(0.0), metrics.line_height),
+                ),
+                iced_color(theme.primary_container),
+            );
+        }
+        let mut title = if action.is_preferred {
+            format!("★ {}", action.title)
+        } else {
+            action.title.clone()
+        };
+        if let Some(reason) = &action.disabled_reason {
+            title.push_str(" — ");
+            title.push_str(reason);
+        }
+        let inner = Rectangle {
+            x: rect.x + padding,
+            width: (rect.width - padding * 2.0).max(0.0),
+            ..rect
+        };
+        draw_text(
+            renderer,
+            title,
+            Point::new(inner.x, y + metrics.line_height / 2.0),
+            inner.width,
+            metrics.font_size,
+            metrics.line_height,
+            ui_font(),
+            iced_color(if action.is_disabled() {
+                theme.syntax.comment
+            } else if selected == Some(index) {
+                theme.on_primary_container
+            } else {
+                theme.foreground
+            }),
+            text::Alignment::Left,
+            inner,
+        );
+        if let Some(kind) = &action.kind {
+            draw_text(
+                renderer,
+                kind.clone(),
+                Point::new(inner.x + inner.width, y + metrics.line_height / 2.0),
+                inner.width,
+                metrics.small_font,
+                metrics.line_height,
+                ui_font(),
+                iced_color(theme.syntax.comment),
+                text::Alignment::Right,
+                inner,
+            );
+        }
+    }
+}
+
 impl CodeEditor<'_> {
     /// Baris dan offset byte pada titik mouse, meniru
     /// `editor_offset_at` panel lama (baris dijepit ke baris
@@ -973,7 +1450,14 @@ impl CodeEditor<'_> {
         }
         let target_column =
             ((rel_x / metrics.char_width) + 0.5).floor().max(0.0) as usize + internal.h_offset;
-        let offset = range.start + byte_at_visual(doc.line_text(line), target_column);
+        let line_hints = hints_on_line(self.inlay_hints, &range, doc.line_text(line));
+        let offset = range.start
+            + byte_at_visual_with_hints(
+                doc.line_text(line),
+                target_column,
+                range.start,
+                &line_hints,
+            );
         (line, offset.min(range.end))
     }
 
@@ -1041,15 +1525,22 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 .iter()
                 .map(|row_line| {
                     let text = doc.line_text(*row_line);
-                    visual_column(text, text.len())
+                    let range = doc.line_range(*row_line);
+                    let line_hints = hints_on_line(self.inlay_hints, &range, text);
+                    visual_column_with_hints(text, text.len(), range.start, &line_hints)
                 })
                 .max()
                 .unwrap_or(0);
             internal.h_offset = internal.h_offset.min(max_column);
             if rows.contains(&line) {
                 let range = doc.line_range(line);
-                let column =
-                    visual_column(doc.line_text(line), cursor.min(range.end) - range.start);
+                let line_hints = hints_on_line(self.inlay_hints, &range, doc.line_text(line));
+                let column = visual_column_with_hints(
+                    doc.line_text(line),
+                    cursor.min(range.end) - range.start,
+                    range.start,
+                    &line_hints,
+                );
                 let text_width =
                     max.width - metrics.text_x - metrics.scrollbar_width - metrics.minimap_width;
                 let columns_visible = ((text_width / metrics.char_width).floor() as usize).max(1);
@@ -1140,6 +1631,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 let y = bounds.y + metrics.pad_top + row as f32 * metrics.line_height;
                 let range = doc.line_range(line);
                 let line_text = doc.line_text(line);
+                let line_hints = hints_on_line(self.inlay_hints, &range, line_text);
                 let is_cursor_line = cursor_lines.contains(&line);
                 if is_cursor_line {
                     fill_rect(
@@ -1160,8 +1652,18 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                                   end: usize,
                                   color: IcedColor,
                                   extend_eol: bool| {
-                    let start_column = visual_column(line_text, start - range.start);
-                    let mut end_column = visual_column(line_text, end - range.start);
+                    let start_column = visual_column_with_hints(
+                        line_text,
+                        start - range.start,
+                        range.start,
+                        &line_hints,
+                    );
+                    let mut end_column = visual_column_with_hints(
+                        line_text,
+                        end - range.start,
+                        range.start,
+                        &line_hints,
+                    );
                     if extend_eol {
                         end_column += 1;
                     }
@@ -1317,6 +1819,9 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     .partition_point(|span| span.range.start < range.end);
                 let line_spans = &doc.highlights[span_start..span_end.max(span_start)];
                 let mut points = vec![range.start, range.end];
+                for hint in &line_hints {
+                    points.push(hint.offset);
+                }
                 for span in line_spans {
                     points.push(span.range.start.clamp(range.start, range.end));
                     points.push(span.range.end.clamp(range.start, range.end));
@@ -1337,6 +1842,16 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     let (start, end) = (window[0], window[1]);
                     if start >= end {
                         continue;
+                    }
+                    // Inlay hint pada offset ini digambar sebelum
+                    // teks buffer di offset yang sama dan menggeser
+                    // kolom teks sesudahnya.
+                    for hint in line_hints.iter().filter(|hint| hint.offset == start) {
+                        let hint_x = bounds.x
+                            + metrics.text_x
+                            + (column as f32 - internal.h_offset as f32) * metrics.char_width;
+                        draw_inlay_hint(renderer, hint, hint_x, y, &metrics, theme, text_clip);
+                        column += hint_cells(hint);
                     }
                     let segment = &doc.text[start..end];
                     let (expanded, next_column) = expand_tabs(segment, column);
@@ -1399,6 +1914,16 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                         }
                     }
                     column = next_column;
+                }
+                // Hint tepat di ujung baris tidak punya segmen teks
+                // sesudahnya; gambar di sini sebelum chip lipatan/
+                // diagnostik dihitung dari ujung baris.
+                for hint in line_hints.iter().filter(|hint| hint.offset == range.end) {
+                    let hint_x = bounds.x
+                        + metrics.text_x
+                        + (column as f32 - internal.h_offset as f32) * metrics.char_width;
+                    draw_inlay_hint(renderer, hint, hint_x, y, &metrics, theme, text_clip);
+                    column += hint_cells(hint);
                 }
                 let line_end_x = bounds.x
                     + metrics.text_x
@@ -1481,7 +2006,13 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     continue;
                 };
                 let range = doc.line_range(line);
-                let column = visual_column(doc.line_text(line), head.min(range.end) - range.start);
+                let line_hints = hints_on_line(self.inlay_hints, &range, doc.line_text(line));
+                let column = visual_column_with_hints(
+                    doc.line_text(line),
+                    head.min(range.end) - range.start,
+                    range.start,
+                    &line_hints,
+                );
                 let x = bounds.x
                     + metrics.text_x
                     + (column as f32 - internal.h_offset as f32) * metrics.char_width;
@@ -1616,6 +2147,42 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 }
             }
 
+            // Popup bantuan di atas segalanya kecuali border widget.
+            // Jangkar di luar baris terlihat berarti popup tidak
+            // digambar (aplikasi menutupnya saat menggulir jauh).
+            let popup_anchor = |line: usize, column_byte: usize| -> Option<Point> {
+                let row = rows.iter().position(|row_line| *row_line == line)?;
+                let range = doc.line_range(line);
+                let line_text = doc.line_text(line);
+                let line_hints = hints_on_line(self.inlay_hints, &range, line_text);
+                let column = visual_column_with_hints(
+                    line_text,
+                    column_byte.min(line_text.len()),
+                    range.start,
+                    &line_hints,
+                );
+                Some(Point::new(
+                    bounds.x
+                        + metrics.text_x
+                        + (column as f32 - internal.h_offset as f32) * metrics.char_width,
+                    bounds.y + metrics.pad_top + row as f32 * metrics.line_height,
+                ))
+            };
+            if let Some(popup) = self.signature_help.filter(|popup| popup.is_open()) {
+                if let Some(anchor) = popup_anchor(popup.anchor_line, popup.anchor_column) {
+                    draw_signature_popup(
+                        renderer, popup, anchor, bounds, code_right, &metrics, theme,
+                    );
+                }
+            }
+            if let Some(menu) = self.code_action_menu.filter(|menu| menu.is_open()) {
+                if let Some(anchor) = popup_anchor(menu.anchor_line, menu.anchor_column) {
+                    draw_code_action_menu(
+                        renderer, menu, anchor, bounds, code_right, &metrics, theme,
+                    );
+                }
+            }
+
             renderer.fill_quad(
                 renderer::Quad {
                     bounds,
@@ -1666,9 +2233,13 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     let cursor_rect = match self.row_of_line(&doc, internal, bounds, line) {
                         Some(row) => {
                             let range = doc.line_range(line);
-                            let column = visual_column(
+                            let line_hints =
+                                hints_on_line(self.inlay_hints, &range, doc.line_text(line));
+                            let column = visual_column_with_hints(
                                 doc.line_text(line),
                                 head.min(range.end) - range.start,
+                                range.start,
+                                &line_hints,
                             );
                             Rectangle::new(
                                 Point::new(
@@ -1982,6 +2553,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 shell.publish(CodeEditorEvent::Action(Action::Insert(
                     content.replace("\r\n", "\n"),
                 )));
+                self.publish_signature_trigger(shell, content);
                 shell.capture_event();
                 shell.request_redraw();
             }
@@ -2125,6 +2697,36 @@ impl CodeEditor<'_> {
             }
         }
 
+        // Menu code action yang terbuka mengambil alih tombol
+        // navigasi yang sama, mendahului popup bantuan tanda tangan.
+        if self.code_action_menu_open() && !command {
+            let menu_key = match key.as_ref() {
+                Key::Named(key::Named::ArrowUp) => Some(CompletionKey::Previous),
+                Key::Named(key::Named::ArrowDown) => Some(CompletionKey::Next),
+                Key::Named(key::Named::Enter | key::Named::Tab) => Some(CompletionKey::Accept),
+                Key::Named(key::Named::Escape) => Some(CompletionKey::Dismiss),
+                _ => None,
+            };
+            if let Some(menu_key) = menu_key {
+                shell.publish(CodeEditorEvent::CodeActionKey(menu_key));
+                shell.capture_event();
+                shell.request_redraw();
+                return;
+            }
+        }
+
+        // Escape menutup popup bantuan tanda tangan tanpa melepas
+        // fokus editor.
+        if self.signature_popup_open()
+            && !command
+            && matches!(key.as_ref(), Key::Named(key::Named::Escape))
+        {
+            shell.publish(CodeEditorEvent::SignatureHelpDismissed);
+            shell.capture_event();
+            shell.request_redraw();
+            return;
+        }
+
         if command && modifiers.alt() {
             let latin = key.to_latin(physical_key).map(|ch| ch.to_ascii_lowercase());
             if let Some(action) =
@@ -2173,7 +2775,20 @@ impl CodeEditor<'_> {
                     return;
                 }
                 Some('s' | 'f' | 'h') => return,
+                // Ctrl+. membuka menu code action aplikasi.
+                Some('.') => {
+                    shell.publish(CodeEditorEvent::CodeActionRequested);
+                    shell.capture_event();
+                    shell.request_redraw();
+                    return;
+                }
                 _ => {}
+            }
+            if matches!(key.as_ref(), Key::Character(text) if text == ".") {
+                shell.publish(CodeEditorEvent::CodeActionRequested);
+                shell.capture_event();
+                shell.request_redraw();
+                return;
             }
             if matches!(key.as_ref(), Key::Named(key::Named::Space)) {
                 return;
@@ -2266,6 +2881,20 @@ impl CodeEditor<'_> {
                     })
                 {
                     publish_action(shell, action);
+                    // Menghapus/menambah baris selagi popup bantuan
+                    // tampil mengubah parameter aktif; aplikasi
+                    // meminta ulang dan menutup popup bila kursor
+                    // keluar panggilan.
+                    if self.signature_popup_open()
+                        && matches!(
+                            key.as_ref(),
+                            Key::Named(
+                                key::Named::Backspace | key::Named::Delete | key::Named::Enter
+                            )
+                        )
+                    {
+                        shell.publish(CodeEditorEvent::SignatureHelpRetrigger);
+                    }
                 }
                 return;
             }
@@ -2280,12 +2909,35 @@ impl CodeEditor<'_> {
                 (Some(ch), None) => publish_action(shell, Action::InsertChar(ch)),
                 _ => publish_action(shell, Action::Insert(text.to_owned())),
             }
+            self.publish_signature_trigger(shell, text);
             return;
         }
         if let Some(action) =
             to_key_event(key, modifiers, None).and_then(|event| self.keymap.resolve(event))
         {
             publish_action(shell, action);
+        }
+    }
+
+    /// Menerbitkan event bantuan tanda tangan untuk teks yang baru
+    /// disisipkan, berdasarkan karakter terakhirnya: karakter
+    /// pemicu membuka/memajukan bantuan, kurung tutup selagi popup
+    /// tampil memicu ulang.
+    fn publish_signature_trigger(&self, shell: &mut Shell<'_, CodeEditorEvent>, inserted: &str) {
+        let Some(character) = inserted.chars().next_back() else {
+            return;
+        };
+        let Some(context) = signature_context_for_char(
+            character,
+            self.signature_trigger_chars,
+            self.signature_popup_open(),
+        ) else {
+            return;
+        };
+        if context.trigger_character.is_some() {
+            shell.publish(CodeEditorEvent::SignatureHelpRequested { trigger: character });
+        } else {
+            shell.publish(CodeEditorEvent::SignatureHelpRetrigger);
         }
     }
 
@@ -2459,7 +3111,10 @@ impl CodeEditor<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{byte_at_visual, char_cells, visual_column};
+    use super::{
+        byte_at_visual, byte_at_visual_with_hints, char_cells, hints_on_line, visual_column,
+        visual_column_with_hints, EditorInlayHint,
+    };
 
     #[test]
     fn sel_karakter_lebar_dan_biasa() {
@@ -2485,5 +3140,43 @@ mod tests {
         assert_eq!(visual_column(line, line.len()), 5);
         assert_eq!(byte_at_visual(line, 0), 0);
         assert_eq!(byte_at_visual(line, 5), line.len());
+    }
+
+    #[test]
+    fn inlay_hint_menggeser_kolom_dan_klik() {
+        // Baris "tanam(75);" mulai offset 10, hint parameter
+        // "jumlah: " (8 sel) disisipkan sebelum "75" (offset 16).
+        let line = "tanam(75);";
+        let range = 10..20;
+        let hints = vec![EditorInlayHint::new(16, "jumlah: ")];
+        let line_hints = hints_on_line(&hints, &range, line);
+        assert_eq!(line_hints.len(), 1);
+        // Sebelum hint kolom tidak berubah; di offset hint kursor
+        // duduk sesudah hint; ujung baris bergeser 8 sel.
+        assert_eq!(visual_column_with_hints(line, 6, 10, &line_hints), 14);
+        assert_eq!(visual_column_with_hints(line, 5, 10, &line_hints), 5);
+        assert_eq!(
+            visual_column_with_hints(line, line.len(), 10, &line_hints),
+            line.len() + 8
+        );
+        // Klik di atas teks hint mendarat di offset sisipannya,
+        // klik sesudah hint memetakan ke byte buffer yang benar.
+        assert_eq!(byte_at_visual_with_hints(line, 6, 10, &line_hints), 6);
+        assert_eq!(byte_at_visual_with_hints(line, 10, 10, &line_hints), 6);
+        assert_eq!(byte_at_visual_with_hints(line, 14, 10, &line_hints), 6);
+        assert_eq!(byte_at_visual_with_hints(line, 15, 10, &line_hints), 7);
+        assert_eq!(
+            byte_at_visual_with_hints(line, line.len() + 8, 10, &line_hints),
+            line.len()
+        );
+        // Hint di luar baris dan bukan batas karakter diabaikan.
+        let stray = vec![
+            EditorInlayHint::new(99, "jauh"),
+            EditorInlayHint::new(11, "di dalam tanam"),
+        ];
+        assert_eq!(hints_on_line(&stray, &range, line).len(), 1);
+        let unicode_line = "let \u{1f980} = 1;";
+        let mid_char = vec![EditorInlayHint::new(5, ": u32")];
+        assert!(hints_on_line(&mid_char, &(0..unicode_line.len()), unicode_line).is_empty());
     }
 }

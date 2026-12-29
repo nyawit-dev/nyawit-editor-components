@@ -63,8 +63,10 @@ use nyawit_components::{
     TextField, Toggle, Tone, Tooltip, TreeNode,
 };
 use nyawit_editor::{
-    Action, CodeEditor, CodeEditorEvent, CompletionKey, DiagnosticSeverity, EditorDiagnostic,
-    EditorState, Language,
+    Action, CodeActionMenu, CodeEditor, CodeEditorEvent, CompletionKey, DiagnosticSeverity,
+    EditorDiagnostic, EditorInlayHint, EditorState, InlayHintKind, Language, LspCodeAction,
+    LspCommand, LspParameterInformation, LspRange, LspSignatureHelp, LspSignatureInformation,
+    LspTextEdit, LspWorkspaceEdit, ParameterLabel, SignatureHelpPopup,
 };
 use nyawit_editor_theme::{Color, Density, Theme};
 
@@ -426,6 +428,9 @@ struct App {
     editor_diagnostics: Vec<EditorDiagnostic>,
     completion: CompletionPopup,
     hover: HoverPopup,
+    signature_popup: SignatureHelpPopup,
+    code_action_menu: CodeActionMenu,
+    editor_inlay_hints: Vec<EditorInlayHint>,
     find_replace: FindReplaceBar,
     editor: EditorState,
     editor_font_size: f32,
@@ -471,6 +476,84 @@ fn editor_diagnostics_from(diagnostics: &InlineDiagnostics) -> Vec<EditorDiagnos
             message: diagnostic.message.clone(),
         })
         .collect()
+}
+
+/// URI dokumen demo untuk edit code action showcase.
+const DEMO_DOCUMENT_URI: &str = "file:///showcase/main.rs";
+
+/// Inlay hint demo showcase (data contoh, bukan server LSP):
+/// petunjuk tipe sesudah `let mut hutan`/`let status` dan nama
+/// parameter sebelum argumen `hutan.tanam(75)`, dicari ulang dari
+/// teks saat ini supaya tetap menempel sesudah penyuntingan.
+fn demo_inlay_hints(text: &str) -> Vec<EditorInlayHint> {
+    let mut hints = Vec::new();
+    if let Some(index) = text.find("let mut hutan") {
+        hints.push(
+            EditorInlayHint::new(index + "let mut hutan".len(), ": Hutan")
+                .with_kind(InlayHintKind::Type),
+        );
+    }
+    if let Some(index) = text.find("hutan.tanam(") {
+        hints.push(
+            EditorInlayHint::new(index + "hutan.tanam(".len(), "jumlah: ")
+                .with_kind(InlayHintKind::Parameter),
+        );
+    }
+    if let Some(index) = text.find("let status") {
+        hints.push(
+            EditorInlayHint::new(index + "let status".len(), ": &str")
+                .with_kind(InlayHintKind::Type),
+        );
+    }
+    hints.sort_by_key(|hint| hint.offset);
+    hints
+}
+
+/// Bantuan tanda tangan demo showcase: parameter aktif dihitung dari
+/// koma tingkat atas sebelum kursor di dalam kurung terdalam;
+/// `None` bila kursor di luar panggilan mana pun.
+fn demo_signature_help(text: &str, cursor: usize) -> Option<LspSignatureHelp> {
+    let mut end = cursor.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut depth = 0_i32;
+    let mut commas = 0_usize;
+    for ch in text[..end].chars() {
+        match ch {
+            '(' => {
+                depth += 1;
+                if depth == 1 {
+                    commas = 0;
+                }
+            }
+            ')' => depth = (depth - 1).max(0),
+            ',' if depth == 1 => commas += 1,
+            _ => {}
+        }
+    }
+    if depth == 0 {
+        return None;
+    }
+    let parameter = |label: &str, documentation: Option<&str>| LspParameterInformation {
+        label: ParameterLabel::Text(label.to_owned()),
+        documentation: documentation.map(str::to_owned),
+    };
+    Some(LspSignatureHelp {
+        signatures: vec![LspSignatureInformation {
+            label: "fn tanam(&mut self, jumlah: u32)".to_owned(),
+            documentation: Some("Demo showcase — data contoh, bukan server LSP.".to_owned()),
+            parameters: vec![
+                parameter("&mut self", None),
+                parameter("jumlah: u32", Some("berapa pohon ditanam")),
+            ],
+            active_parameter: None,
+        }],
+        active_signature: Some(0),
+        // Parameter pertama adalah penerima &mut self, jadi argumen
+        // pertama yang diketik adalah parameter kedua.
+        active_parameter: Some(commas + 1),
+    })
 }
 
 impl App {
@@ -923,6 +1006,9 @@ impl App {
             editor_diagnostics,
             completion,
             hover,
+            signature_popup: SignatureHelpPopup::new(),
+            code_action_menu: CodeActionMenu::new(),
+            editor_inlay_hints: demo_inlay_hints(SAMPLE_MAIN),
             find_replace,
             editor,
             editor_font_size: 13.0,
@@ -1081,6 +1167,9 @@ impl App {
             self.editor.unfold_all();
             self.editor_scroll_line = 0;
             self.editor_base_lines = doc.text.lines().map(str::to_owned).collect();
+            self.editor_inlay_hints = demo_inlay_hints(&doc.text);
+            self.signature_popup.hide();
+            self.code_action_menu.close();
             self.refresh_find();
         }
     }
@@ -1214,6 +1303,7 @@ impl App {
             Message::EditorEvent(event) => match event {
                 CodeEditorEvent::Action(action) => {
                     self.editor.apply(action);
+                    self.editor_inlay_hints = demo_inlay_hints(&self.editor.text());
                     if let Some(tab) = self.tab_bar.tabs.get_mut(self.tab_bar.active) {
                         tab.dirty = true;
                     }
@@ -1251,6 +1341,35 @@ impl App {
                         self.completion.open_with("");
                     }
                 },
+                CodeEditorEvent::SignatureHelpRequested { trigger } => {
+                    self.refresh_signature_popup();
+                    self.status = format!(
+                        "Signature help demo terpicu '{trigger}' — koma memajukan parameter, ) / Escape menutup"
+                    );
+                }
+                CodeEditorEvent::SignatureHelpRetrigger => {
+                    self.refresh_signature_popup();
+                }
+                CodeEditorEvent::SignatureHelpDismissed => {
+                    self.signature_popup.hide();
+                }
+                CodeEditorEvent::CodeActionRequested => {
+                    self.open_demo_code_actions();
+                }
+                CodeEditorEvent::CodeActionKey(key) => match key {
+                    CompletionKey::Previous => {
+                        self.code_action_menu.select_previous();
+                    }
+                    CompletionKey::Next => {
+                        self.code_action_menu.select_next();
+                    }
+                    CompletionKey::Accept => {
+                        self.accept_demo_code_action();
+                    }
+                    CompletionKey::Dismiss => {
+                        self.code_action_menu.close();
+                    }
+                },
             },
             Message::Act(action) => self.act(action),
             Message::Customize(kind, value) => {
@@ -1276,6 +1395,98 @@ impl App {
                 }
             }
             Message::Key(event) => self.handle_app_key(event),
+        }
+    }
+
+    /// Memperbarui popup bantuan tanda tangan demo dari posisi
+    /// kursor saat ini; tertutup bila kursor di luar panggilan.
+    fn refresh_signature_popup(&mut self) {
+        let position = self.editor.cursor_position();
+        match demo_signature_help(&self.editor.text(), self.editor.selection().head) {
+            Some(help) => self
+                .signature_popup
+                .show(help, position.line, position.column),
+            None => self.signature_popup.hide(),
+        }
+    }
+
+    /// Membuka menu code action demo (Ctrl+.): satu edit sungguhan
+    /// yang diterapkan ke editor, satu perintah tanpa server, dan
+    /// satu action nonaktif beralasan.
+    fn open_demo_code_actions(&mut self) {
+        let position = self.editor.cursor_position();
+        let line_start = self.editor.selection().head - position.column;
+        let insert_at = self.editor.byte_to_lsp_position(line_start);
+        let edit = LspWorkspaceEdit {
+            changes: [(
+                DEMO_DOCUMENT_URI.to_owned(),
+                vec![LspTextEdit::new(
+                    LspRange::point(insert_at),
+                    "// TODO: periksa baris ini\n",
+                )],
+            )]
+            .into_iter()
+            .collect(),
+            ..LspWorkspaceEdit::default()
+        };
+        let actions = vec![
+            LspCodeAction {
+                title: "Sisipkan komentar TODO di baris ini".to_owned(),
+                kind: Some("quickfix".to_owned()),
+                is_preferred: true,
+                edit: Some(edit),
+                ..LspCodeAction::default()
+            },
+            LspCodeAction {
+                title: "Jalankan perintah server (demo)".to_owned(),
+                kind: Some("source".to_owned()),
+                command: Some(LspCommand {
+                    title: "Jalankan perintah server (demo)".to_owned(),
+                    command: "nyawit.demo.tanam".to_owned(),
+                    arguments: Vec::new(),
+                }),
+                ..LspCodeAction::default()
+            },
+            LspCodeAction {
+                title: "Ekstrak fungsi dari seleksi".to_owned(),
+                kind: Some("refactor.extract".to_owned()),
+                disabled_reason: Some("seleksi kosong".to_owned()),
+                ..LspCodeAction::default()
+            },
+        ];
+        self.code_action_menu
+            .open_with(actions, position.line, position.column);
+        self.status = "Menu code action demo — ↑/↓ pilih, Enter jalankan, Escape tutup".into();
+    }
+
+    /// Menjalankan code action demo terpilih: edit diterapkan ke
+    /// editor sebagai satu undo, perintah hanya dilaporkan karena
+    /// showcase tidak menjalankan server LSP.
+    fn accept_demo_code_action(&mut self) {
+        let Some(action) = self.code_action_menu.accept() else {
+            return;
+        };
+        if let Some(edit) = &action.edit {
+            match self
+                .editor
+                .apply_workspace_edit(edit, DEMO_DOCUMENT_URI, true)
+            {
+                Ok(count) => {
+                    self.mark_dirty();
+                    self.editor_inlay_hints = demo_inlay_hints(&self.editor.text());
+                    self.ensure_cursor_visible();
+                    self.status =
+                        format!("Code action diterapkan: {} ({count} edit)", action.title);
+                }
+                Err(error) => {
+                    self.status = format!("Code action ditolak: {error}");
+                }
+            }
+        } else if let Some(command) = &action.command {
+            self.status = format!(
+                "Perintah demo (showcase tanpa server LSP): {}",
+                command.command
+            );
         }
     }
 
@@ -3412,6 +3623,9 @@ fn editor_panel<'a>(app: &'a App, theme: &Theme, pal: Pal) -> Element<'a, Messag
         .show_find_highlights(app.editor_find_open)
         .with_base_lines(&app.editor_base_lines)
         .completion_mode(app.editor_completion_open)
+        .inlay_hints(&app.editor_inlay_hints)
+        .signature_help(&app.signature_popup)
+        .code_action_menu(&app.code_action_menu)
         .autofocus(true);
     if app.tab_bar.active == 0 {
         editor = editor.diagnostics(&app.editor_diagnostics);

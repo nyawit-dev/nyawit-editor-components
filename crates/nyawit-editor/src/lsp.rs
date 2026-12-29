@@ -8,7 +8,20 @@
 //! Yang didukung: `initialize`/`initialized`, `textDocument/didOpen`,
 //! `didChange` (sinkronisasi penuh), `didClose`,
 //! `textDocument/publishDiagnostics`, `textDocument/completion`,
-//! `textDocument/hover`, `shutdown`, dan `exit`.
+//! `textDocument/hover`, `textDocument/inlayHint` (plus
+//! `inlayHint/resolve`), `textDocument/signatureHelp`,
+//! `textDocument/codeAction` (plus `codeAction/resolve`),
+//! `workspace/executeCommand`, `shutdown`, dan `exit`.
+//!
+//! Request dari server ke klien juga dijawab supaya server tidak
+//! menggantung: `workspace/applyEdit` diteruskan ke penangan yang
+//! dipasang aplikasi lewat
+//! [`LspClient::set_apply_edit_handler`] (tanpa penangan, dijawab
+//! `applied: false` dengan alasan), `workspace/configuration`
+//! dijawab `null` per butir, permintaan refresh
+//! (`workspace/inlayHint/refresh` dan sejenisnya) dicatat sebagai
+//! notifikasi lalu dijawab `null`, dan metode lain dijawab error
+//! JSON-RPC `-32601` (metode tidak ditemukan).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -62,6 +75,29 @@ impl LspRange {
         Self { start, end }
     }
 
+    /// Range kosong pada satu posisi (kursor tanpa seleksi).
+    pub const fn point(position: LspPosition) -> Self {
+        Self::new(position, position)
+    }
+
+    /// Apakah posisi berada di dalam range (ujung akhir eksklusif,
+    /// kecuali range kosong yang hanya memuat posisinya sendiri).
+    pub fn contains(self, position: LspPosition) -> bool {
+        if self.start == self.end {
+            return position == self.start;
+        }
+        position >= self.start && position < self.end
+    }
+
+    /// Apakah dua range bersinggungan atau tumpang tindih.
+    pub fn intersects(self, other: Self) -> bool {
+        self.start <= other.end && other.start <= self.end
+    }
+
+    fn to_json(self) -> Value {
+        json!({ "start": self.start.to_json(), "end": self.end.to_json() })
+    }
+
     fn from_json(value: &Value) -> Option<Self> {
         Some(Self::new(
             LspPosition::from_json(value.get("start")?)?,
@@ -105,7 +141,7 @@ impl DiagnosticSeverity {
 }
 
 /// Satu diagnostik dari server bahasa.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LspDiagnostic {
     /// Range yang bermasalah.
     pub range: LspRange,
@@ -117,6 +153,11 @@ pub struct LspDiagnostic {
     pub source: Option<String>,
     /// Kode diagnostik server, bila ada.
     pub code: Option<String>,
+    /// Data buram milik server (`data`), dipertahankan apa adanya
+    /// supaya bisa dikembalikan utuh pada konteks
+    /// `textDocument/codeAction`; server memakai data ini untuk
+    /// mengenali diagnostiknya sendiri.
+    pub data: Option<Value>,
 }
 
 impl LspDiagnostic {
@@ -137,7 +178,26 @@ impl LspDiagnostic {
                 Value::Number(number) => Some(number.to_string()),
                 _ => None,
             }),
+            data: value.get("data").cloned(),
         })
+    }
+
+    fn to_json(&self) -> Value {
+        let mut object = json!({
+            "range": self.range.to_json(),
+            "severity": self.severity.code(),
+            "message": self.message,
+        });
+        if let Some(source) = &self.source {
+            object["source"] = json!(source);
+        }
+        if let Some(code) = &self.code {
+            object["code"] = json!(code);
+        }
+        if let Some(data) = &self.data {
+            object["data"] = data.clone();
+        }
+        object
     }
 }
 
@@ -268,6 +328,1100 @@ impl LspHover {
             contents,
             range: value.get("range").and_then(LspRange::from_json),
         })
+    }
+}
+
+/// Teks dari nilai dokumentasi/tooltip LSP: string polos atau
+/// objek `MarkupContent` (`{ kind, value }`).
+fn markup_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        object => object
+            .get("value")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    }
+}
+
+/// Lokasi di dokumen lain (URI + range), misalnya tujuan label
+/// inlay hint yang bisa diklik.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LspLocation {
+    /// URI dokumen tujuan.
+    pub uri: String,
+    /// Range di dokumen tujuan.
+    pub range: LspRange,
+}
+
+impl LspLocation {
+    fn from_json(value: &Value) -> Option<Self> {
+        Some(Self {
+            uri: value.get("uri")?.as_str()?.to_owned(),
+            range: LspRange::from_json(value.get("range")?)?,
+        })
+    }
+
+    fn to_json(&self) -> Value {
+        json!({ "uri": self.uri, "range": self.range.to_json() })
+    }
+}
+
+/// Satu edit teks: ganti `range` dengan `new_text` (range kosong
+/// berarti sisip, `new_text` kosong berarti hapus).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LspTextEdit {
+    /// Range yang diganti, dalam koordinat dokumen sebelum edit.
+    pub range: LspRange,
+    /// Teks pengganti.
+    pub new_text: String,
+    /// Identitas anotasi perubahan (`annotationId` pada
+    /// `AnnotatedTextEdit`), mengacu ke
+    /// [`LspWorkspaceEdit::change_annotations`].
+    pub annotation_id: Option<String>,
+}
+
+impl LspTextEdit {
+    /// Membuat edit penggantian.
+    pub fn new(range: LspRange, new_text: impl Into<String>) -> Self {
+        Self {
+            range,
+            new_text: new_text.into(),
+            annotation_id: None,
+        }
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        Some(Self {
+            range: LspRange::from_json(value.get("range")?)?,
+            new_text: value.get("newText")?.as_str()?.to_owned(),
+            annotation_id: value
+                .get("annotationId")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        })
+    }
+
+    fn to_json(&self) -> Value {
+        let mut object = json!({
+            "range": self.range.to_json(),
+            "newText": self.new_text,
+        });
+        if let Some(annotation_id) = &self.annotation_id {
+            object["annotationId"] = json!(annotation_id);
+        }
+        object
+    }
+}
+
+/// Anotasi satu kelompok perubahan pada workspace edit, misalnya
+/// label "Ubah nama simbol" yang perlu konfirmasi pengguna.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LspChangeAnnotation {
+    /// Label kelompok perubahan.
+    pub label: String,
+    /// Apakah pengguna harus mengonfirmasi sebelum diterapkan.
+    pub needs_confirmation: bool,
+    /// Keterangan tambahan, bila ada.
+    pub description: Option<String>,
+}
+
+impl LspChangeAnnotation {
+    fn from_json(value: &Value) -> Option<Self> {
+        Some(Self {
+            label: value.get("label")?.as_str()?.to_owned(),
+            needs_confirmation: value
+                .get("needsConfirmation")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            description: value
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        })
+    }
+
+    fn to_json(&self) -> Value {
+        let mut object = json!({ "label": self.label });
+        if self.needs_confirmation {
+            object["needsConfirmation"] = json!(true);
+        }
+        if let Some(description) = &self.description {
+            object["description"] = json!(description);
+        }
+        object
+    }
+}
+
+/// Satu perubahan dokumen pada `documentChanges` workspace edit:
+/// edit teks satu dokumen, atau operasi berkas
+/// buat/ganti-nama/hapus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LspDocumentChange {
+    /// Edit teks pada satu dokumen (`TextDocumentEdit`).
+    TextDocument {
+        /// URI dokumen yang diedit.
+        uri: String,
+        /// Versi dokumen yang diharapkan server, bila dikirim.
+        version: Option<i64>,
+        /// Edit teksnya, dalam koordinat dokumen sebelum edit.
+        edits: Vec<LspTextEdit>,
+    },
+    /// Buat berkas baru (`CreateFile`).
+    Create {
+        /// URI berkas yang dibuat.
+        uri: String,
+        /// Timpa berkas yang sudah ada.
+        overwrite: bool,
+        /// Abaikan bila berkas sudah ada.
+        ignore_if_exists: bool,
+    },
+    /// Ganti nama berkas (`RenameFile`).
+    Rename {
+        /// URI lama.
+        old_uri: String,
+        /// URI baru.
+        new_uri: String,
+        /// Timpa berkas tujuan yang sudah ada.
+        overwrite: bool,
+        /// Abaikan bila berkas tujuan sudah ada.
+        ignore_if_exists: bool,
+    },
+    /// Hapus berkas (`DeleteFile`).
+    Delete {
+        /// URI berkas yang dihapus.
+        uri: String,
+        /// Hapus folder beserta isinya.
+        recursive: bool,
+        /// Abaikan bila berkas tidak ada.
+        ignore_if_not_exists: bool,
+    },
+}
+
+impl LspDocumentChange {
+    fn from_json(value: &Value) -> Option<Self> {
+        let option_bool = |name: &str| {
+            value
+                .pointer(&format!("/options/{name}"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        };
+        match value.get("kind").and_then(Value::as_str) {
+            Some("create") => Some(Self::Create {
+                uri: value.get("uri")?.as_str()?.to_owned(),
+                overwrite: option_bool("overwrite"),
+                ignore_if_exists: option_bool("ignoreIfExists"),
+            }),
+            Some("rename") => Some(Self::Rename {
+                old_uri: value.get("oldUri")?.as_str()?.to_owned(),
+                new_uri: value.get("newUri")?.as_str()?.to_owned(),
+                overwrite: option_bool("overwrite"),
+                ignore_if_exists: option_bool("ignoreIfExists"),
+            }),
+            Some("delete") => Some(Self::Delete {
+                uri: value.get("uri")?.as_str()?.to_owned(),
+                recursive: option_bool("recursive"),
+                ignore_if_not_exists: option_bool("ignoreIfNotExists"),
+            }),
+            _ => {
+                let document = value.get("textDocument")?;
+                Some(Self::TextDocument {
+                    uri: document.get("uri")?.as_str()?.to_owned(),
+                    version: document.get("version").and_then(Value::as_i64),
+                    edits: value
+                        .get("edits")
+                        .and_then(Value::as_array)
+                        .map(|items| items.iter().filter_map(LspTextEdit::from_json).collect())
+                        .unwrap_or_default(),
+                })
+            }
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        match self {
+            Self::TextDocument {
+                uri,
+                version,
+                edits,
+            } => json!({
+                "textDocument": { "uri": uri, "version": version },
+                "edits": edits.iter().map(LspTextEdit::to_json).collect::<Vec<_>>(),
+            }),
+            Self::Create {
+                uri,
+                overwrite,
+                ignore_if_exists,
+            } => json!({
+                "kind": "create",
+                "uri": uri,
+                "options": { "overwrite": overwrite, "ignoreIfExists": ignore_if_exists },
+            }),
+            Self::Rename {
+                old_uri,
+                new_uri,
+                overwrite,
+                ignore_if_exists,
+            } => json!({
+                "kind": "rename",
+                "oldUri": old_uri,
+                "newUri": new_uri,
+                "options": { "overwrite": overwrite, "ignoreIfExists": ignore_if_exists },
+            }),
+            Self::Delete {
+                uri,
+                recursive,
+                ignore_if_not_exists,
+            } => json!({
+                "kind": "delete",
+                "uri": uri,
+                "options": { "recursive": recursive, "ignoreIfNotExists": ignore_if_not_exists },
+            }),
+        }
+    }
+}
+
+/// Edit lintas dokumen dari server: isi `edit` code action dan
+/// parameter `workspace/applyEdit`.
+///
+/// Server mengirim salah satu dari `changes` (peta URI ke edit) atau
+/// `document_changes` (daftar berurutan yang juga bisa berisi
+/// operasi berkas); bila keduanya ada, `document_changes` yang
+/// berlaku menurut spesifikasi. [`LspWorkspaceEdit::edits_for`]
+/// mengikuti aturan itu.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LspWorkspaceEdit {
+    /// Edit per URI dokumen (bentuk `changes`).
+    pub changes: BTreeMap<String, Vec<LspTextEdit>>,
+    /// Perubahan berurutan (bentuk `documentChanges`).
+    pub document_changes: Vec<LspDocumentChange>,
+    /// Anotasi kelompok perubahan per identitasnya.
+    pub change_annotations: BTreeMap<String, LspChangeAnnotation>,
+}
+
+impl LspWorkspaceEdit {
+    /// Apakah edit ini tidak mengubah apa pun.
+    pub fn is_empty(&self) -> bool {
+        self.changes.values().all(Vec::is_empty) && self.document_changes.is_empty()
+    }
+
+    /// Apakah edit ini berisi operasi berkas buat/ganti-nama/hapus,
+    /// yang tidak bisa diterapkan editor teks saja.
+    pub fn has_resource_operations(&self) -> bool {
+        self.document_changes
+            .iter()
+            .any(|change| !matches!(change, LspDocumentChange::TextDocument { .. }))
+    }
+
+    /// Edit teks untuk satu URI dokumen, mengikuti aturan
+    /// `documentChanges` mengalahkan `changes`.
+    pub fn edits_for(&self, uri: &str) -> Vec<&LspTextEdit> {
+        if !self.document_changes.is_empty() {
+            return self
+                .document_changes
+                .iter()
+                .filter_map(|change| match change {
+                    LspDocumentChange::TextDocument {
+                        uri: change_uri,
+                        edits,
+                        ..
+                    } if change_uri == uri => Some(edits.iter()),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+        }
+        self.changes
+            .get(uri)
+            .map(|edits| edits.iter().collect())
+            .unwrap_or_default()
+    }
+
+    /// Semua URI dokumen yang disentuh edit teksnya.
+    pub fn uris(&self) -> Vec<&str> {
+        if !self.document_changes.is_empty() {
+            let mut uris: Vec<&str> = Vec::new();
+            for change in &self.document_changes {
+                if let LspDocumentChange::TextDocument { uri, .. } = change {
+                    if !uris.contains(&uri.as_str()) {
+                        uris.push(uri.as_str());
+                    }
+                }
+            }
+            return uris;
+        }
+        self.changes.keys().map(String::as_str).collect()
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        let mut changes = BTreeMap::new();
+        if let Some(map) = value.get("changes").and_then(Value::as_object) {
+            for (uri, edits) in map {
+                let edits = edits
+                    .as_array()
+                    .map(|items| items.iter().filter_map(LspTextEdit::from_json).collect())
+                    .unwrap_or_default();
+                changes.insert(uri.clone(), edits);
+            }
+        }
+        let document_changes = value
+            .get("documentChanges")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(LspDocumentChange::from_json)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut change_annotations = BTreeMap::new();
+        if let Some(map) = value.get("changeAnnotations").and_then(Value::as_object) {
+            for (id, annotation) in map {
+                if let Some(annotation) = LspChangeAnnotation::from_json(annotation) {
+                    change_annotations.insert(id.clone(), annotation);
+                }
+            }
+        }
+        Some(Self {
+            changes,
+            document_changes,
+            change_annotations,
+        })
+    }
+
+    fn to_json(&self) -> Value {
+        let mut object = json!({});
+        if !self.changes.is_empty() {
+            let changes: serde_json::Map<String, Value> = self
+                .changes
+                .iter()
+                .map(|(uri, edits)| {
+                    (
+                        uri.clone(),
+                        Value::Array(edits.iter().map(LspTextEdit::to_json).collect()),
+                    )
+                })
+                .collect();
+            object["changes"] = Value::Object(changes);
+        }
+        if !self.document_changes.is_empty() {
+            object["documentChanges"] = Value::Array(
+                self.document_changes
+                    .iter()
+                    .map(LspDocumentChange::to_json)
+                    .collect(),
+            );
+        }
+        if !self.change_annotations.is_empty() {
+            let annotations: serde_json::Map<String, Value> = self
+                .change_annotations
+                .iter()
+                .map(|(id, annotation)| (id.clone(), annotation.to_json()))
+                .collect();
+            object["changeAnnotations"] = Value::Object(annotations);
+        }
+        object
+    }
+}
+
+/// Perintah server yang dijalankan lewat `workspace/executeCommand`,
+/// misalnya perintah di balik code action.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LspCommand {
+    /// Judul perintah untuk ditampilkan.
+    pub title: String,
+    /// Identitas perintah di server.
+    pub command: String,
+    /// Argumen perintah, diteruskan apa adanya ke server.
+    pub arguments: Vec<Value>,
+}
+
+impl LspCommand {
+    fn from_json(value: &Value) -> Option<Self> {
+        Some(Self {
+            title: value
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            command: value.get("command")?.as_str()?.to_owned(),
+            arguments: value
+                .get("arguments")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+        })
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "title": self.title,
+            "command": self.command,
+            "arguments": self.arguments,
+        })
+    }
+}
+
+/// Jenis inlay hint LSP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InlayHintKind {
+    /// Petunjuk tipe, misalnya `: u32` sesudah nama variabel.
+    Type,
+    /// Petunjuk nama parameter, misalnya `jumlah:` sebelum argumen.
+    Parameter,
+    /// Jenis lain dengan kode LSP-nya.
+    Other(u64),
+}
+
+impl InlayHintKind {
+    fn from_code(code: u64) -> Self {
+        match code {
+            1 => Self::Type,
+            2 => Self::Parameter,
+            other => Self::Other(other),
+        }
+    }
+
+    /// Kode numerik LSP jenis ini.
+    pub const fn code(self) -> u64 {
+        match self {
+            Self::Type => 1,
+            Self::Parameter => 2,
+            Self::Other(code) => code,
+        }
+    }
+}
+
+/// Satu potong label inlay hint; potongan bisa membawa tooltip,
+/// tujuan lompat (misalnya definisi tipe), atau perintah.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct InlayHintLabelPart {
+    /// Teks potongan label.
+    pub value: String,
+    /// Tooltip potongan ini, bila server mengirimnya.
+    pub tooltip: Option<String>,
+    /// Tujuan lompat saat potongan diklik, bila ada.
+    pub location: Option<LspLocation>,
+    /// Perintah saat potongan diklik, bila ada.
+    pub command: Option<LspCommand>,
+}
+
+impl InlayHintLabelPart {
+    /// Membuat potongan label teks polos.
+    pub fn new(value: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+            ..Self::default()
+        }
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        Some(Self {
+            value: value.get("value")?.as_str()?.to_owned(),
+            tooltip: value.get("tooltip").and_then(markup_text),
+            location: value.get("location").and_then(LspLocation::from_json),
+            command: value.get("command").and_then(LspCommand::from_json),
+        })
+    }
+
+    fn to_json(&self) -> Value {
+        let mut object = json!({ "value": self.value });
+        if let Some(tooltip) = &self.tooltip {
+            object["tooltip"] = json!(tooltip);
+        }
+        if let Some(location) = &self.location {
+            object["location"] = location.to_json();
+        }
+        if let Some(command) = &self.command {
+            object["command"] = command.to_json();
+        }
+        object
+    }
+}
+
+/// Satu inlay hint dari server bahasa: teks sisipan yang digambar
+/// di posisi dokumen tanpa menjadi bagian buffer.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LspInlayHint {
+    /// Posisi sisipan di dokumen.
+    pub position: LspPosition,
+    /// Label sebagai potongan-potongan berurutan.
+    pub label: Vec<InlayHintLabelPart>,
+    /// Jenis hint, bila server mengirimnya.
+    pub kind: Option<InlayHintKind>,
+    /// Edit yang mewujudkan hint ini ke teks sungguhan, bila ada
+    /// (misalnya menuliskan tipe yang disimpulkan).
+    pub text_edits: Vec<LspTextEdit>,
+    /// Tooltip hint keseluruhan, bila ada.
+    pub tooltip: Option<String>,
+    /// Beri satu spasi sebelum label saat digambar.
+    pub padding_left: bool,
+    /// Beri satu spasi sesudah label saat digambar.
+    pub padding_right: bool,
+    /// Data buram milik server, dikembalikan utuh pada
+    /// `inlayHint/resolve`.
+    pub data: Option<Value>,
+}
+
+impl LspInlayHint {
+    /// Teks label gabungan tanpa padding.
+    pub fn label_text(&self) -> String {
+        self.label.iter().map(|part| part.value.as_str()).collect()
+    }
+
+    /// Teks label siap gambar, termasuk spasi padding yang diminta
+    /// server.
+    pub fn display_text(&self) -> String {
+        let mut text = String::new();
+        if self.padding_left {
+            text.push(' ');
+        }
+        text.push_str(&self.label_text());
+        if self.padding_right {
+            text.push(' ');
+        }
+        text
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        let label = match value.get("label")? {
+            Value::String(text) => vec![InlayHintLabelPart::new(text.clone())],
+            Value::Array(parts) => parts
+                .iter()
+                .filter_map(InlayHintLabelPart::from_json)
+                .collect(),
+            _ => return None,
+        };
+        Some(Self {
+            position: LspPosition::from_json(value.get("position")?)?,
+            label,
+            kind: value
+                .get("kind")
+                .and_then(Value::as_u64)
+                .map(InlayHintKind::from_code),
+            text_edits: value
+                .get("textEdits")
+                .and_then(Value::as_array)
+                .map(|items| items.iter().filter_map(LspTextEdit::from_json).collect())
+                .unwrap_or_default(),
+            tooltip: value.get("tooltip").and_then(markup_text),
+            padding_left: value
+                .get("paddingLeft")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            padding_right: value
+                .get("paddingRight")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            data: value.get("data").cloned(),
+        })
+    }
+
+    fn to_json(&self) -> Value {
+        let mut object = json!({
+            "position": self.position.to_json(),
+            "label": self.label.iter().map(InlayHintLabelPart::to_json).collect::<Vec<_>>(),
+        });
+        if let Some(kind) = self.kind {
+            object["kind"] = json!(kind.code());
+        }
+        if !self.text_edits.is_empty() {
+            object["textEdits"] =
+                Value::Array(self.text_edits.iter().map(LspTextEdit::to_json).collect());
+        }
+        if let Some(tooltip) = &self.tooltip {
+            object["tooltip"] = json!(tooltip);
+        }
+        if self.padding_left {
+            object["paddingLeft"] = json!(true);
+        }
+        if self.padding_right {
+            object["paddingRight"] = json!(true);
+        }
+        if let Some(data) = &self.data {
+            object["data"] = data.clone();
+        }
+        object
+    }
+}
+
+/// Offset satuan UTF-16 menjadi offset byte di dalam `text`;
+/// offset yang jatuh di tengah pasangan surrogate dijepit ke awal
+/// karakternya, offset melewati ujung teks menghasilkan `None`.
+fn utf16_offset_to_byte(text: &str, units: u32) -> Option<usize> {
+    let target = units as usize;
+    let mut consumed = 0_usize;
+    for (index, ch) in text.char_indices() {
+        if target <= consumed + ch.len_utf16() {
+            return Some(if target == consumed + ch.len_utf16() {
+                index + ch.len_utf8()
+            } else {
+                index
+            });
+        }
+        consumed += ch.len_utf16();
+    }
+    if target == consumed {
+        Some(text.len())
+    } else {
+        None
+    }
+}
+
+/// Label satu parameter tanda tangan: teksnya langsung, atau
+/// rentang offset UTF-16 `[awal, akhir)` di dalam label tanda
+/// tangan (bentuk yang dikirim server bila klien menyatakan
+/// `labelOffsetSupport`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParameterLabel {
+    /// Teks label parameter, misalnya `jumlah: u32`.
+    Text(String),
+    /// Rentang offset satuan UTF-16 di label tanda tangan.
+    Offsets(u32, u32),
+}
+
+impl ParameterLabel {
+    /// Teks label parameter; bentuk offset dipotong dari
+    /// `signature_label`.
+    pub fn text(&self, signature_label: &str) -> String {
+        match self {
+            Self::Text(text) => text.clone(),
+            Self::Offsets(start, end) => self
+                .byte_range(signature_label)
+                .map(|range| signature_label[range].to_owned())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Rentang byte label parameter di dalam `signature_label`,
+    /// untuk menyorot parameter aktif. Bentuk teks dicari sebagai
+    /// kemunculan pertama; `None` bila tidak ketemu atau offset
+    /// server tidak valid.
+    pub fn byte_range(&self, signature_label: &str) -> Option<std::ops::Range<usize>> {
+        match self {
+            Self::Text(text) => {
+                if text.is_empty() {
+                    return None;
+                }
+                let start = signature_label.find(text.as_str())?;
+                Some(start..start + text.len())
+            }
+            Self::Offsets(start, end) => {
+                let start = utf16_offset_to_byte(signature_label, *start)?;
+                let end = utf16_offset_to_byte(signature_label, *end)?;
+                (start <= end).then_some(start..end)
+            }
+        }
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        match value {
+            Value::String(text) => Some(Self::Text(text.clone())),
+            Value::Array(pair) if pair.len() == 2 => Some(Self::Offsets(
+                pair[0].as_u64()? as u32,
+                pair[1].as_u64()? as u32,
+            )),
+            _ => None,
+        }
+    }
+}
+
+/// Satu parameter pada tanda tangan fungsi.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspParameterInformation {
+    /// Label parameter.
+    pub label: ParameterLabel,
+    /// Dokumentasi parameter, bila server mengirimnya.
+    pub documentation: Option<String>,
+}
+
+impl LspParameterInformation {
+    fn from_json(value: &Value) -> Option<Self> {
+        Some(Self {
+            label: ParameterLabel::from_json(value.get("label")?)?,
+            documentation: value.get("documentation").and_then(markup_text),
+        })
+    }
+}
+
+/// Satu tanda tangan (satu overload) pada bantuan tanda tangan.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LspSignatureInformation {
+    /// Label tanda tangan utuh, misalnya `fn tanam(jumlah: u32)`.
+    pub label: String,
+    /// Dokumentasi tanda tangan, bila ada.
+    pub documentation: Option<String>,
+    /// Parameter-parameter tanda tangan, berurutan.
+    pub parameters: Vec<LspParameterInformation>,
+    /// Parameter aktif khusus tanda tangan ini; bila ada, nilai ini
+    /// mengalahkan [`LspSignatureHelp::active_parameter`].
+    pub active_parameter: Option<usize>,
+}
+
+impl LspSignatureInformation {
+    /// Teks label parameter ke-`index`, bila ada.
+    pub fn parameter_label_text(&self, index: usize) -> Option<String> {
+        self.parameters
+            .get(index)
+            .map(|parameter| parameter.label.text(&self.label))
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        Some(Self {
+            label: value.get("label")?.as_str()?.to_owned(),
+            documentation: value.get("documentation").and_then(markup_text),
+            parameters: value
+                .get("parameters")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(LspParameterInformation::from_json)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            active_parameter: value
+                .get("activeParameter")
+                .and_then(Value::as_u64)
+                .map(|index| index as usize),
+        })
+    }
+}
+
+/// Bantuan tanda tangan dari server: daftar overload beserta
+/// overload dan parameter yang sedang aktif di posisi kursor.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LspSignatureHelp {
+    /// Semua overload yang dikenal server.
+    pub signatures: Vec<LspSignatureInformation>,
+    /// Indeks overload aktif; kosong atau di luar rentang berarti
+    /// overload pertama (aturan spesifikasi).
+    pub active_signature: Option<usize>,
+    /// Indeks parameter aktif; kosong berarti parameter pertama.
+    /// Nilai per-tanda tangan
+    /// ([`LspSignatureInformation::active_parameter`]) mengalahkan
+    /// nilai ini.
+    pub active_parameter: Option<usize>,
+}
+
+impl LspSignatureHelp {
+    /// Indeks overload aktif yang sudah dijepit ke daftar; `None`
+    /// bila server tidak mengirim overload sama sekali.
+    pub fn active_signature_index(&self) -> Option<usize> {
+        if self.signatures.is_empty() {
+            return None;
+        }
+        match self.active_signature {
+            Some(index) if index < self.signatures.len() => Some(index),
+            _ => Some(0),
+        }
+    }
+
+    /// Overload aktif.
+    pub fn active_signature(&self) -> Option<&LspSignatureInformation> {
+        self.signatures.get(self.active_signature_index()?)
+    }
+
+    /// Indeks parameter aktif pada overload aktif, dijepit ke
+    /// parameter terakhir bila kursor sudah melewati parameter
+    /// terakhir (misalnya argumen variadik); `None` bila overload
+    /// aktif tidak berparameter.
+    pub fn active_parameter_index(&self) -> Option<usize> {
+        let signature = self.active_signature()?;
+        if signature.parameters.is_empty() {
+            return None;
+        }
+        let index = signature
+            .active_parameter
+            .or(self.active_parameter)
+            .unwrap_or(0);
+        Some(index.min(signature.parameters.len() - 1))
+    }
+
+    /// Parameter aktif pada overload aktif.
+    pub fn active_parameter(&self) -> Option<&LspParameterInformation> {
+        let signature = self.active_signature()?;
+        signature.parameters.get(self.active_parameter_index()?)
+    }
+
+    /// Rentang byte parameter aktif di dalam label overload aktif,
+    /// untuk penyorotan; `None` bila label parameter tidak ketemu
+    /// di label tanda tangan.
+    pub fn active_parameter_byte_range(&self) -> Option<std::ops::Range<usize>> {
+        let signature = self.active_signature()?;
+        let parameter = self.active_parameter()?;
+        parameter.label.byte_range(&signature.label)
+    }
+
+    /// Label overload aktif terpotong menjadi segmen
+    /// `(teks, apakah parameter aktif)`, siap digambar dengan
+    /// parameter aktif disorot. Tanpa parameter aktif yang bisa
+    /// disorot, hasilnya satu segmen utuh.
+    pub fn label_segments(&self) -> Vec<(String, bool)> {
+        let Some(signature) = self.active_signature() else {
+            return Vec::new();
+        };
+        let label = &signature.label;
+        match self.active_parameter_byte_range() {
+            Some(range) if !range.is_empty() => {
+                let mut segments = Vec::new();
+                if range.start > 0 {
+                    segments.push((label[..range.start].to_owned(), false));
+                }
+                segments.push((label[range.clone()].to_owned(), true));
+                if range.end < label.len() {
+                    segments.push((label[range.end..].to_owned(), false));
+                }
+                segments
+            }
+            _ => vec![(label.clone(), false)],
+        }
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        Some(Self {
+            signatures: value
+                .get("signatures")?
+                .as_array()?
+                .iter()
+                .filter_map(LspSignatureInformation::from_json)
+                .collect(),
+            active_signature: value
+                .get("activeSignature")
+                .and_then(Value::as_u64)
+                .map(|index| index as usize),
+            active_parameter: value
+                .get("activeParameter")
+                .and_then(Value::as_u64)
+                .map(|index| index as usize),
+        })
+    }
+}
+
+/// Cara bantuan tanda tangan terpicu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SignatureHelpTriggerKind {
+    /// Diminta manual oleh pengguna (misalnya pintasan papan ketik).
+    Invoked,
+    /// Karakter pemicu diketik, misalnya `(` atau `,`.
+    TriggerCharacter,
+    /// Isi dokumen berubah selagi bantuan tampil (picu ulang).
+    ContentChange,
+}
+
+impl SignatureHelpTriggerKind {
+    /// Kode numerik LSP jenis pemicu ini.
+    pub const fn code(self) -> u64 {
+        match self {
+            Self::Invoked => 1,
+            Self::TriggerCharacter => 2,
+            Self::ContentChange => 3,
+        }
+    }
+}
+
+/// Konteks pemicu bantuan tanda tangan yang dikirim ke server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspSignatureHelpContext {
+    /// Cara terpicu.
+    pub trigger_kind: SignatureHelpTriggerKind,
+    /// Karakter pemicu, untuk
+    /// [`SignatureHelpTriggerKind::TriggerCharacter`].
+    pub trigger_character: Option<String>,
+    /// Apakah ini picu ulang selagi bantuan sebelumnya masih tampil.
+    pub is_retrigger: bool,
+}
+
+impl LspSignatureHelpContext {
+    /// Konteks permintaan manual.
+    pub fn invoked() -> Self {
+        Self {
+            trigger_kind: SignatureHelpTriggerKind::Invoked,
+            trigger_character: None,
+            is_retrigger: false,
+        }
+    }
+
+    /// Konteks karakter pemicu yang baru diketik.
+    pub fn trigger_character(character: char, is_retrigger: bool) -> Self {
+        Self {
+            trigger_kind: SignatureHelpTriggerKind::TriggerCharacter,
+            trigger_character: Some(character.to_string()),
+            is_retrigger,
+        }
+    }
+
+    /// Konteks perubahan isi selagi bantuan tampil.
+    pub fn content_change() -> Self {
+        Self {
+            trigger_kind: SignatureHelpTriggerKind::ContentChange,
+            trigger_character: None,
+            is_retrigger: true,
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        let mut object = json!({
+            "triggerKind": self.trigger_kind.code(),
+            "isRetrigger": self.is_retrigger,
+        });
+        if let Some(character) = &self.trigger_character {
+            object["triggerCharacter"] = json!(character);
+        }
+        object
+    }
+}
+
+/// Cara daftar code action diminta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CodeActionTriggerKind {
+    /// Diminta manual oleh pengguna (misalnya Ctrl+. atau menu).
+    Invoked,
+    /// Diminta otomatis oleh editor, misalnya saat kursor berhenti
+    /// di diagnostik.
+    Automatic,
+}
+
+impl CodeActionTriggerKind {
+    /// Kode numerik LSP jenis pemicu ini.
+    pub const fn code(self) -> u64 {
+        match self {
+            Self::Invoked => 1,
+            Self::Automatic => 2,
+        }
+    }
+}
+
+/// Satu code action dari server: perbaikan cepat, refactor, atau
+/// aksi sumber, beserta edit dan/atau perintah yang menjalankannya.
+///
+/// Balasan server berbentuk campuran `CodeAction` dan `Command`
+/// polos; keduanya dinormalkan ke struct ini (bentuk `Command`
+/// menjadi action yang hanya berisi [`LspCodeAction::command`]).
+/// Action yang `edit` dan `command`-nya sama-sama kosong biasanya
+/// baru terisi sesudah [`LspClient::resolve_code_action`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LspCodeAction {
+    /// Judul action untuk ditampilkan di menu.
+    pub title: String,
+    /// Jenis hierarkis action, misalnya `quickfix`,
+    /// `refactor.extract`, atau `source.organizeImports`.
+    pub kind: Option<String>,
+    /// Diagnostik yang diperbaiki action ini, bila server
+    /// menyebutnya.
+    pub diagnostics: Vec<LspDiagnostic>,
+    /// Action pilihan utama server (misalnya untuk pintasan
+    /// perbaikan cepat langsung).
+    pub is_preferred: bool,
+    /// Alasan action nonaktif; terisi berarti action ditampilkan
+    /// redup dan tidak bisa dijalankan.
+    pub disabled_reason: Option<String>,
+    /// Edit yang diterapkan saat action dipilih, bila sudah ada.
+    pub edit: Option<LspWorkspaceEdit>,
+    /// Perintah yang dijalankan sesudah edit (atau sebagai
+    /// satu-satunya isi action).
+    pub command: Option<LspCommand>,
+    /// Data buram milik server, dikembalikan utuh pada
+    /// `codeAction/resolve`.
+    pub data: Option<Value>,
+}
+
+impl LspCodeAction {
+    /// Membuat action berjudul saja.
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Apakah action nonaktif.
+    pub fn is_disabled(&self) -> bool {
+        self.disabled_reason.is_some()
+    }
+
+    /// Apakah action masih perlu di-resolve ke server untuk
+    /// mendapatkan edit/perintahnya: keduanya kosong tetapi server
+    /// menitipkan `data`.
+    pub fn needs_resolve(&self) -> bool {
+        self.edit.is_none() && self.command.is_none() && self.data.is_some()
+    }
+
+    /// Apakah jenis action ini sama dengan atau turunan dari
+    /// `kind_prefix` (misalnya `refactor` cocok untuk
+    /// `refactor.extract` tetapi tidak untuk `refactoring`).
+    pub fn kind_matches(&self, kind_prefix: &str) -> bool {
+        match &self.kind {
+            Some(kind) => {
+                kind == kind_prefix
+                    || kind
+                        .strip_prefix(kind_prefix)
+                        .is_some_and(|rest| rest.starts_with('.'))
+            }
+            None => false,
+        }
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        // Bentuk Command polos: field `command` berupa string.
+        if value.get("command").is_some_and(Value::is_string) {
+            let command = LspCommand::from_json(value)?;
+            return Some(Self {
+                title: command.title.clone(),
+                command: Some(command),
+                ..Self::default()
+            });
+        }
+        Some(Self {
+            title: value.get("title")?.as_str()?.to_owned(),
+            kind: value.get("kind").and_then(Value::as_str).map(str::to_owned),
+            diagnostics: value
+                .get("diagnostics")
+                .and_then(Value::as_array)
+                .map(|items| items.iter().filter_map(LspDiagnostic::from_json).collect())
+                .unwrap_or_default(),
+            is_preferred: value
+                .get("isPreferred")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            disabled_reason: value
+                .pointer("/disabled/reason")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            edit: value.get("edit").and_then(LspWorkspaceEdit::from_json),
+            command: value.get("command").and_then(LspCommand::from_json),
+            data: value.get("data").cloned(),
+        })
+    }
+
+    fn to_json(&self) -> Value {
+        let mut object = json!({ "title": self.title });
+        if let Some(kind) = &self.kind {
+            object["kind"] = json!(kind);
+        }
+        if !self.diagnostics.is_empty() {
+            object["diagnostics"] = Value::Array(
+                self.diagnostics
+                    .iter()
+                    .map(LspDiagnostic::to_json)
+                    .collect(),
+            );
+        }
+        if self.is_preferred {
+            object["isPreferred"] = json!(true);
+        }
+        if let Some(reason) = &self.disabled_reason {
+            object["disabled"] = json!({ "reason": reason });
+        }
+        if let Some(edit) = &self.edit {
+            object["edit"] = edit.to_json();
+        }
+        if let Some(command) = &self.command {
+            object["command"] = command.to_json();
+        }
+        if let Some(data) = &self.data {
+            object["data"] = data.clone();
+        }
+        object
     }
 }
 
@@ -471,6 +1625,7 @@ pub struct LspClient<T: LspTransport> {
     diagnostics: BTreeMap<String, Vec<LspDiagnostic>>,
     notifications: Vec<Value>,
     server_capabilities: Option<Value>,
+    apply_edit_handler: Option<Box<dyn FnMut(&LspWorkspaceEdit) -> bool>>,
 }
 
 impl<T: LspTransport> LspClient<T> {
@@ -483,7 +1638,21 @@ impl<T: LspTransport> LspClient<T> {
             diagnostics: BTreeMap::new(),
             notifications: Vec::new(),
             server_capabilities: None,
+            apply_edit_handler: None,
         }
+    }
+
+    /// Memasang penangan `workspace/applyEdit`: dipanggil dengan
+    /// edit yang diminta server (misalnya hasil menjalankan perintah
+    /// code action) dan mengembalikan apakah edit berhasil
+    /// diterapkan, yang diteruskan ke server sebagai `applied`.
+    /// Tanpa penangan, permintaan applyEdit dijawab
+    /// `applied: false` beserta alasannya.
+    pub fn set_apply_edit_handler(
+        &mut self,
+        handler: impl FnMut(&LspWorkspaceEdit) -> bool + 'static,
+    ) {
+        self.apply_edit_handler = Some(Box::new(handler));
     }
 
     /// Transport di balik klien.
@@ -523,13 +1692,51 @@ impl<T: LspTransport> LspClient<T> {
                 "processId": std::process::id(),
                 "rootUri": root_uri,
                 "capabilities": {
+                    "workspace": {
+                        "applyEdit": true,
+                        "workspaceEdit": {
+                            "documentChanges": true,
+                            "resourceOperations": ["create", "rename", "delete"],
+                            "failureHandling": "textOnlyTransactional",
+                            "changeAnnotationSupport": { "groupsOnLabel": true }
+                        },
+                        "executeCommand": { "dynamicRegistration": false },
+                        "configuration": true
+                    },
                     "textDocument": {
                         "synchronization": { "didSave": true },
-                        "publishDiagnostics": { "relatedInformation": true },
+                        "publishDiagnostics": {
+                            "relatedInformation": true,
+                            "dataSupport": true
+                        },
                         "completion": {
                             "completionItem": { "snippetSupport": false }
                         },
-                        "hover": { "contentFormat": ["markdown", "plaintext"] }
+                        "hover": { "contentFormat": ["markdown", "plaintext"] },
+                        "inlayHint": {
+                            "resolveSupport": {
+                                "properties": ["tooltip", "textEdits", "label.tooltip", "label.location", "label.command"]
+                            }
+                        },
+                        "signatureHelp": {
+                            "contextSupport": true,
+                            "signatureInformation": {
+                                "documentationFormat": ["markdown", "plaintext"],
+                                "parameterInformation": { "labelOffsetSupport": true },
+                                "activeParameterSupport": true
+                            }
+                        },
+                        "codeAction": {
+                            "dataSupport": true,
+                            "isPreferredSupport": true,
+                            "disabledSupport": true,
+                            "resolveSupport": { "properties": ["edit", "command"] },
+                            "codeActionLiteralSupport": {
+                                "codeActionKind": {
+                                    "valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"]
+                                }
+                            }
+                        }
                     }
                 },
                 "workspaceFolders": root_uri.map(|uri| json!([{ "uri": uri, "name": "root" }]))
@@ -632,6 +1839,135 @@ impl<T: LspTransport> LspClient<T> {
         Ok(LspHover::from_json(&result))
     }
 
+    /// Meminta inlay hint untuk rentang dokumen yang terlihat.
+    /// Balasan `null` dari server berarti tidak ada hint.
+    pub fn inlay_hints(
+        &mut self,
+        uri: &str,
+        range: LspRange,
+    ) -> Result<Vec<LspInlayHint>, LspError> {
+        let result = self.request(
+            "textDocument/inlayHint",
+            json!({
+                "textDocument": { "uri": uri },
+                "range": range.to_json()
+            }),
+        )?;
+        Ok(result
+            .as_array()
+            .map(|items| items.iter().filter_map(LspInlayHint::from_json).collect())
+            .unwrap_or_default())
+    }
+
+    /// Meminta server melengkapi satu inlay hint
+    /// (`inlayHint/resolve`), misalnya tooltip dan text edit yang
+    /// belum dikirim pada daftar awal. Hint dikembalikan utuh
+    /// termasuk `data`-nya.
+    pub fn resolve_inlay_hint(&mut self, hint: &LspInlayHint) -> Result<LspInlayHint, LspError> {
+        let result = self.request("inlayHint/resolve", hint.to_json())?;
+        LspInlayHint::from_json(&result).ok_or_else(|| {
+            LspError::Protocol("balasan inlayHint/resolve tidak berbentuk hint".to_owned())
+        })
+    }
+
+    /// Meminta bantuan tanda tangan pada posisi dokumen, tanpa
+    /// konteks pemicu. Balasan `null` berarti kursor tidak berada
+    /// di dalam panggilan yang dikenal server.
+    pub fn signature_help(
+        &mut self,
+        uri: &str,
+        position: LspPosition,
+    ) -> Result<Option<LspSignatureHelp>, LspError> {
+        self.signature_help_with_context(uri, position, None)
+    }
+
+    /// Meminta bantuan tanda tangan dengan konteks pemicu, misalnya
+    /// karakter `(` atau `,` yang baru diketik, supaya server tahu
+    /// parameter aktif harus maju.
+    pub fn signature_help_with_context(
+        &mut self,
+        uri: &str,
+        position: LspPosition,
+        context: Option<&LspSignatureHelpContext>,
+    ) -> Result<Option<LspSignatureHelp>, LspError> {
+        let mut params = json!({
+            "textDocument": { "uri": uri },
+            "position": position.to_json()
+        });
+        if let Some(context) = context {
+            params["context"] = context.to_json();
+        }
+        let result = self.request("textDocument/signatureHelp", params)?;
+        if result.is_null() {
+            return Ok(None);
+        }
+        Ok(LspSignatureHelp::from_json(&result))
+    }
+
+    /// Meminta code action untuk rentang dokumen (seleksi atau
+    /// titik kursor), dengan diagnostik yang bersinggungan rentang
+    /// itu sebagai konteks supaya server bisa menawarkan perbaikan
+    /// cepatnya. `only` membatasi jenis action (misalnya
+    /// `&["quickfix"]` atau `&["source.organizeImports"]`); kosong
+    /// berarti semua jenis.
+    pub fn code_actions(
+        &mut self,
+        uri: &str,
+        range: LspRange,
+        diagnostics: &[LspDiagnostic],
+        only: &[&str],
+        trigger: CodeActionTriggerKind,
+    ) -> Result<Vec<LspCodeAction>, LspError> {
+        let mut context = json!({
+            "diagnostics": diagnostics.iter().map(LspDiagnostic::to_json).collect::<Vec<_>>(),
+            "triggerKind": trigger.code(),
+        });
+        if !only.is_empty() {
+            context["only"] = json!(only);
+        }
+        let result = self.request(
+            "textDocument/codeAction",
+            json!({
+                "textDocument": { "uri": uri },
+                "range": range.to_json(),
+                "context": context
+            }),
+        )?;
+        Ok(result
+            .as_array()
+            .map(|items| items.iter().filter_map(LspCodeAction::from_json).collect())
+            .unwrap_or_default())
+    }
+
+    /// Meminta server melengkapi satu code action
+    /// (`codeAction/resolve`), biasanya untuk mengisi `edit` yang
+    /// sengaja ditunda server sampai action benar-benar dipilih.
+    /// Action dikembalikan utuh termasuk `data`-nya.
+    pub fn resolve_code_action(
+        &mut self,
+        action: &LspCodeAction,
+    ) -> Result<LspCodeAction, LspError> {
+        let result = self.request("codeAction/resolve", action.to_json())?;
+        LspCodeAction::from_json(&result).ok_or_else(|| {
+            LspError::Protocol("balasan codeAction/resolve tidak berbentuk action".to_owned())
+        })
+    }
+
+    /// Menjalankan perintah server (`workspace/executeCommand`),
+    /// misalnya perintah di balik code action. Server dapat meminta
+    /// `workspace/applyEdit` di tengah jalan; permintaan itu
+    /// diteruskan ke penangan dari
+    /// [`LspClient::set_apply_edit_handler`].
+    pub fn execute_command(&mut self, command: &LspCommand) -> Result<Value, LspError> {
+        self.request(
+            "workspace/executeCommand",
+            json!({
+                "command": command.command,
+                "arguments": command.arguments,
+            }),
+        )
+    }
+
     /// Membaca pesan server yang tertunda sampai transport kosong
     /// atau tertutup, memperbarui diagnostik. Untuk transport
     /// memblokir seperti stdio, panggil hanya saat pesan memang
@@ -640,7 +1976,7 @@ impl<T: LspTransport> LspClient<T> {
     pub fn poll_notifications(&mut self) -> Result<usize, LspError> {
         let mut handled = 0;
         while let Some(message) = self.transport.recv()? {
-            self.handle_incoming(&message);
+            self.handle_incoming(&message)?;
             handled += 1;
             if handled >= 64 {
                 break;
@@ -666,7 +2002,12 @@ impl<T: LspTransport> LspClient<T> {
         }))?;
         loop {
             let message = self.transport.recv()?.ok_or(LspError::Closed)?;
-            if message.get("id").and_then(Value::as_i64) == Some(id) {
+            // Balasan request kita tidak punya `method`; request
+            // server ke klien punya, dan id-nya bisa kebetulan sama
+            // dengan id kita karena kedua pihak menghitung sendiri.
+            if message.get("method").is_none()
+                && message.get("id").and_then(Value::as_i64) == Some(id)
+            {
                 if let Some(error) = message.get("error") {
                     return Err(LspError::Server {
                         code: error.get("code").and_then(Value::as_i64).unwrap_or(-1),
@@ -679,7 +2020,7 @@ impl<T: LspTransport> LspClient<T> {
                 }
                 return Ok(message.get("result").cloned().unwrap_or(Value::Null));
             }
-            self.handle_incoming(&message);
+            self.handle_incoming(&message)?;
         }
     }
 
@@ -691,9 +2032,17 @@ impl<T: LspTransport> LspClient<T> {
         }))
     }
 
-    fn handle_incoming(&mut self, message: &Value) {
-        match message.get("method").and_then(Value::as_str) {
-            Some("textDocument/publishDiagnostics") => {
+    /// Memproses pesan server yang bukan balasan request yang
+    /// sedang ditunggu: notifikasi dicatat (diagnostik diperbarui),
+    /// request server ke klien dijawab supaya server tidak
+    /// menggantung menunggu balasan yang tidak pernah datang.
+    fn handle_incoming(&mut self, message: &Value) -> Result<(), LspError> {
+        let Some(method) = message.get("method").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        let request_id = message.get("id").cloned();
+        match method {
+            "textDocument/publishDiagnostics" => {
                 if let Some(params) = message.get("params") {
                     if let Some(uri) = params.get("uri").and_then(Value::as_str) {
                         let diagnostics = params
@@ -707,9 +2056,70 @@ impl<T: LspTransport> LspClient<T> {
                     }
                 }
             }
-            Some(_) => self.notifications.push(message.clone()),
-            None => {}
+            "workspace/applyEdit" if request_id.is_some() => {
+                let edit = message
+                    .pointer("/params/edit")
+                    .and_then(LspWorkspaceEdit::from_json)
+                    .unwrap_or_default();
+                let (applied, failure_reason) = match &mut self.apply_edit_handler {
+                    Some(handler) => (handler(&edit), None),
+                    None => (
+                        false,
+                        Some(
+                            "aplikasi belum memasang penangan applyEdit \
+                             (LspClient::set_apply_edit_handler)"
+                                .to_owned(),
+                        ),
+                    ),
+                };
+                let mut result = json!({ "applied": applied });
+                if let Some(reason) = failure_reason {
+                    result["failureReason"] = json!(reason);
+                }
+                self.respond(request_id, result)?;
+            }
+            "workspace/configuration" if request_id.is_some() => {
+                let count = message
+                    .pointer("/params/items")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                self.respond(request_id, Value::Array(vec![Value::Null; count]))?;
+            }
+            "window/workDoneProgress/create"
+            | "workspace/inlayHint/refresh"
+            | "workspace/codeLens/refresh"
+            | "workspace/semanticTokens/refresh"
+            | "workspace/diagnostic/refresh"
+                if request_id.is_some() =>
+            {
+                // Refresh dicatat sebagai notifikasi supaya aplikasi
+                // tahu harus meminta ulang datanya.
+                if method.ends_with("/refresh") {
+                    self.notifications.push(message.clone());
+                }
+                self.respond(request_id, Value::Null)?;
+            }
+            _ if request_id.is_some() => {
+                self.transport.send(&json!({
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "error": {
+                        "code": -32601,
+                        "message": format!("metode {method} tidak didukung klien ini"),
+                    }
+                }))?;
+            }
+            _ => self.notifications.push(message.clone()),
         }
+        Ok(())
+    }
+
+    fn respond(&mut self, id: Option<Value>, result: Value) -> Result<(), LspError> {
+        self.transport.send(&json!({
+            "jsonrpc": "2.0",
+            "id": id.unwrap_or(Value::Null),
+            "result": result,
+        }))
     }
 }
 
@@ -791,6 +2201,199 @@ mod tests {
                                     "end": { "line": 0, "character": 9 }
                                 }
                             }
+                        }));
+                    }
+                    "textDocument/inlayHint" => {
+                        let _ = transport.send(&json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": [
+                                {
+                                    "position": { "line": 0, "character": 9 },
+                                    "label": ": u32",
+                                    "kind": 1,
+                                    "paddingLeft": true,
+                                    "data": { "hint": "tipe" }
+                                },
+                                {
+                                    "position": { "line": 1, "character": 12 },
+                                    "label": [
+                                        { "value": "jumlah", "tooltip": "parameter jumlah" },
+                                        { "value": ": " }
+                                    ],
+                                    "kind": 2
+                                }
+                            ]
+                        }));
+                    }
+                    "inlayHint/resolve" => {
+                        let mut hint = message.get("params").cloned().unwrap_or_else(|| json!({}));
+                        hint["tooltip"] = json!("tipe disimpulkan server");
+                        hint["textEdits"] = json!([{
+                            "range": {
+                                "start": { "line": 0, "character": 9 },
+                                "end": { "line": 0, "character": 9 }
+                            },
+                            "newText": ": u32"
+                        }]);
+                        let _ = transport.send(&json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": hint
+                        }));
+                    }
+                    "textDocument/signatureHelp" => {
+                        let trigger = message
+                            .pointer("/params/context/triggerCharacter")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        let _ = transport.send(&json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "signatures": [
+                                    {
+                                        "label": "fn tanam(jumlah: u32)",
+                                        "parameters": [{ "label": "jumlah: u32" }]
+                                    },
+                                    {
+                                        "label": "fn tanam(\u{1f980}pohon: Pohon, jumlah: u32)",
+                                        "documentation": { "kind": "markdown", "value": "Menanam pohon." },
+                                        "parameters": [
+                                            { "label": [9, 23], "documentation": "pohonnya" },
+                                            { "label": [25, 36] }
+                                        ],
+                                        "activeParameter": 1
+                                    }
+                                ],
+                                "activeSignature": 1,
+                                "activeParameter": 0,
+                                "_trigger": trigger
+                            }
+                        }));
+                    }
+                    "textDocument/codeAction" => {
+                        let only = message
+                            .pointer("/params/context/only/0")
+                            .and_then(Value::as_str)
+                            .unwrap_or("semua")
+                            .to_owned();
+                        let diagnostic_data = message
+                            .pointer("/params/context/diagnostics/0/data/kode")
+                            .and_then(Value::as_str)
+                            .unwrap_or("tanpa-data")
+                            .to_owned();
+                        let _ = transport.send(&json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": [
+                                {
+                                    "title": format!("Perbaiki ({only}, {diagnostic_data})"),
+                                    "kind": "quickfix",
+                                    "isPreferred": true,
+                                    "data": { "aksi": 7 }
+                                },
+                                {
+                                    "title": "Jalankan perintah server",
+                                    "command": "nyawit.tanam",
+                                    "arguments": [75]
+                                },
+                                {
+                                    "title": "Ekstrak fungsi",
+                                    "kind": "refactor.extract",
+                                    "disabled": { "reason": "seleksi kosong" }
+                                },
+                                {
+                                    "title": "Atur impor",
+                                    "kind": "source.organizeImports",
+                                    "edit": {
+                                        "documentChanges": [
+                                            {
+                                                "textDocument": { "uri": "file:///proyek/main.rs", "version": 3 },
+                                                "edits": [{
+                                                    "range": {
+                                                        "start": { "line": 0, "character": 0 },
+                                                        "end": { "line": 0, "character": 0 }
+                                                    },
+                                                    "newText": "use std::fmt;\n"
+                                                }]
+                                            },
+                                            { "kind": "rename", "oldUri": "file:///proyek/lama.rs", "newUri": "file:///proyek/baru.rs" }
+                                        ]
+                                    }
+                                }
+                            ]
+                        }));
+                    }
+                    "codeAction/resolve" => {
+                        let mut action =
+                            message.get("params").cloned().unwrap_or_else(|| json!({}));
+                        action["edit"] = json!({
+                            "changes": {
+                                "file:///proyek/main.rs": [{
+                                    "range": {
+                                        "start": { "line": 0, "character": 4 },
+                                        "end": { "line": 0, "character": 9 }
+                                    },
+                                    "newText": "hutan"
+                                }]
+                            }
+                        });
+                        let _ = transport.send(&json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": action
+                        }));
+                    }
+                    "workspace/executeCommand" => {
+                        // Server meminta refresh lalu applyEdit di
+                        // tengah perintah; klien harus menjawab
+                        // keduanya sebelum hasil perintah dikirim.
+                        let _ = transport.send(&json!({
+                            "jsonrpc": "2.0",
+                            "id": 98,
+                            "method": "workspace/inlayHint/refresh",
+                            "params": null
+                        }));
+                        let mut applied = false;
+                        let mut refresh_answered = false;
+                        for step in 0..2 {
+                            let Ok(Some(reply)) = transport.recv() else {
+                                break;
+                            };
+                            if step == 0 {
+                                refresh_answered = reply.get("result").is_some_and(Value::is_null);
+                                let _ = transport.send(&json!({
+                                    "jsonrpc": "2.0",
+                                    "id": 99,
+                                    "method": "workspace/applyEdit",
+                                    "params": {
+                                        "label": "Hasil perintah",
+                                        "edit": {
+                                            "changes": {
+                                                "file:///proyek/main.rs": [{
+                                                    "range": {
+                                                        "start": { "line": 1, "character": 0 },
+                                                        "end": { "line": 1, "character": 0 }
+                                                    },
+                                                    "newText": "// ditanam\n"
+                                                }]
+                                            }
+                                        }
+                                    }
+                                }));
+                            } else {
+                                applied = reply
+                                    .pointer("/result/applied")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false);
+                            }
+                        }
+                        let _ = transport.send(&json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "applied": applied, "refreshAnswered": refresh_answered }
                         }));
                     }
                     "shutdown" => {
@@ -884,5 +2487,370 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, LspError::Server { code: -32601, .. }));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn mock_server_inlay_signature_code_action() {
+        use std::sync::{Arc, Mutex};
+
+        let (client_transport, server_transport) = MemoryTransport::pair();
+        let server = mock_server(server_transport);
+        let mut client = LspClient::new(client_transport);
+        let applied_uris = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&applied_uris);
+        client.set_apply_edit_handler(move |edit| {
+            recorded
+                .lock()
+                .unwrap()
+                .extend(edit.uris().into_iter().map(str::to_owned));
+            true
+        });
+        client.initialize(Some("file:///proyek")).unwrap();
+        client
+            .did_open(
+                "file:///proyek/main.rs",
+                "rust",
+                1,
+                "let sawit = 1;\ntanam(75);\n",
+            )
+            .unwrap();
+
+        let hints = client
+            .inlay_hints(
+                "file:///proyek/main.rs",
+                LspRange::new(LspPosition::new(0, 0), LspPosition::new(2, 0)),
+            )
+            .unwrap();
+        assert_eq!(hints.len(), 2);
+        assert_eq!(hints[0].kind, Some(InlayHintKind::Type));
+        assert_eq!(hints[0].display_text(), " : u32");
+        assert_eq!(hints[0].data, Some(json!({ "hint": "tipe" })));
+        assert_eq!(hints[1].kind, Some(InlayHintKind::Parameter));
+        assert_eq!(hints[1].label_text(), "jumlah: ");
+        assert_eq!(
+            hints[1].label[0].tooltip.as_deref(),
+            Some("parameter jumlah")
+        );
+        let resolved = client.resolve_inlay_hint(&hints[0]).unwrap();
+        assert_eq!(resolved.tooltip.as_deref(), Some("tipe disimpulkan server"));
+        assert_eq!(resolved.text_edits.len(), 1);
+        assert_eq!(resolved.text_edits[0].new_text, ": u32");
+        assert_eq!(resolved.data, Some(json!({ "hint": "tipe" })));
+
+        let context = LspSignatureHelpContext::trigger_character(',', true);
+        let help = client
+            .signature_help_with_context(
+                "file:///proyek/main.rs",
+                LspPosition::new(1, 9),
+                Some(&context),
+            )
+            .unwrap()
+            .expect("bantuan tanda tangan ada");
+        assert_eq!(help.active_signature_index(), Some(1));
+        // activeParameter per-tanda tangan (1) mengalahkan nilai
+        // keseluruhan (0).
+        assert_eq!(help.active_parameter_index(), Some(1));
+        let signature = help.active_signature().unwrap();
+        assert_eq!(
+            signature.parameter_label_text(0).as_deref(),
+            Some("\u{1f980}pohon: Pohon")
+        );
+        assert_eq!(
+            signature.parameter_label_text(1).as_deref(),
+            Some("jumlah: u32")
+        );
+        assert_eq!(
+            help.label_segments(),
+            vec![
+                ("fn tanam(\u{1f980}pohon: Pohon, ".to_owned(), false),
+                ("jumlah: u32".to_owned(), true),
+                (")".to_owned(), false),
+            ]
+        );
+
+        let diagnostic = LspDiagnostic {
+            range: LspRange::new(LspPosition::new(0, 4), LspPosition::new(0, 9)),
+            severity: DiagnosticSeverity::Error,
+            message: "nama tidak dikenal".to_owned(),
+            source: Some("mock".to_owned()),
+            code: Some("E0001".to_owned()),
+            data: Some(json!({ "kode": "E0001-data" })),
+        };
+        let actions = client
+            .code_actions(
+                "file:///proyek/main.rs",
+                diagnostic.range,
+                std::slice::from_ref(&diagnostic),
+                &["quickfix"],
+                CodeActionTriggerKind::Invoked,
+            )
+            .unwrap();
+        assert_eq!(actions.len(), 4);
+        // Judul membuktikan `only` dan data diagnostik sampai utuh.
+        assert_eq!(actions[0].title, "Perbaiki (quickfix, E0001-data)");
+        assert!(actions[0].is_preferred);
+        assert!(actions[0].needs_resolve());
+        assert_eq!(
+            actions[1]
+                .command
+                .as_ref()
+                .map(|command| command.command.as_str()),
+            Some("nyawit.tanam")
+        );
+        assert!(actions[2].is_disabled());
+        assert_eq!(
+            actions[2].disabled_reason.as_deref(),
+            Some("seleksi kosong")
+        );
+        assert!(actions[2].kind_matches("refactor"));
+        assert!(!actions[2].kind_matches("refactoring"));
+        let organize = actions[3].edit.as_ref().expect("edit atur impor");
+        assert!(organize.has_resource_operations());
+        assert_eq!(organize.edits_for("file:///proyek/main.rs").len(), 1);
+        assert_eq!(organize.uris(), vec!["file:///proyek/main.rs"]);
+
+        let resolved = client.resolve_code_action(&actions[0]).unwrap();
+        assert!(!resolved.needs_resolve());
+        let edit = resolved.edit.as_ref().expect("edit hasil resolve");
+        assert_eq!(
+            edit.edits_for("file:///proyek/main.rs")[0].new_text,
+            "hutan"
+        );
+        assert_eq!(resolved.data, Some(json!({ "aksi": 7 })));
+
+        let command = actions[1].command.clone().expect("perintah action");
+        let outcome = client.execute_command(&command).unwrap();
+        assert_eq!(outcome["applied"], json!(true));
+        assert_eq!(outcome["refreshAnswered"], json!(true));
+        assert_eq!(
+            applied_uris.lock().unwrap().as_slice(),
+            ["file:///proyek/main.rs"]
+        );
+        assert!(
+            client
+                .notifications()
+                .iter()
+                .any(|message| message["method"] == json!("workspace/inlayHint/refresh")),
+            "refresh inlay hint tercatat untuk aplikasi"
+        );
+
+        client.shutdown().unwrap();
+        let methods = server.join().unwrap();
+        assert_eq!(
+            methods,
+            vec![
+                "initialize",
+                "initialized",
+                "textDocument/didOpen",
+                "textDocument/inlayHint",
+                "inlayHint/resolve",
+                "textDocument/signatureHelp",
+                "textDocument/codeAction",
+                "codeAction/resolve",
+                "workspace/executeCommand",
+                "shutdown",
+                "exit",
+            ]
+        );
+    }
+
+    #[test]
+    fn signature_active_parameter_defaults_and_clamps() {
+        let signature = |active: Option<usize>| LspSignatureInformation {
+            label: "fn tanam(pohon: Pohon, jumlah: u32)".to_owned(),
+            documentation: None,
+            parameters: vec![
+                LspParameterInformation {
+                    label: ParameterLabel::Text("pohon: Pohon".to_owned()),
+                    documentation: None,
+                },
+                LspParameterInformation {
+                    label: ParameterLabel::Text("jumlah: u32".to_owned()),
+                    documentation: None,
+                },
+            ],
+            active_parameter: active,
+        };
+        // Tanpa nilai apa pun: overload dan parameter pertama.
+        let help = LspSignatureHelp {
+            signatures: vec![signature(None)],
+            active_signature: None,
+            active_parameter: None,
+        };
+        assert_eq!(help.active_signature_index(), Some(0));
+        assert_eq!(help.active_parameter_index(), Some(0));
+        // Kursor melewati parameter terakhir (variadik): jepit ke
+        // parameter terakhir, bukan hilang.
+        let help = LspSignatureHelp {
+            active_parameter: Some(9),
+            ..help.clone()
+        };
+        assert_eq!(help.active_parameter_index(), Some(1));
+        // Nilai per-tanda tangan mengalahkan nilai keseluruhan.
+        let help = LspSignatureHelp {
+            signatures: vec![signature(Some(0))],
+            active_signature: Some(0),
+            active_parameter: Some(1),
+        };
+        assert_eq!(help.active_parameter_index(), Some(0));
+        // Overload aktif di luar rentang kembali ke overload pertama.
+        let help = LspSignatureHelp {
+            active_signature: Some(7),
+            ..help
+        };
+        assert_eq!(help.active_signature_index(), Some(0));
+        // Tanpa parameter tidak ada parameter aktif.
+        let help = LspSignatureHelp {
+            signatures: vec![LspSignatureInformation {
+                label: "fn siram()".to_owned(),
+                ..LspSignatureInformation::default()
+            }],
+            active_signature: None,
+            active_parameter: Some(0),
+        };
+        assert_eq!(help.active_parameter_index(), None);
+        assert_eq!(
+            help.label_segments(),
+            vec![("fn siram()".to_owned(), false)]
+        );
+        // Label parameter yang tidak ada di label tanda tangan tidak
+        // disorot, tetapi parameternya tetap aktif.
+        let help = LspSignatureHelp {
+            signatures: vec![LspSignatureInformation {
+                label: "fn tanam(...)".to_owned(),
+                documentation: None,
+                parameters: vec![LspParameterInformation {
+                    label: ParameterLabel::Text("jumlah: u32".to_owned()),
+                    documentation: None,
+                }],
+                active_parameter: None,
+            }],
+            active_signature: None,
+            active_parameter: None,
+        };
+        assert_eq!(help.active_parameter_index(), Some(0));
+        assert_eq!(help.active_parameter_byte_range(), None);
+    }
+
+    #[test]
+    fn parse_inlay_signature_code_action_json() {
+        let hint = LspInlayHint::from_json(&json!({
+            "position": { "line": 3, "character": 8 },
+            "label": [
+                {
+                    "value": ": Pohon",
+                    "location": {
+                        "uri": "file:///proyek/pohon.rs",
+                        "range": {
+                            "start": { "line": 0, "character": 7 },
+                            "end": { "line": 0, "character": 12 }
+                        }
+                    },
+                    "command": { "title": "Lihat", "command": "nyawit.lihat", "arguments": [] }
+                }
+            ],
+            "kind": 1,
+            "paddingRight": true
+        }))
+        .expect("hint terparse");
+        assert_eq!(hint.position, LspPosition::new(3, 8));
+        assert_eq!(hint.display_text(), ": Pohon ");
+        assert_eq!(
+            hint.label[0]
+                .location
+                .as_ref()
+                .map(|location| location.uri.as_str()),
+            Some("file:///proyek/pohon.rs")
+        );
+        assert_eq!(
+            hint.label[0]
+                .command
+                .as_ref()
+                .map(|command| command.command.as_str()),
+            Some("nyawit.lihat")
+        );
+        // Label string polos menjadi satu potongan.
+        let plain = LspInlayHint::from_json(&json!({
+            "position": { "line": 0, "character": 0 },
+            "label": "jumlah: "
+        }))
+        .expect("hint polos terparse");
+        assert_eq!(plain.label.len(), 1);
+        assert_eq!(plain.kind, None);
+
+        let help = LspSignatureHelp::from_json(&json!({
+            "signatures": [{
+                "label": "tanam(jumlah: u32, musim: Musim)",
+                "parameters": [
+                    { "label": "jumlah: u32", "documentation": "berapa banyak" },
+                    { "label": [19, 31] }
+                ]
+            }],
+            "activeParameter": 1
+        }))
+        .expect("signature help terparse");
+        assert_eq!(help.active_parameter_index(), Some(1));
+        assert_eq!(
+            help.active_parameter()
+                .and_then(|parameter| parameter.documentation.as_deref()),
+            None
+        );
+        assert_eq!(
+            help.active_signature()
+                .unwrap()
+                .parameter_label_text(1)
+                .as_deref(),
+            Some("musim: Musim")
+        );
+
+        let action = LspCodeAction::from_json(&json!({
+            "title": "Ganti nama berkas dan simbol",
+            "kind": "refactor.rewrite",
+            "diagnostics": [{
+                "range": {
+                    "start": { "line": 0, "character": 4 },
+                    "end": { "line": 0, "character": 9 }
+                },
+                "severity": 2,
+                "message": "nama lama",
+                "data": { "kode": "W1" }
+            }],
+            "edit": {
+                "changes": {
+                    "file:///proyek/main.rs": [{
+                        "range": {
+                            "start": { "line": 0, "character": 4 },
+                            "end": { "line": 0, "character": 9 }
+                        },
+                        "newText": "rimba",
+                        "annotationId": "ganti-nama"
+                    }]
+                },
+                "changeAnnotations": {
+                    "ganti-nama": { "label": "Ganti nama", "needsConfirmation": true }
+                }
+            },
+            "command": { "title": "Sesudah", "command": "nyawit.sesudah", "arguments": [1] }
+        }))
+        .expect("code action terparse");
+        assert_eq!(action.diagnostics[0].data, Some(json!({ "kode": "W1" })));
+        let edit = action.edit.as_ref().unwrap();
+        assert_eq!(
+            edit.edits_for("file:///proyek/main.rs")[0]
+                .annotation_id
+                .as_deref(),
+            Some("ganti-nama")
+        );
+        assert!(edit.change_annotations["ganti-nama"].needs_confirmation);
+        assert_eq!(
+            action
+                .command
+                .as_ref()
+                .map(|command| command.command.as_str()),
+            Some("nyawit.sesudah")
+        );
+        // Round-trip resolve mempertahankan data dan anotasi.
+        let reparsed = LspCodeAction::from_json(&action.to_json()).expect("round-trip");
+        assert_eq!(reparsed, action);
     }
 }
