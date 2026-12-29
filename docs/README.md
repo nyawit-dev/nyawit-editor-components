@@ -1,8 +1,8 @@
 # Dokumentasi nyawit-editor-components
 
-Pusat dokumentasi resmi **68 komponen UI** dan **editor kode Rust** bertema **Hutan**. Seluruh contoh kode Rust pada dokumentasi diverifikasi oleh compiler melalui [docs_examples.rs](../examples/demo/src/bin/docs_examples.rs), dan tersedia langsung di aplikasi sampel `nyawit-showcase` lewat tombol **`</>`** pada tiap kartu komponen.
+Pusat dokumentasi resmi **76 komponen UI** dan **editor kode Rust** bertema **Hutan**. Seluruh contoh kode Rust pada dokumentasi diverifikasi oleh compiler melalui [docs_examples.rs](../examples/demo/src/bin/docs_examples.rs), dan tersedia langsung di aplikasi sampel `nyawit-showcase` lewat tombol **`</>`** pada tiap kartu komponen.
 
-![Katalog 68 Komponen Nyawit](previews/katalog.png)
+![Katalog 76 Komponen Nyawit](previews/katalog.png)
 
 ## Panduan Utama
 
@@ -14,7 +14,7 @@ Pusat dokumentasi resmi **68 komponen UI** dan **editor kode Rust** bertema **Hu
 | [Editor Kode](editor.md) | Cara kerja `EditorState`, rendering buffer, selection, gutter, dan minimap |
 | [Provenance](PROVENANCE.md) | Status clean-room dan lisensi `GPL-3.0-or-later` |
 
-## Katalog 68 Komponen
+## Katalog 76 Komponen
 
 | Kelompok | Daftar Komponen | Dokumentasi |
 | --- | --- | --- |
@@ -24,14 +24,15 @@ Pusat dokumentasi resmi **68 komponen UI** dan **editor kode Rust** bertema **Hu
 | **Overlay & Pemberitahuan** (7) | `Dropdown`, `ContextMenu`, `Popover`, `Modal`, `Notification`, `Banner`, `Callout` | [overlay.md](components/overlay.md) |
 | **Data & Input** (10) | `DataTable`, `TextField`, `ProgressBar`, `Spinner`, `Slider`, `RadioGroup`, `Accordion`, `Splitter`, `Thumbnail`, `MarkdownPreview` | [data-input.md](components/data-input.md) |
 | **Kolaborasi & Agen** (4) | `Facepile`, `ParticipantAvatar`, `AgentPanel`, `KeybindingDisplay` | [kolaborasi-agen.md](components/kolaborasi-agen.md) |
-| **Diagnostik & Git** (2) | `DiagnosticIndicator`, `GitStatusIndicator` | [diagnostik-git.md](components/diagnostik-git.md) |
+| **Diagnostik & Git** (3) | `DiagnosticIndicator`, `GitStatusIndicator`, `GitLogGraph` | [diagnostik-git.md](components/diagnostik-git.md) |
 | **Material Design 3** (18) | `Badge`, `Fab`, `ExtendedFab`, `Card`, `NavigationBar`, `NavigationRail`, `NavigationDrawer`, `TopAppBar`, `BottomAppBar`, `SearchBar`, `SearchView`, `Dialog`, `BottomSheet`, `Snackbar`, `DatePicker`, `TimePicker`, `Carousel`, `ProgressIndicator` | [material3.md](components/material3.md) |
 | **Editor & CodeEditor** (7) | `Gutter`, `Minimap`, `InlineDiagnostics`, `CompletionPopup`, `HoverPopup`, `FindReplaceBar`, `CodeEditor` | [editor.md](components/editor.md) |
+| **Tambahan** (8) | `Select`, `NumberInput`, `ColorPicker`, `RangeSlider`, `SplitButton`, `ButtonGroup`, `FabMenu`, `SideSheet` | [tambahan.md](components/tambahan.md) |
 
 ## Melihat Contoh Kode di Sampel Proyek
 
 - **Lewat GUI (`nyawit-showcase`)**: jalankan `cargo run -p nyawit-showcase`, lalu klik tombol **`</>`** pada kartu komponen mana pun untuk memuat contoh Rust-nya di tab `contoh.rs` pada panel `CodeEditor`.
-- **Lewat Terminal Showcase**: jalankan `cargo run -p nyawit-showcase -- --contoh TabBar` (atau `--list` untuk daftar seluruh 68 komponen).
+- **Lewat Terminal Showcase**: jalankan `cargo run -p nyawit-showcase -- --contoh TabBar` (atau `--list` untuk daftar seluruh 76 komponen).
 - **Verifikasi Seluruh Contoh**: jalankan `cargo run -p nyawit-editor-demo --bin docs_examples`.
 
 > Seluruh gambar pada `docs/previews/*.png` merupakan tangkapan layar asli dari jendela `nyawit-showcase` iced.

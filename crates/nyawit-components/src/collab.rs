@@ -17,6 +17,7 @@ use iced::widget::{button, column, container, row, scrollable, stack, text, text
 use iced::{Alignment, Background, Border, Element, Font, Length, Shadow};
 use nyawit_editor_theme::{Color, Theme};
 
+use crate::general::Key;
 use crate::native::{
     accent_bg, context_font_size, context_text_color, context_text_color_for, faint, hover,
     iced_color, icon_glyph, muted, muted_text, raised, render_context, surface_style, themed_text,
@@ -885,6 +886,68 @@ impl AgentPanel {
     }
 }
 
+impl ToolCallCard {
+    /// Enter/Space membuka/menutup rincian panggilan alat.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if !matches!(key, Key::Enter | Key::Space) {
+            return false;
+        }
+        self.toggle_expanded();
+        true
+    }
+}
+
+impl PromptInput {
+    /// Enter mengirim prompt yang bisa dikirim, Escape
+    /// mengosongkannya. Nonaktif/sedang mengirim menolak.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if self.disabled || self.submitting {
+            return false;
+        }
+        match key {
+            Key::Enter => self.submit().is_some(),
+            Key::Escape => {
+                self.value.clear();
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl AgentPanel {
+    /// Panah kiri/kanan berpindah utas yang tidak terarsip
+    /// (berputar), Enter mengirim prompt panel.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        match key {
+            Key::Enter => self.submit_prompt().is_some(),
+            Key::Right | Key::Left => {
+                let visible: Vec<usize> = self
+                    .threads
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, thread)| !thread.archived)
+                    .map(|(index, _)| index)
+                    .collect();
+                if visible.is_empty() {
+                    return false;
+                }
+                let current = self
+                    .active
+                    .and_then(|active| visible.iter().position(|index| *index == active));
+                let next = match (current, key) {
+                    (Some(position), Key::Right) => visible[(position + 1) % visible.len()],
+                    (Some(0), Key::Left) => visible[visible.len() - 1],
+                    (Some(position), Key::Left) => visible[position - 1],
+                    _ => visible[0],
+                };
+                self.select(next)
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Platform tujuan tampilan pintasan keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Platform {
@@ -1663,20 +1726,55 @@ fn flat_button(
     hover_border: Color,
     radius: f32,
 ) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    let context = render_context();
     move |_theme, status| {
         let (background, border, border_width) = match status {
             button::Status::Hovered | button::Status::Pressed => (background, hover_border, 1.5),
             button::Status::Disabled => (background, border, 1.0),
             button::Status::Active => (background, border, 1.0),
         };
+        let state = match status {
+            button::Status::Hovered => ComponentState::Hover,
+            button::Status::Pressed => ComponentState::Pressed,
+            button::Status::Disabled => ComponentState::Disabled,
+            button::Status::Active => ComponentState::Enabled,
+        };
         button::Style {
             background: Some(Background::Color(iced_color(background))),
-            text_color: iced_color(foreground),
+            text_color: iced_color(context_text_color_for(context, foreground, state)),
             border: Border {
                 color: iced_color(border),
                 width: border_width,
                 radius: radius.into(),
             },
+            shadow: Shadow::default(),
+            snap: false,
+        }
+    }
+}
+
+/// Gaya tombol transparan bertema: hover/pressed memberi latar
+/// sorot tema, teks mengikuti foreground tema + konteks Styled
+/// (bukan putih keras yang salah di tema terang).
+fn ghost_style(theme: &Theme) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    let theme = theme.clone();
+    let context = render_context();
+    move |_theme, status| {
+        let state = match status {
+            button::Status::Hovered => ComponentState::Hover,
+            button::Status::Pressed => ComponentState::Pressed,
+            button::Status::Disabled => ComponentState::Disabled,
+            button::Status::Active => ComponentState::Enabled,
+        };
+        button::Style {
+            background: match status {
+                button::Status::Hovered | button::Status::Pressed => {
+                    Some(Background::Color(iced_color(hover(&theme))))
+                }
+                _ => None,
+            },
+            text_color: iced_color(context_text_color_for(context, theme.foreground, state)),
+            border: Border::default(),
             shadow: Shadow::default(),
             snap: false,
         }
@@ -1776,13 +1874,7 @@ impl ParticipantAvatar {
         )
         .padding(0)
         .on_press(ComponentEvent::Pressed(self.name.clone()))
-        .style(|_theme, _status| button::Style {
-            background: None,
-            text_color: iced::Color::WHITE,
-            border: Border::default(),
-            shadow: Shadow::default(),
-            snap: false,
-        })
+        .style(ghost_style(theme))
         .into()
     }
 
@@ -2280,13 +2372,7 @@ impl GitStatusIndicator {
         .padding(0)
         .width(Length::Fill)
         .on_press(ComponentEvent::Pressed(self.path.clone()))
-        .style(|_theme, _status| button::Style {
-            background: None,
-            text_color: iced::Color::WHITE,
-            border: Border::default(),
-            shadow: Shadow::default(),
-            snap: false,
-        })
+        .style(ghost_style(theme))
         .into()
     }
 }

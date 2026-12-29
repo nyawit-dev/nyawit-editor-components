@@ -12,6 +12,9 @@
 
 use nyawit_editor_theme::{Color, Theme};
 
+use crate::general::Key;
+
+pub mod accessibility;
 pub mod collab;
 pub mod editor_advanced;
 pub mod examples;
@@ -412,6 +415,15 @@ impl Button {
     }
 }
 
+impl Button {
+    /// Enter/Space menekan tombol yang aktif; `true` bila tekanan
+    /// diterima aplikasi (tombol tidak punya state berubah sendiri,
+    /// aplikasi menindaklanjuti seperti `ComponentEvent::Pressed`).
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        self.is_enabled() && matches!(key, Key::Enter | Key::Space)
+    }
+}
+
 /// Tombol yang hanya berisi ikon, dengan tooltip opsional.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IconButton {
@@ -432,6 +444,13 @@ impl IconButton {
     }
 }
 
+impl IconButton {
+    /// Enter/Space menekan tombol ikon yang aktif.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        !self.disabled && matches!(key, Key::Enter | Key::Space)
+    }
+}
+
 /// Saklar on/off. Juga dikenal sebagai `Switch` di katalog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Toggle {
@@ -447,6 +466,15 @@ impl Toggle {
             self.on = !self.on;
         }
         self.on
+    }
+
+    /// Enter/Space membalik saklar; nonaktif menolak.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if self.disabled || !matches!(key, Key::Enter | Key::Space) {
+            return false;
+        }
+        self.flip();
+        true
     }
 }
 
@@ -486,6 +514,15 @@ impl Checkbox {
             self.checked = false;
             self.indeterminate = true;
         }
+    }
+
+    /// Enter/Space membalik centang; nonaktif menolak.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if self.disabled || !matches!(key, Key::Enter | Key::Space) {
+            return false;
+        }
+        self.toggle();
+        true
     }
 }
 
@@ -813,6 +850,29 @@ impl TreeNode {
         self.expanded
     }
 
+    /// Keyboard simpul akar: Right membuka, Left menutup,
+    /// Enter/Space membalik. Simpul tanpa anak menolak.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if self.children.is_empty() {
+            return false;
+        }
+        match key {
+            Key::Right if !self.expanded => {
+                self.expanded = true;
+                true
+            }
+            Key::Left if self.expanded => {
+                self.expanded = false;
+                true
+            }
+            Key::Enter | Key::Space => {
+                self.toggle_expanded();
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Daftar simpul terlihat beserta kedalamannya (0 untuk simpul ini),
     /// sehingga `view` dapat mengetahui apakah tiap baris punya anak dan
     /// sedang terbuka.
@@ -963,6 +1023,43 @@ impl Scrollbar {
             self.set_position(self.position + delta);
         }
         self.position
+    }
+
+    /// Keyboard gulir: panah selangkah kecil, PageUp/PageDown
+    /// sehalaman viewport, Home/End ke ujung. Tersembunyi atau
+    /// tidak bisa digulir menolak.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if !self.visible || !self.is_scrollable() {
+            return false;
+        }
+        let page = self.viewport_ratio.clamp(0.05, 1.0);
+        match key {
+            Key::Down | Key::Right => {
+                self.scroll_by(0.05);
+                true
+            }
+            Key::Up | Key::Left => {
+                self.scroll_by(-0.05);
+                true
+            }
+            Key::PageDown => {
+                self.scroll_by(page);
+                true
+            }
+            Key::PageUp => {
+                self.scroll_by(-page);
+                true
+            }
+            Key::Home => {
+                self.set_position(0.0);
+                true
+            }
+            Key::End => {
+                self.set_position(1.0);
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -1222,6 +1319,11 @@ impl Banner {
             false
         }
     }
+
+    /// Escape menutup spanduk yang bisa ditutup dan belum tertutup.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        key == Key::Escape && !self.dismissed && self.dismiss()
+    }
 }
 
 /// Kotak sorotan berisi catatan/tips di dalam isi.
@@ -1271,6 +1373,53 @@ impl DataTable {
                 cell_b.cmp(cell_a)
             }
         });
+    }
+}
+
+impl DataTable {
+    /// Keyboard urutan: Left/Right berpindah kolom urutan,
+    /// Enter membalik arah kolom aktif (kolom pertama bila belum
+    /// ada urutan). Tabel tanpa kolom menolak.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if self.headers.is_empty() {
+            return false;
+        }
+        let last = self.headers.len() - 1;
+        match key {
+            Key::Right => {
+                let next = self.sort_column.map_or(0, |column| (column + 1).min(last));
+                if self.sort_column != Some(next) {
+                    self.sort_by(next);
+                }
+                true
+            }
+            Key::Left => {
+                let next = self
+                    .sort_column
+                    .map_or(0, |column| column.saturating_sub(1));
+                if self.sort_column != Some(next) {
+                    self.sort_by(next);
+                }
+                true
+            }
+            Key::Enter | Key::Space => {
+                self.sort_by(self.sort_column.unwrap_or(0));
+                true
+            }
+            Key::Home => {
+                if self.sort_column != Some(0) {
+                    self.sort_by(0);
+                }
+                true
+            }
+            Key::End => {
+                if self.sort_column != Some(last) {
+                    self.sort_by(last);
+                }
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -1338,6 +1487,23 @@ impl TextField {
     pub fn toggle_secret(&mut self) -> bool {
         self.secret = !self.secret;
         self.secret
+    }
+
+    /// Keyboard kolom teks di luar pengetikan widget iced:
+    /// Escape mengosongkan isi, Enter diterima sebagai kirim
+    /// (aplikasi menindaklanjuti). Nonaktif menolak.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if self.disabled {
+            return false;
+        }
+        match key {
+            Key::Escape => {
+                self.clear();
+                true
+            }
+            Key::Enter => true,
+            _ => false,
+        }
     }
 }
 
@@ -2139,9 +2305,9 @@ impl List {
             let mut row_children: Vec<Element<'_, ComponentEvent>> = vec![
                 themed_text(if item.selected { "●" } else { "▣" }, 11.0, theme.accent),
                 text(item.label.clone())
-                    .size(12)
+                    .size(context_font_size(12.0))
                     .font(iced::Font::MONOSPACE)
-                    .color(iced_color(fg))
+                    .color(iced_color(context_text_color(fg)))
                     .into(),
             ];
             if let Some(detail) = &item.detail {

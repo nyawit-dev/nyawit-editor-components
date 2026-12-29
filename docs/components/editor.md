@@ -193,3 +193,82 @@ assert!(!state.highlights().is_empty());
 - **Seleksi Mouse Presisi**: klik & seret untuk menyeleksi teks lintas baris, klik-ganda pilih kata, klik-tiga pilih baris, dan `Shift+Klik` memperluas seleksi.
 - **Sunting & Navigasi**: `Ctrl+C/X/V` papan klip, `Ctrl+/` komentar baris, `Ctrl+D` pilih kemunculan kata, `Ctrl+Shift+D/K` duplikat/hapus baris, `Ctrl+Z/Y` undo/redo, *smart Home*, *auto-indent*, dan *auto-closing pairs*.
 - **Toolbar & Status Bar**: Cari/Ganti (`🔍` / `Ctrl+F`), Pelengkapan (`✨` / `Ctrl+Space`), nomor baris `Rel`, `Map` minimap, zoom `A−`/`A+`, `↶`/`↷`, Simpan (`💾` / `Ctrl+S`), pemilih bahasa, dan penghitung diagnostik klik-untuk-lompat.
+
+---
+
+## EditorChrome
+
+Chrome editor siap pakai (opsional): merangkai `TabBar` berkas,
+`Breadcrumb` simbol, `FindReplaceBar`, area editor host, dan
+`EditorStatusBar` menjadi satu kolom. Host lama yang tidak
+memakainya tidak berubah sama sekali.
+
+```rust
+use nyawit_components::editor_advanced::{EditorChrome, EditorStatusBar};
+use nyawit_components::general::{Breadcrumb, BreadcrumbItem, Key};
+use nyawit_components::{Tab, TabBar};
+
+let mut tabs = TabBar::default();
+tabs.add(Tab::new("main.rs"));
+let breadcrumb = Breadcrumb::new(vec![BreadcrumbItem::new("main")]);
+let mut chrome = EditorChrome::new(tabs, breadcrumb, EditorStatusBar::new(0, 0, "Rust"));
+chrome.set_cursor(4, 8, "Rust");
+chrome.find.open(false);
+assert!(chrome.handle_key(Key::Escape));
+assert!(!chrome.find.is_open());
+```
+
+**Kustomisasi & API:**
+- `with_find(...)`, `show_tabs(bool)`, `show_breadcrumb(bool)`,
+  `show_status(bool)`, `set_cursor(line, column, language)`.
+- `view(theme, editor)` merangkai chrome mengelilingi element
+  editor host; `view_component(theme, editor)` untuk host
+  berpesan `ComponentEvent`.
+- `handle_key(Key)`: diteruskan ke bilah cari bila terbuka
+  (Escape menutupnya), selain itu ke tab bar.
+- `Accessible::semantics()` dan `Styled` tersedia; `Styled::view`
+  menggambar chrome tanpa area editor host.
+
+## StickyScroll
+
+Kepala scope/fungsi yang menempel di atas viewport saat dokumen
+digulir, menjorok menurut kedalaman. Klik kepala melaporkan
+`Selected("StickyScroll", baris_kepala)` agar host menggulir
+kembali ke baris itu. `CodeEditor` juga punya sticky scroll
+bawaan (`sticky_scroll(true)`); komponen ini untuk host yang
+merangkai chrome-nya sendiri.
+
+```rust
+use nyawit_components::editor_advanced::{StickyScope, StickyScroll};
+
+let scopes = vec![
+    StickyScope::new(0, 40, "fn main()"),
+    StickyScope::new(2, 20, "if siap"),
+];
+let mut sticky = StickyScroll::new();
+sticky.update(&scopes, 10, 4);
+assert_eq!(sticky.headers.len(), 2);
+```
+
+**Kustomisasi & API:**
+- `update(scopes, scroll_line, max_headers)`, `is_empty()`.
+- `Accessible::semantics()` menyebut kepala terdalam; `Styled`
+  tersedia seperti komponen katalog lain.
+
+## EditorStatusBar
+
+Bilah status di kaki chrome: posisi kursor (Baris/Kolom berbasis
+satu), bahasa dokumen, jumlah kursor, ringkasan diagnostik, dan
+teks tambahan (mis. encoding).
+
+```rust
+use nyawit_components::editor_advanced::EditorStatusBar;
+
+let status = EditorStatusBar::new(4, 8, "Rust");
+assert_eq!(status.position_label(), "Baris 5, Kolom 9");
+```
+
+**Kustomisasi & API:**
+- Field `line`, `column`, `language`, `selection_count`,
+  `diagnostics`, `extra`.
+- `Accessible::semantics()` dan `Styled` tersedia.

@@ -5,6 +5,7 @@
 //! Tidak ada kode atau aset dari berkas Figma yang disalin; warna selalu
 //! dipetakan ke token tema Hutan Malam/Siang.
 
+use crate::general::Key;
 use crate::motion::{duration, indeterminate_canvas, IndeterminateKind};
 use crate::native::{
     accent_bg, context_font_size, context_text_color, context_text_color_for, faint, hover,
@@ -981,6 +982,356 @@ impl ProgressIndicator {
     pub fn set_value(&mut self, value: f32) {
         if value.is_finite() {
             self.value = Some(value.clamp(0.0, 1.0));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard komponen Material 3: aplikasi meneruskan tombol ke
+// komponen yang sedang fokus; `true` berarti tombol ditangani.
+// ---------------------------------------------------------------------------
+
+impl Fab {
+    /// Enter/Space menekan FAB yang aktif.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        !self.disabled && matches!(key, Key::Enter | Key::Space)
+    }
+}
+
+impl ExtendedFab {
+    /// Enter/Space membentangkan/menciutkan FAB; nonaktif menolak.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if self.disabled || !matches!(key, Key::Enter | Key::Space) {
+            return false;
+        }
+        self.toggle_expanded();
+        true
+    }
+}
+
+impl Card {
+    /// Enter/Space membuka kartu yang aktif.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        !self.disabled && matches!(key, Key::Enter | Key::Space)
+    }
+}
+
+/// Langkah pilihan navigasi ke tujuan aktif berikutnya/sebelumnya,
+/// melewati tujuan nonaktif dan berputar di ujung.
+fn nav_step(items: &[NavigationItem], selected: usize, forward: bool) -> Option<usize> {
+    if items.iter().all(|item| item.disabled) {
+        return None;
+    }
+    let len = items.len();
+    let mut index = selected.min(len - 1);
+    loop {
+        index = if forward {
+            (index + 1) % len
+        } else if index == 0 {
+            len - 1
+        } else {
+            index - 1
+        };
+        if !items[index].disabled {
+            return Some(index);
+        }
+    }
+}
+
+macro_rules! nav_keyboard {
+    ($type:ty) => {
+        impl $type {
+            /// Panah kiri/kanan (dan atas/bawah) berpindah tujuan,
+            /// Home/End ke tujuan aktif pertama/terakhir.
+            pub fn handle_key(&mut self, key: Key) -> bool {
+                match key {
+                    Key::Right | Key::Down => match nav_step(&self.items, self.selected, true) {
+                        Some(index) => self.select(index),
+                        None => false,
+                    },
+                    Key::Left | Key::Up => match nav_step(&self.items, self.selected, false) {
+                        Some(index) => self.select(index),
+                        None => false,
+                    },
+                    Key::Home => match self.items.iter().position(|item| !item.disabled) {
+                        Some(index) => self.select(index),
+                        None => false,
+                    },
+                    Key::End => match self.items.iter().rposition(|item| !item.disabled) {
+                        Some(index) => self.select(index),
+                        None => false,
+                    },
+                    _ => false,
+                }
+            }
+        }
+    };
+}
+
+nav_keyboard!(NavigationBar);
+nav_keyboard!(NavigationRail);
+
+impl NavigationDrawer {
+    /// Panah atas/bawah berpindah tujuan saat terbuka, Escape
+    /// menutup laci. Tertutup menolak semua tombol.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if !self.open {
+            return false;
+        }
+        match key {
+            Key::Escape => {
+                self.open = false;
+                true
+            }
+            Key::Down | Key::Right => match nav_step(&self.items, self.selected, true) {
+                Some(index) => self.select(index),
+                None => false,
+            },
+            Key::Up | Key::Left => match nav_step(&self.items, self.selected, false) {
+                Some(index) => self.select(index),
+                None => false,
+            },
+            Key::Home => match self.items.iter().position(|item| !item.disabled) {
+                Some(index) => self.select(index),
+                None => false,
+            },
+            Key::End => match self.items.iter().rposition(|item| !item.disabled) {
+                Some(index) => self.select(index),
+                None => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+impl SearchBar {
+    /// Escape mengosongkan kueri; Enter diterima sebagai kirim.
+    /// Nonaktif menolak.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if self.disabled {
+            return false;
+        }
+        match key {
+            Key::Escape => {
+                self.clear();
+                true
+            }
+            Key::Enter => true,
+            _ => false,
+        }
+    }
+}
+
+impl SearchView {
+    /// Escape menutup tampilan pencarian aktif; Down membuka
+    /// saran. Bilah nonaktif menolak.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if self.bar.disabled {
+            return false;
+        }
+        match key {
+            Key::Escape if self.active => {
+                self.deactivate();
+                true
+            }
+            Key::Down if !self.active => {
+                self.activate();
+                true
+            }
+            Key::Enter if self.active => true,
+            _ => false,
+        }
+    }
+}
+
+impl Dialog {
+    /// Enter mengonfirmasi, Escape membatalkan; tertutup menolak.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if !self.open {
+            return false;
+        }
+        match key {
+            Key::Enter => {
+                self.confirm();
+                true
+            }
+            Key::Escape => {
+                self.dismiss();
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl BottomSheet {
+    /// Escape menutup; panah atas/bawah mengatur fraksi tinggi
+    /// seperempat layar. Tertutup menolak.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if !self.open {
+            return false;
+        }
+        match key {
+            Key::Escape => {
+                self.dismiss();
+                true
+            }
+            Key::Up => {
+                self.set_fraction(self.expanded_fraction + 0.25);
+                true
+            }
+            Key::Down => {
+                self.set_fraction(self.expanded_fraction - 0.25);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Snackbar {
+    /// Escape (atau Enter pada aksi) menutup snackbar tampil.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if !self.visible {
+            return false;
+        }
+        match key {
+            Key::Escape => {
+                self.dismiss();
+                true
+            }
+            Key::Enter if self.action_label.is_some() => {
+                self.dismiss();
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl SnackbarHost {
+    /// Escape menutup snackbar yang tampil dan memajukan antrean.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if key != Key::Escape || self.current.is_none() {
+            return false;
+        }
+        self.dismiss_current();
+        true
+    }
+}
+
+impl DatePicker {
+    /// Panah kiri/kanan berpindah hari (melewati batas bulan),
+    /// atas/bawah seminggu, PageUp/PageDown sebulan, Home/End ke
+    /// awal/akhir bulan. Belum ada hari terpilih: panah memilih
+    /// tanggal 1 dulu.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        let day = self.selected_day.unwrap_or(1);
+        match key {
+            Key::Right => self.move_day(day, 1),
+            Key::Left => self.move_day(day, -1),
+            Key::Down => self.move_day(day, 7),
+            Key::Up => self.move_day(day, -7),
+            Key::PageDown => {
+                self.next_month();
+                if self.selected_day.is_none() {
+                    self.select_day(day.min(self.days_in_month()));
+                }
+                true
+            }
+            Key::PageUp => {
+                self.previous_month();
+                if self.selected_day.is_none() {
+                    self.select_day(day.min(self.days_in_month()));
+                }
+                true
+            }
+            Key::Home => self.select_day(1),
+            Key::End => self.select_day(self.days_in_month()),
+            _ => false,
+        }
+    }
+
+    fn move_day(&mut self, day: u32, delta: i32) -> bool {
+        let target = day as i32 + delta;
+        if target < 1 {
+            self.previous_month();
+            let last = self.days_in_month() as i32;
+            self.select_day((last + target).clamp(1, last) as u32)
+        } else if target > self.days_in_month() as i32 {
+            let overflow = target - self.days_in_month() as i32;
+            self.next_month();
+            self.select_day(overflow.clamp(1, self.days_in_month() as i32) as u32)
+        } else {
+            self.select_day(target as u32)
+        }
+    }
+}
+
+impl TimePicker {
+    /// Panah atas/bawah mengubah jam, kiri/kanan menit
+    /// (Shift tidak dibedakan: PageUp/PageDown melompat 15 menit).
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        match key {
+            Key::Up => {
+                self.add_minutes(60);
+                true
+            }
+            Key::Down => {
+                self.add_minutes(-60);
+                true
+            }
+            Key::Right => {
+                self.add_minutes(1);
+                true
+            }
+            Key::Left => {
+                self.add_minutes(-1);
+                true
+            }
+            Key::PageUp => {
+                self.add_minutes(15);
+                true
+            }
+            Key::PageDown => {
+                self.add_minutes(-15);
+                true
+            }
+            Key::Home => {
+                self.set_hour(0);
+                self.set_minute(0);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Carousel {
+    /// Panah kiri/kanan berpindah item, Home/End ke ujung.
+    /// Carousel kosong menolak.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if self.items.is_empty() {
+            return false;
+        }
+        match key {
+            Key::Right | Key::Down => {
+                self.next_item();
+                true
+            }
+            Key::Left | Key::Up => {
+                self.previous_item();
+                true
+            }
+            Key::Home => {
+                self.index = 0;
+                true
+            }
+            Key::End => {
+                self.index = self.items.len() - 1;
+                true
+            }
+            _ => false,
         }
     }
 }

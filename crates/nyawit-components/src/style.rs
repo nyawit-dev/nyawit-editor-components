@@ -88,8 +88,8 @@ use crate::collab::{
     GitStatusSummary, KeybindingDisplay, ParticipantAvatar, PromptInput, ToolCallCard,
 };
 use crate::editor_advanced::{
-    CompletionItem, CompletionPopup, DiagnosticSummary, FindReplaceBar, Gutter, HoverPopup,
-    InlineDiagnostics, Minimap,
+    CompletionItem, CompletionPopup, DiagnosticSummary, EditorChrome, EditorStatusBar,
+    FindReplaceBar, Gutter, HoverPopup, InlineDiagnostics, Minimap, StickyScroll,
 };
 use crate::general::{
     Accordion, Breadcrumb, Image, MarkdownPreview, Pagination, ProgressBar, RadioButton,
@@ -1378,6 +1378,8 @@ impl_component_view!(
     CompletionPopup,
     HoverPopup,
     FindReplaceBar,
+    StickyScroll,
+    EditorStatusBar,
     GitLogGraph,
     Select,
     NumberInput,
@@ -1388,6 +1390,20 @@ impl_component_view!(
     FabMenu,
     SideSheet,
 );
+
+impl ComponentView for EditorChrome {
+    /// Chrome tanpa area editor host (tab, breadcrumb, bilah cari,
+    /// status). Untuk chrome lengkap mengelilingi editor host,
+    /// pakai `EditorChrome::view(theme, editor)`; override
+    /// [`Styled`] di sini berlaku ke bagian chrome-nya.
+    fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        self.view_component(theme, iced::widget::Space::new().into())
+    }
+
+    fn base_font_size(&self, theme: &Theme) -> Option<f32> {
+        Some(self.base_style(theme, ComponentState::Enabled).font_size)
+    }
+}
 
 /// Pembungkus scale visual: layout, ukuran, dan pohon state persis
 /// isi di dalamnya, tetapi gambar akhir ditransformasikan dari
@@ -2082,6 +2098,24 @@ impl_component_style! {
             .with_font_size(13.0)
             .with_elevation(2.0)
             .with_border(Some(theme.border))
+    };
+    StickyScroll => |_this: &StickyScroll, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.current_line, theme.foreground)
+            .with_padding(Padding::symmetric(8.0, 3.0))
+            .with_font_size(12.0)
+            .with_border(Some(theme.border))
+    };
+    EditorStatusBar => |_this: &EditorStatusBar, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_padding(Padding::symmetric(12.0, 4.0))
+            .with_height(24.0)
+            .with_font_size(12.0)
+            .with_border(Some(theme.border))
+    };
+    EditorChrome => |_this: &EditorChrome, theme: &Theme, _state| {
+        ResolvedStyle::background(theme)
+            .with_padding(Padding::all(6.0))
+            .with_font_size(13.0)
     };
     Badge => |this: &Badge, theme: &Theme, _state| {
         ResolvedStyle::new(this.background(theme), Color::rgb(0xEB, 0xEA, 0xEA))

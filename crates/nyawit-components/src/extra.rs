@@ -29,9 +29,10 @@ use nyawit_editor_theme::{Color, Theme};
 
 use crate::general::{Key, Orientation, RadioGroup, SegmentedControl, Slider};
 use crate::native::{
-    accent_bg, faint, hover, iced_color, icon_glyph, muted, on_accent, raised, themed_text,
-    ComponentEvent,
+    accent_bg, context_font_size, context_text_color, context_text_color_for, faint, hover,
+    iced_color, icon_glyph, muted, on_accent, raised, render_context, themed_text, ComponentEvent,
 };
+use crate::style::ComponentState;
 use crate::{Button, Checkbox, DataTable, IconButton, List, Menu, TabBar, TextField, Toggle, Tone};
 
 // ---------------------------------------------------------------------------
@@ -59,6 +60,30 @@ pub enum AccessibleRole {
     Dialog,
     Group,
     ColorWell,
+    /// Teks statis yang dibacakan apa adanya.
+    Text,
+    /// Gambar dengan teks alternatif.
+    Image,
+    /// Indikator kemajuan tertentu/tak tentu.
+    ProgressBar,
+    /// Garis pemisah dekoratif/struktural.
+    Separator,
+    /// Pemberitahuan penting (banner, snackbar, callout galat).
+    Alert,
+    /// Keadaan ringkas yang berubah (status bar, lencana, diagnostik).
+    Status,
+    /// Pohon berkas/scope yang bisa dibuka-tutup.
+    Tree,
+    /// Batang gulir.
+    ScrollBar,
+    /// Navigasi utama (bar/rail/laci/breadcrumb).
+    Navigation,
+    /// Bilah alat berisi aksi.
+    Toolbar,
+    /// Kotak pencarian.
+    Search,
+    /// Dokumen/artikel yang dibaca (markdown, pesan agen).
+    Article,
 }
 
 /// Keterangan aksesibel satu komponen: label yang dibacakan, peran,
@@ -424,15 +449,22 @@ fn flat_style(
     border: Option<Color>,
 ) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
     let theme = theme.clone();
+    let context = render_context();
     move |_, status| {
         let background = match status {
             button::Status::Hovered => bg.blend(theme.foreground, 0.08),
             button::Status::Pressed => bg.blend(theme.foreground, 0.14),
             _ => bg,
         };
+        let state = match status {
+            button::Status::Hovered => ComponentState::Hover,
+            button::Status::Pressed => ComponentState::Pressed,
+            button::Status::Disabled => ComponentState::Disabled,
+            button::Status::Active => ComponentState::Enabled,
+        };
         button::Style {
             background: Some(Background::Color(iced_color(background))),
-            text_color: iced_color(fg),
+            text_color: iced_color(context_text_color_for(context, fg, state)),
             border: Border {
                 color: border.map_or(iced::Color::TRANSPARENT, iced_color),
                 width: if border.is_some() { 1.0 } else { 0.0 },
@@ -446,8 +478,8 @@ fn flat_style(
 
 fn bold<'a>(content: impl Into<String>, size: f32, color: Color) -> Element<'a, ComponentEvent> {
     text(content.into())
-        .size(size)
-        .color(iced_color(color))
+        .size(context_font_size(size))
+        .color(iced_color(context_text_color(color)))
         .font(iced::Font {
             weight: iced::font::Weight::Semibold,
             ..iced::Font::default()
@@ -865,7 +897,7 @@ impl Select {
                 };
                 let mark = if selected { "✓ " } else { "  " };
                 options.push(
-                    button(text(format!("{mark}{}", option.label)).size(12.5))
+                    button(text(format!("{mark}{}", option.label)).size(context_font_size(12.5)))
                         .padding([6.0, 10.0])
                         .width(Length::Fill)
                         .style(flat_style(theme, bg, option_fg, 6.0, None))
@@ -1155,7 +1187,7 @@ impl NumberInput {
         let step_button = |glyph: &str, delta: f64| {
             let next =
                 (parse_number(&self.text).unwrap_or(self.value) + delta).clamp(self.min, self.max);
-            button(text(glyph.to_string()).size(14.0))
+            button(text(glyph.to_string()).size(context_font_size(14.0)))
                 .padding([8.0, 10.0])
                 .style(flat_style(
                     theme,
@@ -2057,7 +2089,7 @@ impl SplitButton {
             .height(36.0)
             .style(flat_style(theme, bg, fg, 18.0, None))
             .on_press_maybe((!self.disabled).then(|| ComponentEvent::Pressed(id.clone())));
-        let chevron = button(text(if self.open { "▴" } else { "▾" }).size(12.0))
+        let chevron = button(text(if self.open { "▴" } else { "▾" }).size(context_font_size(12.0)))
             .padding([0.0, 10.0])
             .height(36.0)
             .style(flat_style(theme, bg, fg, 18.0, None))
@@ -2083,7 +2115,7 @@ impl SplitButton {
                     theme.foreground
                 };
                 items.push(
-                    button(text(action.label.clone()).size(12.5))
+                    button(text(action.label.clone()).size(context_font_size(12.5)))
                         .padding([6.0, 10.0])
                         .width(Length::Fill)
                         .style(flat_style(theme, item_bg, item_fg, 6.0, None))
@@ -2568,7 +2600,7 @@ impl SideSheet {
         header.push(Space::new().width(Length::Fill).into());
         if self.dismissible {
             header.push(
-                button(text("×").size(15.0))
+                button(text("×").size(context_font_size(15.0)))
                     .padding([0.0, 6.0])
                     .style(flat_style(
                         theme,

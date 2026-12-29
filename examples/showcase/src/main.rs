@@ -41,8 +41,9 @@ use nyawit_components::collab::{
     PresenceStatus,
 };
 use nyawit_components::editor_advanced::{
-    CompletionItem, CompletionKind, CompletionPopup, Diagnostic, FindReplaceBar, FoldMarker,
-    GitMarker, Gutter, HoverPopup, InlineDiagnostics, Minimap, Severity,
+    CompletionItem, CompletionKind, CompletionPopup, Diagnostic, EditorChrome, EditorStatusBar,
+    FindReplaceBar, FoldMarker, GitMarker, Gutter, HoverPopup, InlineDiagnostics, Minimap,
+    Severity, StickyScope, StickyScroll,
 };
 use nyawit_components::examples::{code_example_for, COMPONENT_EXAMPLES};
 use nyawit_components::extra::{
@@ -184,6 +185,8 @@ const GROUPS: &[(&str, &[&str])] = &[
             "CompletionPopup",
             "HoverPopup",
             "FindReplaceBar",
+            "EditorChrome",
+            "StickyScroll",
             "CodeEditor",
         ],
     ),
@@ -450,6 +453,8 @@ struct App {
     code_action_menu: CodeActionMenu,
     editor_inlay_hints: Vec<EditorInlayHint>,
     find_replace: FindReplaceBar,
+    editor_chrome: EditorChrome,
+    sticky_scroll: StickyScroll,
     editor: EditorState,
     editor_font_size: f32,
     editor_relative_numbers: bool,
@@ -804,6 +809,24 @@ impl App {
         find_replace.set_replacement("rimba");
         find_replace.search(SAMPLE_MAIN);
 
+        let mut chrome_tabs = TabBar::default();
+        chrome_tabs.add(Tab::new("main.rs"));
+        chrome_tabs.add(Tab::new("lib.rs"));
+        let editor_chrome = EditorChrome::new(
+            chrome_tabs,
+            Breadcrumb::from_labels(["nyawit", "src", "main.rs"]),
+            EditorStatusBar::new(4, 8, "Rust"),
+        );
+        let mut sticky_scroll = StickyScroll::new();
+        sticky_scroll.update(
+            &[
+                StickyScope::new(0, 40, "fn main()"),
+                StickyScope::new(2, 20, "if siap"),
+            ],
+            10,
+            4,
+        );
+
         let mut progress = ProgressBar::new(0.65);
         progress.label = Some("Mengunduh tema".into());
         progress.show_percent = true;
@@ -1041,6 +1064,8 @@ impl App {
             code_action_menu: CodeActionMenu::new(),
             editor_inlay_hints: demo_inlay_hints(SAMPLE_MAIN),
             find_replace,
+            editor_chrome,
+            sticky_scroll,
             editor,
             editor_font_size: 13.0,
             modal_open: false,
@@ -3472,6 +3497,18 @@ fn preview<'a>(name: &'static str, app: &'a App, theme: &Theme, pal: Pal) -> Ele
             col(children)
         }
         "FindReplaceBar" => map("FindReplaceBar", app.find_replace.view(theme)),
+        "EditorChrome" => col(vec![
+            map(
+                "EditorChrome",
+                app.editor_chrome
+                    .view_component(theme, app.labels[0].view(theme)),
+            ),
+            txt(app.editor_chrome.accessible_label(), 11.5, pal.muted),
+        ]),
+        "StickyScroll" => col(vec![
+            map("StickyScroll", app.sticky_scroll.view(theme)),
+            txt(app.sticky_scroll.accessible_label(), 11.5, pal.muted),
+        ]),
         "CodeEditor" => col(vec![
             txt("Editor sungguhan ada di panel kanan →", 12.5, pal.fg),
             txt(

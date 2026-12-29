@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use crate::general::Breadcrumb;
+use crate::general::{Breadcrumb, Key};
 use crate::native::{
     accent_bg, context_font_size, context_text_color, context_text_color_for, faint, hover,
     iced_color, muted, muted_text, raised, render_context, themed_text, ComponentEvent,
@@ -1946,6 +1946,127 @@ impl EditorChrome {
 }
 
 // ---------------------------------------------------------------------------
+// Keyboard permukaan editor: aplikasi meneruskan tombol ke
+// komponen yang sedang fokus; `true` berarti tombol ditangani.
+// ---------------------------------------------------------------------------
+
+impl Gutter {
+    /// Panah atas/bawah memindah baris kursor, PageUp/PageDown
+    /// sepuluh baris, Home/End ke awal/akhir dokumen.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if self.total_lines == 0 {
+            return false;
+        }
+        let last = self.total_lines - 1;
+        let current = self.current_line.unwrap_or(0);
+        let next = match key {
+            Key::Down => current.saturating_add(1).min(last),
+            Key::Up => current.saturating_sub(1),
+            Key::PageDown => current.saturating_add(10).min(last),
+            Key::PageUp => current.saturating_sub(10),
+            Key::Home => 0,
+            Key::End => last,
+            _ => return false,
+        };
+        self.set_current_line(Some(next));
+        true
+    }
+}
+
+impl Minimap {
+    /// Panah atas/bawah menggulir viewport sehalaman kecil,
+    /// PageUp/PageDown seviewport, Home/End ke ujung dokumen.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if self.total_lines == 0 {
+            return false;
+        }
+        let page = self.viewport_lines.max(1);
+        let step = (page / 4).max(1);
+        let max_start = self.total_lines.saturating_sub(page);
+        let next = match key {
+            Key::Down => self.viewport_start.saturating_add(step).min(max_start),
+            Key::Up => self.viewport_start.saturating_sub(step),
+            Key::PageDown => self.viewport_start.saturating_add(page).min(max_start),
+            Key::PageUp => self.viewport_start.saturating_sub(page),
+            Key::Home => 0,
+            Key::End => max_start,
+            _ => return false,
+        };
+        self.set_viewport(next, page);
+        true
+    }
+}
+
+impl CompletionPopup {
+    /// Panah atas/bawah memilih saran, Enter menerima saran
+    /// terpilih (popup tertutup), Escape menutup tanpa menerima.
+    /// Tertutup menolak semua tombol.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if !self.is_open() {
+            return false;
+        }
+        match key {
+            Key::Down => self.select_next().is_some(),
+            Key::Up => self.select_previous().is_some(),
+            Key::Enter => self.accept().is_some(),
+            Key::Escape => {
+                self.close();
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl HoverPopup {
+    /// Escape menyembunyikan hover yang tampil.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if key != Key::Escape || !self.is_open() {
+            return false;
+        }
+        self.hide();
+        true
+    }
+}
+
+impl FindReplaceBar {
+    /// Enter ke temuan berikutnya, panah atas/bawah temuan
+    /// sebelumnya/berikutnya, Escape menutup bilah. Tertutup
+    /// menolak semua tombol.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if !self.is_open() {
+            return false;
+        }
+        match key {
+            Key::Enter | Key::Down => {
+                self.next_match();
+                true
+            }
+            Key::Up => {
+                self.previous_match();
+                true
+            }
+            Key::Escape => {
+                self.close();
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl EditorChrome {
+    /// Escape menutup bilah cari yang terbuka; selain itu tombol
+    /// diteruskan ke bilah cari (bila terbuka) atau tab bar.
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if self.find.is_open() {
+            return self.find.handle_key(key);
+        }
+        self.tabs.handle_key(key)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Tampilan iced native
 // ---------------------------------------------------------------------------
 
@@ -2656,9 +2777,9 @@ impl StickyScroll {
                     row(vec![
                         muted_text((header.start_line + 1).to_string(), 11.0, theme),
                         text(header.label.clone())
-                            .size(12)
+                            .size(context_font_size(12.0))
                             .font(iced::Font::MONOSPACE)
-                            .color(iced_color(theme.foreground))
+                            .color(iced_color(context_text_color(theme.foreground)))
                             .into(),
                     ])
                     .spacing(8)

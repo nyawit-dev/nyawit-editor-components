@@ -481,6 +481,26 @@ impl<'a> CodeEditor<'a> {
         self
     }
 
+    /// Label aksesibel editor: bahasa, posisi kursor, jumlah
+    /// kursor, dan jumlah diagnostik. Crate ini tidak bergantung
+    /// pada katalog komponen, jadi labelnya teks siap baca;
+    /// aplikasi yang memakai `nyawit-components` bisa membungkusnya
+    /// menjadi `Semantics` sendiri.
+    pub fn accessibility_label(&self) -> String {
+        let position = self.state.cursor_position();
+        let cursors = self.state.selections().len();
+        let diagnostics = self.diagnostics.map_or(0, |items| items.len());
+        format!(
+            "CodeEditor {}, baris {} kolom {}, {} kursor, {} diagnostik, {} baris",
+            self.state.language_id().as_str(),
+            position.line + 1,
+            position.column + 1,
+            cursors,
+            diagnostics,
+            self.state.buffer().line_count(),
+        )
+    }
+
     /// Mengubah widget menjadi [`Element`] iced.
     pub fn view(self) -> Element<'a, CodeEditorEvent> {
         Element::new(self)
