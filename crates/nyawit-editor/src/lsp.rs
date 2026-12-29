@@ -25,7 +25,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
@@ -343,6 +343,23 @@ fn markup_text(value: &Value) -> Option<String> {
     }
 }
 
+/// Mengurai larik JSON secara ketat: field yang tidak ada berarti
+/// larik kosong, tetapi field yang ada dan bukan larik, atau satu
+/// saja entrinya rusak, menggagalkan seluruhnya. Untuk edit teks,
+/// parameter, dan sejenisnya, membuang entri rusak diam-diam
+/// mengubah makna sisanya (edit terapan sebagian, indeks parameter
+/// aktif bergeser, operasi berkas hilang).
+fn parse_array_strict<T>(
+    value: Option<&Value>,
+    parse: impl Fn(&Value) -> Option<T>,
+) -> Option<Vec<T>> {
+    match value {
+        None => Some(Vec::new()),
+        Some(Value::Array(items)) => items.iter().map(parse).collect(),
+        Some(_) => None,
+    }
+}
+
 /// Lokasi di dokumen lain (URI + range), misalnya tujuan label
 /// inlay hint yang bisa diklik.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -527,11 +544,7 @@ impl LspDocumentChange {
                 Some(Self::TextDocument {
                     uri: document.get("uri")?.as_str()?.to_owned(),
                     version: document.get("version").and_then(Value::as_i64),
-                    edits: value
-                        .get("edits")
-                        .and_then(Value::as_array)
-                        .map(|items| items.iter().filter_map(LspTextEdit::from_json).collect())
-                        .unwrap_or_default(),
+                    edits: parse_array_strict(value.get("edits"), LspTextEdit::from_json)?,
                 })
             }
         }
@@ -653,32 +666,25 @@ impl LspWorkspaceEdit {
     }
 
     fn from_json(value: &Value) -> Option<Self> {
+        if !value.is_object() {
+            return None;
+        }
         let mut changes = BTreeMap::new();
-        if let Some(map) = value.get("changes").and_then(Value::as_object) {
-            for (uri, edits) in map {
-                let edits = edits
-                    .as_array()
-                    .map(|items| items.iter().filter_map(LspTextEdit::from_json).collect())
-                    .unwrap_or_default();
+        if let Some(map) = value.get("changes") {
+            for (uri, edits) in map.as_object()? {
+                let edits = parse_array_strict(Some(edits), LspTextEdit::from_json)?;
                 changes.insert(uri.clone(), edits);
             }
         }
-        let document_changes = value
-            .get("documentChanges")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(LspDocumentChange::from_json)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let document_changes =
+            parse_array_strict(value.get("documentChanges"), LspDocumentChange::from_json)?;
         let mut change_annotations = BTreeMap::new();
-        if let Some(map) = value.get("changeAnnotations").and_then(Value::as_object) {
-            for (id, annotation) in map {
-                if let Some(annotation) = LspChangeAnnotation::from_json(annotation) {
-                    change_annotations.insert(id.clone(), annotation);
-                }
+        if let Some(map) = value.get("changeAnnotations") {
+            for (id, annotation) in map.as_object()? {
+                // Anotasi rusak tidak boleh hilang: kelompok yang
+                // perlu konfirmasi bisa terapan tanpa konfirmasi.
+                let annotation = LspChangeAnnotation::from_json(annotation)?;
+                change_annotations.insert(id.clone(), annotation);
             }
         }
         Some(Self {
@@ -887,8 +893,8 @@ impl LspInlayHint {
             Value::String(text) => vec![InlayHintLabelPart::new(text.clone())],
             Value::Array(parts) => parts
                 .iter()
-                .filter_map(InlayHintLabelPart::from_json)
-                .collect(),
+                .map(InlayHintLabelPart::from_json)
+                .collect::<Option<Vec<_>>>()?,
             _ => return None,
         };
         Some(Self {
@@ -898,11 +904,7 @@ impl LspInlayHint {
                 .get("kind")
                 .and_then(Value::as_u64)
                 .map(InlayHintKind::from_code),
-            text_edits: value
-                .get("textEdits")
-                .and_then(Value::as_array)
-                .map(|items| items.iter().filter_map(LspTextEdit::from_json).collect())
-                .unwrap_or_default(),
+            text_edits: parse_array_strict(value.get("textEdits"), LspTextEdit::from_json)?,
             tooltip: value.get("tooltip").and_then(markup_text),
             padding_left: value
                 .get("paddingLeft")
@@ -1017,8 +1019,8 @@ impl ParameterLabel {
         match value {
             Value::String(text) => Some(Self::Text(text.clone())),
             Value::Array(pair) if pair.len() == 2 => Some(Self::Offsets(
-                pair[0].as_u64()? as u32,
-                pair[1].as_u64()? as u32,
+                u32::try_from(pair[0].as_u64()?).ok()?,
+                u32::try_from(pair[1].as_u64()?).ok()?,
             )),
             _ => None,
         }
@@ -1069,16 +1071,10 @@ impl LspSignatureInformation {
         Some(Self {
             label: value.get("label")?.as_str()?.to_owned(),
             documentation: value.get("documentation").and_then(markup_text),
-            parameters: value
-                .get("parameters")
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(LspParameterInformation::from_json)
-                        .collect()
-                })
-                .unwrap_or_default(),
+            parameters: parse_array_strict(
+                value.get("parameters"),
+                LspParameterInformation::from_json,
+            )?,
             active_parameter: value
                 .get("activeParameter")
                 .and_then(Value::as_u64)
@@ -1179,12 +1175,10 @@ impl LspSignatureHelp {
 
     fn from_json(value: &Value) -> Option<Self> {
         Some(Self {
-            signatures: value
-                .get("signatures")?
-                .as_array()?
-                .iter()
-                .filter_map(LspSignatureInformation::from_json)
-                .collect(),
+            signatures: parse_array_strict(
+                value.get("signatures"),
+                LspSignatureInformation::from_json,
+            )?,
             active_signature: value
                 .get("activeSignature")
                 .and_then(Value::as_u64)
@@ -1387,8 +1381,14 @@ impl LspCodeAction {
                 .pointer("/disabled/reason")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
-            edit: value.get("edit").and_then(LspWorkspaceEdit::from_json),
-            command: value.get("command").and_then(LspCommand::from_json),
+            edit: match value.get("edit") {
+                None | Some(Value::Null) => None,
+                Some(edit) => Some(LspWorkspaceEdit::from_json(edit)?),
+            },
+            command: match value.get("command") {
+                None | Some(Value::Null) => None,
+                Some(command) => Some(LspCommand::from_json(command)?),
+            },
             data: value.get("data").cloned(),
         })
     }
@@ -1491,9 +1491,12 @@ pub fn read_message(reader: &mut impl BufRead) -> Result<Option<Value>, LspError
     let mut content_length: Option<usize> = None;
     loop {
         let mut line = String::new();
-        let read = reader.read_line(&mut line)?;
+        let read = reader.by_ref().take(64 * 1024 + 1).read_line(&mut line)?;
         if read == 0 {
             return Ok(None);
+        }
+        if line.len() > 64 * 1024 {
+            return Err(LspError::Protocol("header LSP terlalu panjang".to_owned()));
         }
         let line = line.trim_end_matches(['\r', '\n']);
         if line.is_empty() {
@@ -1501,14 +1504,24 @@ pub fn read_message(reader: &mut impl BufRead) -> Result<Option<Value>, LspError
         }
         if let Some((name, value)) = line.split_once(':') {
             if name.trim().eq_ignore_ascii_case("content-length") {
-                content_length = value.trim().parse().ok();
+                content_length = Some(value.trim().parse().map_err(|_| {
+                    LspError::Protocol("Content-Length LSP tidak valid".to_owned())
+                })?);
             }
         }
     }
     let length = content_length
         .ok_or_else(|| LspError::Protocol("header Content-Length hilang".to_owned()))?;
-    let mut body = vec![0_u8; length];
-    reader.read_exact(&mut body)?;
+    // Jangan pra-alokasi sebesar Content-Length dari server yang
+    // belum tentu jujur (usize::MAX dulu panik/abort); baca
+    // bertahap dan periksa panjang sebenarnya.
+    let mut body = Vec::new();
+    reader.take(length as u64).read_to_end(&mut body)?;
+    if body.len() != length {
+        return Err(LspError::Protocol(
+            "isi pesan LSP terpotong sebelum Content-Length terpenuhi".to_owned(),
+        ));
+    }
     let message =
         serde_json::from_slice(&body).map_err(|error| LspError::Protocol(error.to_string()))?;
     Ok(Some(message))
@@ -2064,11 +2077,14 @@ impl<T: LspTransport> LspClient<T> {
             "workspace/applyEdit" if request_id.is_some() => {
                 let edit = message
                     .pointer("/params/edit")
-                    .and_then(LspWorkspaceEdit::from_json)
-                    .unwrap_or_default();
-                let (applied, failure_reason) = match &mut self.apply_edit_handler {
-                    Some(handler) => (handler(&edit), None),
-                    None => (
+                    .and_then(LspWorkspaceEdit::from_json);
+                let (applied, failure_reason) = match (&mut self.apply_edit_handler, &edit) {
+                    (_, None) => (
+                        false,
+                        Some("edit workspace/applyEdit tidak berbentuk valid".to_owned()),
+                    ),
+                    (Some(handler), Some(edit)) => (handler(edit), None),
+                    (None, Some(_)) => (
                         false,
                         Some(
                             "aplikasi belum memasang penangan applyEdit \
@@ -2857,5 +2873,54 @@ mod tests {
         // Round-trip resolve mempertahankan data dan anotasi.
         let reparsed = LspCodeAction::from_json(&action.to_json()).expect("round-trip");
         assert_eq!(reparsed, action);
+    }
+
+    #[test]
+    fn json_rusak_tidak_dibuang_diam_diam() {
+        // Satu edit rusak menggagalkan seluruh workspace edit,
+        // bukan menerapkan sisanya sebagian.
+        assert!(LspWorkspaceEdit::from_json(&json!({
+            "changes": { "file:///a.rs": [
+                { "range": { "start": {"line":0,"character":0}, "end": {"line":0,"character":1} }, "newText": "x" },
+                { "range": { "start": {"line":0,"character":2}, "end": {"line":0,"character":3} } }
+            ]}
+        })).is_none());
+        // Operasi berkas rusak tidak hilang dari documentChanges.
+        assert!(LspWorkspaceEdit::from_json(&json!({
+            "documentChanges": [
+                { "kind": "create" },
+                { "textDocument": { "uri": "file:///a.rs", "version": null }, "edits": [] }
+            ]
+        }))
+        .is_none());
+        // Anotasi perlu-konfirmasi yang rusak tidak hilang.
+        assert!(LspWorkspaceEdit::from_json(&json!({
+            "changes": {},
+            "changeAnnotations": { "a": { "needsConfirmation": true } }
+        }))
+        .is_none());
+        // Parameter rusak tidak menggeser indeks parameter aktif.
+        assert!(LspSignatureHelp::from_json(&json!({
+            "signatures": [{ "label": "f(a, b)", "parameters": [{ "label": "a" }, { "documentation": "b" }] }]
+        })).is_none());
+        // Offset label raksasa tidak dipotong modulo 2^32.
+        assert!(LspSignatureHelp::from_json(&json!({
+            "signatures": [{ "label": "f(a)", "parameters": [{ "label": [4294967297_u64, 4294967298_u64] }] }]
+        })).is_none());
+        // Edit code action rusak menggagalkan action-nya.
+        assert!(LspCodeAction::from_json(&json!({
+            "title": "X",
+            "edit": { "changes": { "file:///a.rs": "bukan larik" } }
+        }))
+        .is_none());
+    }
+
+    #[test]
+    fn read_message_content_length_raksasa_tidak_pra_alokasi() {
+        let mut reader =
+            std::io::Cursor::new(b"Content-Length: 18446744073709551615\r\n\r\n{}".to_vec());
+        assert!(read_message(&mut reader).is_err());
+        let mut reader = std::io::Cursor::new(b"Content-Length: abc\r\n\r\n{}".to_vec());
+        assert!(read_message(&mut reader).is_err());
     }
 }

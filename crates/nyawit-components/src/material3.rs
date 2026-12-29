@@ -924,16 +924,17 @@ impl Carousel {
     }
     pub fn next_item(&mut self) -> usize {
         if !self.items.is_empty() {
-            self.index = (self.index + 1) % self.items.len();
+            self.index = (self.index % self.items.len() + 1) % self.items.len();
         }
         self.index
     }
     pub fn previous_item(&mut self) -> usize {
         if !self.items.is_empty() {
-            self.index = if self.index == 0 {
+            let index = self.index % self.items.len();
+            self.index = if index == 0 {
                 self.items.len() - 1
             } else {
-                self.index - 1
+                index - 1
             };
         }
         self.index

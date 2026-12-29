@@ -1958,7 +1958,7 @@ impl Gutter {
             return false;
         }
         let last = self.total_lines - 1;
-        let current = self.current_line.unwrap_or(0);
+        let current = self.current_line.unwrap_or(0).min(last);
         let next = match key {
             Key::Down => current.saturating_add(1).min(last),
             Key::Up => current.saturating_sub(1),
@@ -1983,11 +1983,12 @@ impl Minimap {
         let page = self.viewport_lines.max(1);
         let step = (page / 4).max(1);
         let max_start = self.total_lines.saturating_sub(page);
+        let start = self.viewport_start.min(max_start);
         let next = match key {
-            Key::Down => self.viewport_start.saturating_add(step).min(max_start),
-            Key::Up => self.viewport_start.saturating_sub(step),
-            Key::PageDown => self.viewport_start.saturating_add(page).min(max_start),
-            Key::PageUp => self.viewport_start.saturating_sub(page),
+            Key::Down => start.saturating_add(step).min(max_start),
+            Key::Up => start.saturating_sub(step),
+            Key::PageDown => start.saturating_add(page).min(max_start),
+            Key::PageUp => start.saturating_sub(page),
             Key::Home => 0,
             Key::End => max_start,
             _ => return false,

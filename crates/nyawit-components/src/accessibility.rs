@@ -35,6 +35,15 @@ use crate::{
     Tab, Tooltip, TreeNode,
 };
 
+fn percent_text(value: f32) -> String {
+    let value = if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    format!("{} persen", (value * 100.0).round())
+}
+
 fn label_or(label: &str, fallback: &str) -> String {
     if label.trim().is_empty() {
         fallback.to_string()
@@ -120,10 +129,7 @@ impl Accessible for TreeNode {
 impl Accessible for Scrollbar {
     fn semantics(&self) -> Semantics {
         Semantics::new(AccessibleRole::ScrollBar, "Scrollbar")
-            .with_value(format!(
-                "{} persen",
-                (self.position.clamp(0.0, 1.0) * 100.0).round()
-            ))
+            .with_value(percent_text(self.position))
             .with_disabled(!self.visible || !self.is_scrollable())
             .with_hint("panah dan PageUp/PageDown menggulir")
     }
@@ -240,7 +246,11 @@ impl Accessible for Pagination {
         Semantics::new(AccessibleRole::Navigation, "Pagination")
             .with_value(format!(
                 "halaman {} dari {}",
-                self.page.saturating_add(1),
+                if self.total_pages == 0 {
+                    0
+                } else {
+                    self.page.min(self.total_pages - 1) + 1
+                },
                 self.total_pages
             ))
             .with_disabled(self.disabled)
@@ -261,10 +271,7 @@ impl Accessible for Accordion {
 impl Accessible for Splitter {
     fn semantics(&self) -> Semantics {
         Semantics::new(AccessibleRole::Separator, "Splitter")
-            .with_value(format!(
-                "{} persen",
-                (self.ratio.clamp(0.0, 1.0) * 100.0).round()
-            ))
+            .with_value(percent_text(self.ratio))
             .with_disabled(self.disabled)
             .with_hint("panah menggeser pembagi")
     }

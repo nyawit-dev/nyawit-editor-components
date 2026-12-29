@@ -52,6 +52,12 @@ impl MinimapTexture {
         foreground: Color,
         resolve_color: impl Fn(&HighlightSpan) -> Color,
     ) -> Self {
+        // Urutan span dari pemanggil tidak dijamin; algoritma sapu
+        // di bawah mengandaikan terurut menurut awalnya. Span yang
+        // tidak terurut dulu menghasilkan warna yang salah diam-diam.
+        let mut highlights: Vec<&HighlightSpan> = highlights.iter().collect();
+        highlights.sort_by_key(|span| (span.range.start, span.range.end));
+        let highlights = highlights.as_slice();
         let mut lines: Vec<Vec<MinimapSegment>> = Vec::new();
         let mut max_column = 0_usize;
         let mut span_index = 0_usize;
@@ -88,7 +94,7 @@ impl MinimapTexture {
                     .iter()
                     .take_while(|span| span.range.start <= offset)
                     .find(|span| offset < span.range.end)
-                    .map_or(foreground, &resolve_color);
+                    .map_or(foreground, |span| resolve_color(span));
                 match open {
                     Some(mut segment) if segment.color == color && segment.end_column == column => {
                         segment.end_column = segment.end_column.max(column + cells);
@@ -258,6 +264,28 @@ mod tests {
         // Indentasi terbaca sebagai awal segmen yang menjorok.
         assert_eq!(texture.line_segments(2)[0].start_column, 2);
         assert_eq!(texture.line_count(), 3);
+    }
+
+    #[test]
+    fn span_tidak_terurut_tetap_benar() {
+        let highlights = vec![
+            HighlightSpan::new(3..7, TokenKind::String),
+            HighlightSpan::new(0..2, TokenKind::Keyword),
+        ];
+        let texture = MinimapTexture::build(
+            "fn \"hi\"",
+            1,
+            &highlights,
+            Color::rgb(200, 200, 200),
+            |span| match span.kind {
+                TokenKind::Keyword => Color::rgb(255, 0, 0),
+                TokenKind::String => Color::rgb(0, 255, 0),
+                _ => Color::rgb(0, 0, 255),
+            },
+        );
+        let first = texture.line_segments(0);
+        assert_eq!(first[0].color, Color::rgb(255, 0, 0));
+        assert_eq!(first[1].color, Color::rgb(0, 255, 0));
     }
 
     #[test]

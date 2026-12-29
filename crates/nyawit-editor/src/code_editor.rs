@@ -646,8 +646,8 @@ pub fn ensure_visible_scroll(scroll_line: usize, cursor_line: usize, visible_row
     let visible_rows = visible_rows.max(1);
     if cursor_line < scroll_line {
         cursor_line
-    } else if cursor_line >= scroll_line + visible_rows {
-        cursor_line + 1 - visible_rows
+    } else if cursor_line >= scroll_line.saturating_add(visible_rows) {
+        cursor_line.saturating_add(1).saturating_sub(visible_rows)
     } else {
         scroll_line
     }
@@ -1050,6 +1050,10 @@ impl Focusable for Internal {
         self.focused = false;
         self.dragging = None;
         self.scrollbar_dragging = false;
+        // Urutan chord yang menunggu tidak boleh hidup lagi saat
+        // editor fokus kembali entah kapan.
+        self.pending_chord.clear();
+        self.last_click = None;
     }
 }
 
@@ -1187,6 +1191,21 @@ enum WordClass {
     Bracket,
     Quote,
     Punct,
+    Emoji,
+}
+
+/// Karakter dasar emoji/piktograf beserta penggabungnya (ZWJ,
+/// pemilih variasi, pengubah warna kulit): satu rangkaian emoji
+/// gabungan seperti keluarga ZWJ dipilih utuh saat klik ganda,
+/// bukan terbelah di ZWJ-nya yang berkelas kata.
+fn is_emoji_char(ch: char) -> bool {
+    matches!(ch as u32,
+        0x200D
+        | 0xFE0F
+        | 0x203C | 0x2049 | 0x3030 | 0x303D | 0x3297 | 0x3299
+        | 0x2300..=0x23FF
+        | 0x2600..=0x27BF
+        | 0x1F000..=0x1FAFF)
 }
 
 /// Benar bila `ch` bagian dari kata: huruf/angka Unicode,
@@ -1200,7 +1219,9 @@ pub(crate) fn is_word_char(ch: char) -> bool {
 }
 
 fn word_class_of(ch: char) -> WordClass {
-    if is_word_char(ch) {
+    if is_emoji_char(ch) {
+        WordClass::Emoji
+    } else if is_word_char(ch) {
         WordClass::Word
     } else if ch == ' ' || ch == '\t' {
         WordClass::Space
@@ -1295,11 +1316,17 @@ fn numeric_token_at(text: &str, offset: usize, allow_end: bool) -> Option<(usize
     let is_digit = |index: usize| bytes.get(index).is_some_and(u8::is_ascii_digit);
     let mut index = window_start;
     while index < window_end {
-        if !is_digit(index) {
+        // Angka diawali titik desimal (".5") adalah token utuh,
+        // termasuk saat titiknya yang diklik.
+        let leading_dot = bytes.get(index) == Some(&b'.') && is_digit(index + 1);
+        if !is_digit(index) && !leading_dot {
             index += 1;
             continue;
         }
         let token_start = index;
+        if leading_dot {
+            index += 1;
+        }
         while is_digit(index) || bytes.get(index) == Some(&b'_') {
             index += 1;
         }
@@ -1347,6 +1374,8 @@ pub fn word_range_at(text: &str, offset: usize) -> (usize, usize) {
     let class = match (before, after) {
         (_, Some(ch)) if word_class_of(ch) == WordClass::Word => WordClass::Word,
         (Some(ch), _) if word_class_of(ch) == WordClass::Word => WordClass::Word,
+        (_, Some(ch)) if word_class_of(ch) == WordClass::Emoji => WordClass::Emoji,
+        (Some(ch), _) if word_class_of(ch) == WordClass::Emoji => WordClass::Emoji,
         (_, Some(ch)) if ch != '\n' && ch != '\r' => word_class_of(ch),
         (Some(ch), _) if ch != '\n' && ch != '\r' => word_class_of(ch),
         _ => return (offset, offset),
@@ -3060,6 +3089,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
             }
             Event::Window(iced::window::Event::Unfocused) => {
                 internal.window_focused = false;
+                internal.pending_chord.clear();
                 internal.dragging = None;
                 internal.scrollbar_dragging = false;
             }
@@ -3893,17 +3923,23 @@ impl CodeEditor<'_> {
                     return;
                 }
                 ChordResolution::None => {
-                    if internal.pending_chord.len() == 1 {
-                        // Urutan gagal: tombol pertama yang punya
-                        // ikatan tunggal tetap dijalankan, lalu
-                        // tombol ini diproses normal di bawah.
-                        let first = internal.pending_chord[0];
-                        internal.pending_chord.clear();
-                        if let Some(action) = self.keymap.binding_for(first).cloned() {
-                            self.publish_keymap_action(internal, bounds, action, shell);
-                        }
-                    } else {
-                        internal.pending_chord.clear();
+                    // Urutan gagal: urutan menunggu yang sendirinya
+                    // lengkap (awalan urutan lebih panjang yang
+                    // gagal) atau tombol pertama berikatan tunggal
+                    // tetap dijalankan, lalu tombol ini diproses
+                    // normal di bawah.
+                    let pending = std::mem::take(&mut internal.pending_chord);
+                    let fallback = self
+                        .keymap
+                        .binding_for_chord(&pending)
+                        .cloned()
+                        .or_else(|| {
+                            (pending.len() == 1)
+                                .then(|| self.keymap.binding_for(pending[0]).cloned())
+                                .flatten()
+                        });
+                    if let Some(action) = fallback {
+                        self.publish_keymap_action(internal, bounds, action, shell);
                     }
                 }
             }
@@ -4371,6 +4407,26 @@ mod tests {
         let dot = text.rfind('.').unwrap();
         let (s, e) = word_range_clicked(text, dot, dot);
         assert_eq!(&text[s..e], ".");
+    }
+
+    #[test]
+    fn batas_kata_emoji_zwj_dan_angka_titik_awal() {
+        // Rangkaian emoji ZWJ dipilih utuh, tidak terbelah di ZWJ.
+        let text = "a 👨\u{200d}👩\u{200d}👧 b";
+        let at = text.find('👨').unwrap();
+        let (s, e) = word_range_clicked(text, at, at);
+        assert_eq!(&text[s..e], "👨\u{200d}👩\u{200d}👧");
+        let (s, e) = word_range_at(text, e);
+        assert_eq!(&text[s..e], "👨\u{200d}👩\u{200d}👧");
+        // Pengubah warna kulit menempel pada emoji dasarnya.
+        let text = "👍🏽 ok";
+        let (s, e) = word_range_clicked(text, 0, 0);
+        assert_eq!(&text[s..e], "👍🏽");
+        // Titik awal angka desimal bagian tokennya.
+        let text = "x = .5;";
+        let dot = text.find('.').unwrap();
+        let (s, e) = word_range_clicked(text, dot, dot);
+        assert_eq!(&text[s..e], ".5");
     }
 
     #[test]

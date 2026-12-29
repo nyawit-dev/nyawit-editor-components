@@ -760,7 +760,7 @@ impl List {
             return None;
         }
         let mut index = match self.highlighted {
-            Some(current) => current as isize,
+            Some(current) => (current % len) as isize,
             None if delta > 0 => -1,
             None => len as isize,
         };

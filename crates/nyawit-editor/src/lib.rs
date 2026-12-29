@@ -858,6 +858,9 @@ impl EditorState {
     /// Mengubah offset byte dokumen menjadi posisi LSP (satuan
     /// UTF-16).
     pub fn byte_to_lsp_position(&self, offset: usize) -> LspPosition {
+        // Offset di tengah karakter multibyte dijepit ke awal
+        // karakternya; dulu slice gagal dan kolomnya menjadi 0.
+        let offset = self.buffer.snap_char_boundary(offset);
         let position = self.buffer.byte_to_position(offset);
         let line_start = self
             .buffer
@@ -2679,6 +2682,22 @@ impl Keymap {
         None
     }
 
+    /// Action urutan tombol lengkap `keys`, bila terikat persis
+    /// (termasuk padanan Ctrl untuk Meta).
+    pub fn binding_for_chord(&self, keys: &[KeyEvent]) -> Option<&Action> {
+        if let Some(binding) = self.chords.iter().find(|binding| binding.keys == keys) {
+            return Some(&binding.action);
+        }
+        let normalized: Vec<KeyEvent> = keys
+            .iter()
+            .map(|event| Self::secondary_equivalent(*event).unwrap_or(*event))
+            .collect();
+        self.chords
+            .iter()
+            .find(|binding| binding.keys == normalized)
+            .map(|binding| &binding.action)
+    }
+
     /// Mencocokkan `key` sebagai lanjutan urutan `pending`
     /// (tombol urutan yang sudah ditekan sebelumnya, kosong bila
     /// belum ada). Ikatan Meta dicocokkan juga lewat padanan
@@ -2690,24 +2709,23 @@ impl Keymap {
             .iter()
             .map(|event| Self::secondary_equivalent(*event).unwrap_or(*event))
             .collect();
-        for candidate in [&sequence, &normalized] {
-            if let Some(binding) = self
-                .chords
-                .iter()
-                .find(|binding| &binding.keys == candidate)
-            {
-                return ChordResolution::Action(binding.action.clone());
-            }
-        }
         let is_prefix = self.chords.iter().any(|binding| {
             binding.keys.len() > sequence.len()
                 && (binding.keys[..sequence.len()] == sequence[..]
                     || binding.keys[..normalized.len()] == normalized[..])
         });
+        // Urutan yang lengkap tetapi juga awalan urutan yang lebih
+        // panjang harus menunggu tombol berikutnya; dulu urutan
+        // pendek selalu menang dan yang panjang tidak terjangkau.
+        // Bila tombol berikutnya menggagalkan urutan panjang,
+        // pemanggil menjalankan urutan pendek ini lewat
+        // [`Keymap::binding_for_chord`].
         if is_prefix {
-            ChordResolution::Pending
-        } else {
-            ChordResolution::None
+            return ChordResolution::Pending;
+        }
+        match self.binding_for_chord(&sequence) {
+            Some(action) => ChordResolution::Action(action.clone()),
+            None => ChordResolution::None,
         }
     }
 }
@@ -3392,6 +3410,25 @@ mod tests {
             keymap.resolve_chord(&[], chord[0]),
             ChordResolution::Pending
         );
+        // Urutan yang juga awalan urutan lebih panjang menunggu;
+        // yang panjang tetap terjangkau dan yang pendek tersedia
+        // sebagai fallback bila urutan panjang gagal.
+        let mut ambigu = Keymap::empty();
+        let a = KeyEvent::new(KeyCode::Char('k'), Modifiers::CTRL);
+        let b = KeyEvent::new(KeyCode::Char('0'), Modifiers::CTRL);
+        let c = KeyEvent::new(KeyCode::Char('j'), Modifiers::CTRL);
+        ambigu.bind_chord(vec![a, b], Action::FoldAll);
+        ambigu.bind_chord(vec![a, b, c], Action::UnfoldAll);
+        assert_eq!(ambigu.resolve_chord(&[a], b), ChordResolution::Pending);
+        assert_eq!(
+            ambigu.resolve_chord(&[a, b], c),
+            ChordResolution::Action(Action::UnfoldAll)
+        );
+        assert_eq!(ambigu.binding_for_chord(&[a, b]), Some(&Action::FoldAll));
+        // Posisi LSP dari offset tengah emoji dijepit ke awalnya.
+        let state = editor("a🌴b");
+        assert_eq!(state.byte_to_lsp_position(3), LspPosition::new(0, 1));
+        assert_eq!(state.byte_to_lsp_position(5), LspPosition::new(0, 3));
         // Keymap kosong tidak mengikat apa pun selain karakter.
         let empty = Keymap::empty();
         assert_eq!(empty.resolve(KeyEvent::plain(KeyCode::Left)), None);

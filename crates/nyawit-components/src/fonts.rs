@@ -29,7 +29,7 @@
 
 use iced::font::{Family, Style, Weight};
 use iced::Font;
-use nyawit_editor_theme::fonts::{bundled_font_bytes, bundled_fonts_available};
+use nyawit_editor_theme::fonts::bundled_font_bytes;
 use nyawit_editor_theme::{FontChoice, Theme};
 
 pub use nyawit_editor_theme::fonts::{
@@ -39,7 +39,16 @@ pub use nyawit_editor_theme::fonts::{
 /// Apakah tema ini benar-benar akan memakai font terbundel:
 /// pilihannya terbundel **dan** berkas resminya ada.
 pub fn uses_bundled_fonts(theme: &Theme) -> bool {
-    theme.font_choice.is_bundled() && bundled_fonts_available()
+    theme.font_choice.is_bundled() && family_available(INTER_FAMILY)
+}
+
+/// Apakah famili terbundel ini benar-benar ada berkasnya. Ketersediaan
+/// dinilai per famili: Inter yang ada tetap dipakai walau berkas
+/// JetBrains Mono belum ditaruh, dan sebaliknya.
+fn family_available(family: &str) -> bool {
+    BUNDLED_FONTS
+        .iter()
+        .any(|font| font.family == family && font.is_available())
 }
 
 /// Byte font yang harus didaftarkan untuk tema ini saat boot
@@ -76,7 +85,7 @@ pub fn ui_font(theme: &Theme) -> Font {
 pub fn ui_font_styled(theme: &Theme, weight: Weight, style: Style) -> Font {
     Font {
         family: match theme.font_choice.ui_family() {
-            Some(name) if bundled_fonts_available() => Family::Name(name),
+            Some(name) if family_available(name) => Family::Name(name),
             _ => Family::SansSerif,
         },
         weight,
@@ -95,7 +104,7 @@ pub fn mono_font(theme: &Theme) -> Font {
 pub fn mono_font_styled(theme: &Theme, weight: Weight, style: Style) -> Font {
     Font {
         family: match theme.font_choice.mono_family() {
-            Some(name) if bundled_fonts_available() => Family::Name(name),
+            Some(name) if family_available(name) => Family::Name(name),
             _ => Family::Monospace,
         },
         weight,
@@ -113,6 +122,7 @@ pub fn font_choice(theme: &Theme) -> FontChoice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nyawit_editor_theme::fonts::bundled_fonts_available;
 
     #[test]
     fn font_sistem_tidak_mendaftarkan_byte() {

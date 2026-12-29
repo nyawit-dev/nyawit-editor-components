@@ -466,15 +466,60 @@ pub struct StickyScope {
 /// dari penyarangan wilayah, label diambil dari teks baris kepala.
 pub fn sticky_scopes(text: &str, folds: &[FoldRange]) -> Vec<StickyScope> {
     let lines: Vec<&str> = text.lines().collect();
+    // Kedalaman satu wilayah = jumlah wilayah lain yang mulai
+    // lebih dulu dan berakhir sesudahnya. Dihitung menyapu wilayah
+    // menurut baris awal dengan pohon Fenwick atas baris akhir
+    // wilayah yang sudah lewat: O(F log F). Cara lama membandingkan
+    // semua pasangan wilayah, O(F^2) per gambar — pada dokumen
+    // besar dengan ribuan wilayah itu ratusan milidetik per frame.
+    let mut ends: Vec<usize> = folds.iter().map(|fold| fold.end_line).collect();
+    ends.sort_unstable();
+    ends.dedup();
+    let mut bit = vec![0_usize; ends.len() + 1];
+    let bit_add = |bit: &mut [usize], mut index: usize| {
+        index += 1;
+        while index < bit.len() {
+            bit[index] += 1;
+            index += index & index.wrapping_neg();
+        }
+    };
+    // Jumlah wilayah terdaftar dengan end_line < `end`.
+    let bit_below = |bit: &[usize], end: usize| -> usize {
+        let mut index = ends.partition_point(|candidate| *candidate < end);
+        let mut sum = 0_usize;
+        while index > 0 {
+            sum += bit[index];
+            index -= index & index.wrapping_neg();
+        }
+        sum
+    };
+    let mut order: Vec<usize> = (0..folds.len()).collect();
+    order.sort_by_key(|index| folds[*index].start_line);
+    let mut depths = vec![0_usize; folds.len()];
+    let mut registered = 0_usize;
+    let mut cursor = 0_usize;
+    while cursor < order.len() {
+        let start_line = folds[order[cursor]].start_line;
+        let mut group_end = cursor;
+        while group_end < order.len() && folds[order[group_end]].start_line == start_line {
+            group_end += 1;
+        }
+        // Wilayah yang mulai di baris yang sama tidak saling
+        // menaungi: nilai kedalaman grup ini sebelum mendaftarkannya.
+        for index in &order[cursor..group_end] {
+            depths[*index] = registered - bit_below(&bit, folds[*index].end_line);
+        }
+        for index in &order[cursor..group_end] {
+            let position = ends.binary_search(&folds[*index].end_line).unwrap_or(0);
+            bit_add(&mut bit, position);
+            registered += 1;
+        }
+        cursor = group_end;
+    }
     let mut scopes: Vec<StickyScope> = folds
         .iter()
-        .map(|fold| {
-            let depth = folds
-                .iter()
-                .filter(|other| {
-                    other.start_line < fold.start_line && fold.end_line <= other.end_line
-                })
-                .count();
+        .enumerate()
+        .map(|(index, fold)| {
             let label = lines
                 .get(fold.start_line)
                 .map(|line| line.trim())
@@ -488,7 +533,7 @@ pub fn sticky_scopes(text: &str, folds: &[FoldRange]) -> Vec<StickyScope> {
             StickyScope {
                 start_line: fold.start_line,
                 end_line: fold.end_line,
-                depth,
+                depth: depths[index],
                 label,
             }
         })
@@ -591,6 +636,30 @@ mod tests {
         assert!(guides.iter().any(|guide| guide.line == 2 && guide.active));
         assert!(!guides.iter().any(|guide| guide.line == 0));
     }
+    #[test]
+    fn sticky_scopes_banyak_wilayah_kedalaman_benar() {
+        // 5000 wilayah bersarang tidak; wilayah sejajar kedalaman 0,
+        // dan satu wilayah luar menaungi semuanya.
+        let mut text = String::from("luar {\n");
+        let mut folds = vec![FoldRange {
+            start_line: 0,
+            end_line: 10_001,
+            kind: FoldKind::Bracket,
+        }];
+        for i in 0..5000 {
+            text.push_str(&format!("fn f{i}() {{\n}}\n"));
+            folds.push(FoldRange {
+                start_line: 1 + i * 2,
+                end_line: 2 + i * 2,
+                kind: FoldKind::Bracket,
+            });
+        }
+        let scopes = sticky_scopes(&text, &folds);
+        assert_eq!(scopes.len(), 5001);
+        assert_eq!(scopes[0].depth, 0);
+        assert!(scopes[1..].iter().all(|scope| scope.depth == 1));
+    }
+
     #[test]
     fn sticky_scroll_memilih_kepala_scope_yang_benar() {
         let text = "impl Mesin {\n    fn jalan(&self) {\n        if siap {\n            mulai();\n        }\n    }\n    fn berhenti(&self) {\n        diam();\n    }\n}";

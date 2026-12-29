@@ -235,8 +235,9 @@ impl FocusOrder {
             return None;
         }
         self.current = Some(match self.current {
-            Some(index) => (index + 1) % self.ids.len(),
-            None => 0,
+            // Indeks bisa basi bila ids menyusut lewat field publik.
+            Some(index) if index < self.ids.len() => (index + 1) % self.ids.len(),
+            _ => 0,
         });
         self.focused_id()
     }
@@ -248,8 +249,8 @@ impl FocusOrder {
             return None;
         }
         self.current = Some(match self.current {
-            Some(0) | None => self.ids.len() - 1,
-            Some(index) => index - 1,
+            Some(index) if index > 0 && index < self.ids.len() => index - 1,
+            _ => self.ids.len() - 1,
         });
         self.focused_id()
     }
@@ -366,10 +367,18 @@ impl VirtualWindow {
 
     /// Jendela untuk seluruh data (tanpa virtualisasi).
     pub fn all(total: usize, row_height: f32) -> Self {
+        // Samakan sanitasi tinggi baris dengan `new`: row_height
+        // tak hingga/NaN dulu membuat viewport ikut tak hingga lalu
+        // jatuh ke satu baris saja.
+        let row_height = if row_height.is_finite() && row_height > 0.0 {
+            row_height
+        } else {
+            1.0
+        };
         Self::new(
             total,
             row_height,
-            total as f32 * row_height.max(1.0),
+            (total as f32 * row_height).min(f32::MAX),
             0.0,
             0,
         )
@@ -573,6 +582,18 @@ fn event_id(label: &str, fallback: &str) -> String {
 }
 
 fn clamp_f32(value: f32, min: f32, max: f32) -> f32 {
+    // Batas NaN membuat f32::clamp panik; ganti batas NaN dengan
+    // batas lawannya (atau 0 bila keduanya NaN).
+    let min = if min.is_nan() {
+        if max.is_nan() {
+            0.0
+        } else {
+            max
+        }
+    } else {
+        min
+    };
+    let max = if max.is_nan() { min } else { max };
     let (min, max) = if min <= max { (min, max) } else { (max, min) };
     if value.is_nan() {
         min
@@ -581,12 +602,59 @@ fn clamp_f32(value: f32, min: f32, max: f32) -> f32 {
     }
 }
 
+/// Pasangan batas f64 yang aman dijepit: NaN diganti batas lawannya
+/// (atau 0), urutan terbalik ditukar. Tak hingga dipertahankan;
+/// pemakai menjaga aritmetikanya sendiri.
+fn sanitize_bounds_f64(min: f64, max: f64) -> (f64, f64) {
+    let min = if min.is_nan() {
+        if max.is_nan() {
+            0.0
+        } else {
+            max
+        }
+    } else {
+        min
+    };
+    let max = if max.is_nan() { min } else { max };
+    if min <= max {
+        (min, max)
+    } else {
+        (max, min)
+    }
+}
+
+/// Pasangan batas f32 yang aman dijepit, seperti
+/// [`sanitize_bounds_f64`].
+fn sanitize_bounds_f32(min: f32, max: f32) -> (f32, f32) {
+    let min = if min.is_nan() {
+        if max.is_nan() {
+            0.0
+        } else {
+            max
+        }
+    } else {
+        min
+    };
+    let max = if max.is_nan() { min } else { max };
+    if min <= max {
+        (min, max)
+    } else {
+        (max, min)
+    }
+}
+
 fn format_f32(value: f32) -> String {
     if value.fract() == 0.0 && value.abs() < 1_000_000.0 {
         format!("{}", value as i64)
     } else {
         let text = format!("{value:.2}");
-        text.trim_end_matches('0').trim_end_matches('.').to_string()
+        let text = text.trim_end_matches('0').trim_end_matches('.').to_string();
+        // Nilai kecil (mis. 0.001) tidak boleh tampil sebagai "0".
+        if text.parse::<f32>().is_ok_and(|parsed| parsed == value) {
+            text
+        } else {
+            format!("{value}")
+        }
     }
 }
 
@@ -723,7 +791,7 @@ impl Select {
             return None;
         }
         let mut index = match self.highlighted {
-            Some(current) => current as isize,
+            Some(current) => (current % len) as isize,
             None if delta > 0 => -1,
             None => len as isize,
         };
@@ -956,50 +1024,95 @@ impl Accessible for Select {
 /// dan notasi ilmiah `1e3`. Mengembalikan `None` untuk teks kosong,
 /// huruf, `inf`/`nan`, atau pemisah yang tidak masuk akal.
 pub fn parse_number(text: &str) -> Option<f64> {
-    let cleaned: String = text.trim().chars().filter(|c| !c.is_whitespace()).collect();
-    if cleaned.is_empty() {
+    let cleaned = text.trim();
+    if cleaned.is_empty() || cleaned.chars().any(char::is_whitespace) {
+        // Spasi di tengah tidak digabung diam-diam: "1 2" bukan 12.
         return None;
     }
     let lower = cleaned.to_ascii_lowercase();
     if lower.contains("inf") || lower.contains("nan") {
         return None;
     }
-    // Notasi ilmiah diteruskan apa adanya sesudah koma desimal
-    // dinormalkan menjadi titik.
-    if lower.contains('e') {
-        let normalized = cleaned.replace(',', ".");
-        return normalized.parse::<f64>().ok().filter(|v| v.is_finite());
+    // Notasi ilmiah: mantissa divalidasi seperti angka biasa,
+    // eksponen harus bilangan bulat bertanda opsional.
+    if let Some(e_index) = lower.find('e') {
+        let (mantissa, exponent) = cleaned.split_at(e_index);
+        let exponent = &exponent[1..];
+        let exponent_digits = exponent.strip_prefix(['-', '+']).unwrap_or(exponent);
+        if exponent_digits.is_empty() || !exponent_digits.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let mantissa = parse_plain_number(mantissa)?;
+        return format!("{mantissa}e{exponent}")
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite());
     }
-    let sign_len = usize::from(cleaned.starts_with(['-', '+']));
-    let body = &cleaned[sign_len..];
+    parse_plain_number(cleaned)
+}
+
+/// Angka tanpa eksponen dengan pemisah ribuan/desimal Indonesia
+/// atau Inggris. Grup ribuan harus benar-benar berkelompok tiga
+/// digit: "1.250.000" sah, "1..2", "12,34,56", dan "1.2.3" tidak.
+fn parse_plain_number(text: &str) -> Option<f64> {
+    let sign_len = usize::from(text.starts_with(['-', '+']));
+    let body = &text[sign_len..];
     if body.is_empty()
         || !body
             .chars()
             .all(|c| c.is_ascii_digit() || c == '.' || c == ',')
         || !body.chars().any(|c| c.is_ascii_digit())
+        || body.contains("..")
+        || body.contains(",,")
+        || body.contains(".,")
+        || body.contains(",.")
     {
         return None;
     }
     let dots = body.matches('.').count();
     let commas = body.matches(',').count();
     let normalized = if dots > 0 && commas > 0 {
-        // Pemisah terakhir adalah pemisah desimal.
-        if body.rfind(',') > body.rfind('.') {
-            body.replace('.', "").replace(',', ".")
+        // Pemisah terakhir adalah pemisah desimal; yang lain harus
+        // mengelompokkan bagian bulat per tiga digit.
+        let (decimal, thousand) = if body.rfind(',') > body.rfind('.') {
+            (',', '.')
         } else {
-            body.replace(',', "")
+            ('.', ',')
+        };
+        let (integer, fraction) = body.rsplit_once(decimal)?;
+        if fraction.is_empty()
+            || !fraction.chars().all(|c| c.is_ascii_digit())
+            || !valid_thousand_groups(integer, thousand)
+        {
+            return None;
         }
+        format!("{}.{}", integer.replace(thousand, ""), fraction)
+    } else if commas > 1 || dots > 1 {
+        let thousand = if commas > 1 { ',' } else { '.' };
+        if !valid_thousand_groups(body, thousand) {
+            return None;
+        }
+        body.replace(thousand, "")
     } else if commas == 1 {
         body.replace(',', ".")
-    } else if commas > 1 {
-        body.replace(',', "")
-    } else if dots > 1 {
-        body.replace('.', "")
     } else {
         body.to_string()
     };
-    let signed = format!("{}{}", &cleaned[..sign_len], normalized);
+    let signed = format!("{}{}", &text[..sign_len], normalized);
     signed.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// Apakah `integer` adalah grup ribuan sah dengan pemisah
+/// `thousand`: grup pertama 1-3 digit, grup berikutnya tepat 3.
+fn valid_thousand_groups(integer: &str, thousand: char) -> bool {
+    let mut groups = integer.split(thousand);
+    let Some(first) = groups.next() else {
+        return false;
+    };
+    if first.is_empty() || first.len() > 3 || !first.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    groups.all(|group| group.len() == 3 && group.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Kolom masukan angka dengan tombol naik/turun, rentang, dan langkah.
@@ -1023,7 +1136,7 @@ pub struct NumberInput {
 
 impl NumberInput {
     pub fn new(label: impl Into<String>, value: f64, min: f64, max: f64) -> Self {
-        let (min, max) = if min <= max { (min, max) } else { (max, min) };
+        let (min, max) = sanitize_bounds_f64(min, max);
         let mut input = Self {
             label: label.into(),
             value: min,
@@ -1051,16 +1164,44 @@ impl NumberInput {
     }
 
     fn snap(&self, value: f64) -> f64 {
+        // Field publik bisa diubah host sesudah konstruksi; batas
+        // dan langkah dinormalkan lagi di sini agar tidak panik
+        // (clamp dengan batas NaN) atau menghasilkan NaN.
+        let (min, max) = sanitize_bounds_f64(self.min, self.max);
         let clamped = if value.is_nan() {
-            self.min
+            min
         } else {
-            value.clamp(self.min, self.max)
+            value.clamp(min, max)
         };
-        if self.step <= 0.0 || clamped == self.min || clamped == self.max {
+        // Nilai tak hingga hanya lolos bila batasnya juga tak
+        // hingga; teksnya tidak akan bisa diurai balik, jadi jepit
+        // ke batas hingga terdekat (atau 0).
+        let clamped = if clamped.is_finite() {
+            clamped
+        } else if clamped > 0.0 {
+            if max.is_finite() {
+                max
+            } else {
+                f64::MAX / 2.0
+            }
+        } else if min.is_finite() {
+            min
+        } else {
+            f64::MIN / 2.0
+        };
+        if !self.step.is_finite() || self.step <= 0.0 || clamped == min || clamped == max {
             return clamped;
         }
-        let steps = ((clamped - self.min) / self.step).round();
-        (self.min + steps * self.step).clamp(self.min, self.max)
+        let steps = ((clamped - min) / self.step).round();
+        if !steps.is_finite() {
+            return clamped;
+        }
+        let snapped = min + steps * self.step;
+        if snapped.is_finite() {
+            snapped.clamp(min, max)
+        } else {
+            clamped
+        }
     }
 
     /// Teks nilai ringkas, mis. `"42"` atau `"3.5"`.
@@ -1185,8 +1326,9 @@ impl NumberInput {
             )
             .style(input_style(theme, disabled, self.error.is_some()));
         let step_button = |glyph: &str, delta: f64| {
-            let next =
-                (parse_number(&self.text).unwrap_or(self.value) + delta).clamp(self.min, self.max);
+            // Sama seperti increment()/decrement(): dijepret ke
+            // langkah, bukan hanya dijepit ke rentang.
+            let next = self.snap(parse_number(&self.text).unwrap_or(self.value) + delta);
             button(text(glyph.to_string()).size(context_font_size(14.0)))
                 .padding([8.0, 10.0])
                 .style(flat_style(
@@ -1234,7 +1376,14 @@ fn format_number_f64(value: f64) -> String {
         format!("{}", value as i64)
     } else {
         let text = format!("{value:.4}");
-        text.trim_end_matches('0').trim_end_matches('.').to_string()
+        let text = text.trim_end_matches('0').trim_end_matches('.').to_string();
+        // Nilai kecil (mis. 0.00004) tidak boleh tampil sebagai
+        // "0" lalu berubah saat teksnya ditetapkan balik.
+        if text.parse::<f64>().is_ok_and(|parsed| parsed == value) {
+            text
+        } else {
+            format!("{value}")
+        }
     }
 }
 
@@ -1293,7 +1442,12 @@ pub fn rgb_to_hsv(color: Color) -> Hsv {
 
 /// Konversi HSV ke RGB dengan alfa `alpha`.
 pub fn hsv_to_rgb(hsv: Hsv, alpha: u8) -> Color {
-    let hue = hsv.hue.rem_euclid(360.0);
+    // Rona NaN/tak hingga dulu diam-diam menjadi merah murni.
+    let hue = if hsv.hue.is_finite() {
+        hsv.hue.rem_euclid(360.0)
+    } else {
+        0.0
+    };
     let saturation = clamp_f32(hsv.saturation, 0.0, 1.0);
     let value = clamp_f32(hsv.value, 0.0, 1.0);
     let chroma = value * saturation;
@@ -1648,14 +1802,22 @@ pub struct RangeSlider {
 
 impl RangeSlider {
     pub fn new(label: impl Into<String>, low: f32, high: f32, min: f32, max: f32) -> Self {
-        let (min, max) = if min <= max { (min, max) } else { (max, min) };
+        let (min, max) = sanitize_bounds_f32(min, max);
+        // Batas tak hingga membuat langkah dan jepretan runtuh ke
+        // -inf; jepit ke rentang hingga yang sangat lebar.
+        let min = if min.is_finite() { min } else { f32::MIN / 2.0 };
+        let max = if max.is_finite() { max } else { f32::MAX / 2.0 };
         let mut range = Self {
             label: label.into(),
             low: min,
             high: max,
             min,
             max,
-            step: if max > min { (max - min) / 100.0 } else { 1.0 },
+            step: if max > min && (max - min).is_finite() {
+                (max - min) / 100.0
+            } else {
+                1.0
+            },
             focused_thumb: RangeThumb::Low,
             disabled: false,
             focused: false,
@@ -1678,21 +1840,36 @@ impl RangeSlider {
     }
 
     fn snap(&self, value: f32) -> f32 {
-        let clamped = clamp_f32(value, self.min, self.max);
-        if self.step <= 0.0 || clamped == self.min || clamped == self.max {
+        let (min, max) = sanitize_bounds_f32(self.min, self.max);
+        let clamped = clamp_f32(value, min, max);
+        let clamped = if clamped.is_finite() {
+            clamped
+        } else if clamped > 0.0 {
+            f32::MAX / 2.0
+        } else {
+            f32::MIN / 2.0
+        };
+        if !self.step.is_finite() || self.step <= 0.0 || clamped == min || clamped == max {
             return clamped;
         }
-        clamp_f32(
-            self.min + ((clamped - self.min) / self.step).round() * self.step,
-            self.min,
-            self.max,
-        )
+        let steps = ((clamped - min) / self.step).round();
+        if !steps.is_finite() {
+            return clamped;
+        }
+        let snapped = min + steps * self.step;
+        if snapped.is_finite() {
+            clamp_f32(snapped, min, max)
+        } else {
+            clamped
+        }
     }
 
     /// Tetapkan nilai bawah (tidak melewati nilai atas).
     pub fn set_low(&mut self, value: f32) -> f32 {
         if !self.disabled {
-            self.low = self.snap(value).min(self.high);
+            self.low = self
+                .snap(value)
+                .min(clamp_f32(self.high, self.min, self.max));
         }
         self.low
     }
@@ -1700,7 +1877,9 @@ impl RangeSlider {
     /// Tetapkan nilai atas (tidak kurang dari nilai bawah).
     pub fn set_high(&mut self, value: f32) -> f32 {
         if !self.disabled {
-            self.high = self.snap(value).max(self.low);
+            self.high = self
+                .snap(value)
+                .max(clamp_f32(self.low, self.min, self.max));
         }
         self.high
     }
@@ -1985,7 +2164,7 @@ impl SplitButton {
             return None;
         }
         let mut index = match self.highlighted {
-            Some(current) => current as isize,
+            Some(current) => (current % len) as isize,
             None if delta > 0 => -1,
             None => len as isize,
         };
@@ -2197,7 +2376,7 @@ impl ButtonGroup {
             return None;
         }
         let mut index = match self.focused_index {
-            Some(current) => current as isize,
+            Some(current) => (current % len) as isize,
             None if delta > 0 => -1,
             None => len as isize,
         };
@@ -2390,7 +2569,7 @@ impl FabMenu {
             return None;
         }
         let mut index = match self.highlighted {
-            Some(current) => current as isize,
+            Some(current) => (current % len) as isize,
             None if delta > 0 => -1,
             None => len as isize,
         };
@@ -2912,6 +3091,15 @@ mod tests {
         assert_eq!(parse_number("abc"), None);
         assert_eq!(parse_number("inf"), None);
         assert_eq!(parse_number("-"), None);
+        // Pemisah berulang/grup ribuan rusak tidak digabung diam-diam.
+        assert_eq!(parse_number("1..2"), None);
+        assert_eq!(parse_number("1,,2"), None);
+        assert_eq!(parse_number("1 2"), None);
+        assert_eq!(parse_number("12,34,56"), None);
+        assert_eq!(parse_number("1.2.3"), None);
+        assert_eq!(parse_number("1,250,000"), Some(1_250_000.0));
+        assert_eq!(parse_number("1,5e3"), Some(1500.0));
+        assert_eq!(parse_number("1..2e3"), None);
 
         let mut input = NumberInput::new("Jumlah", 10.0, 0.0, 100.0).with_step(5.0);
         input.set_text("1.250,75");
@@ -2925,6 +3113,28 @@ mod tests {
         assert_eq!(input.text, "100");
         assert!(input.handle_key(Key::Down));
         assert_eq!(input.value, 95.0);
+    }
+
+    #[test]
+    fn number_input_batas_rusak_tidak_panik() {
+        // Batas NaN dulu panik di f64::clamp.
+        let input = NumberInput::new("X", 1.0, f64::NAN, 10.0);
+        assert!(input.value.is_finite());
+        let input = NumberInput::new("X", 1.0, f64::NAN, f64::NAN);
+        assert_eq!(input.value, 0.0);
+        // Rentang tak hingga: nilai tetap hingga dan teksnya bisa
+        // diurai balik.
+        let mut input = NumberInput::new("X", 5.0, f64::NEG_INFINITY, f64::INFINITY);
+        assert_eq!(input.value, 5.0);
+        input.set_value(f64::INFINITY);
+        assert!(input.value.is_finite());
+        assert_eq!(parse_number(&input.text), Some(input.value));
+        // Nilai sangat kecil tidak tampil sebagai "0".
+        let mut input = NumberInput::new("X", 0.0, 0.0, 1.0).with_step(0.00001);
+        input.set_value(0.00004);
+        assert_eq!(input.text, "0.00004");
+        assert!(input.commit_text());
+        assert_eq!(input.value, 0.00004);
     }
 
     #[test]
@@ -2946,6 +3156,19 @@ mod tests {
         assert_eq!(parse_hex_color("2e7d32"), Some(hijau));
         assert_eq!(parse_hex_color("#F00"), Some(merah));
         assert_eq!(parse_hex_color("#XYZ"), None);
+        // Multibyte sepanjang 6 byte dulu panik di Color::from_hex.
+        assert_eq!(parse_hex_color("#aéabc"), None);
+        // Rona rusak tidak menjadi merah murni diam-diam.
+        let rusak = hsv_to_rgb(
+            Hsv {
+                hue: f32::NAN,
+                saturation: 0.0,
+                value: 0.5,
+            },
+            255,
+        );
+        assert_eq!(rusak.r, rusak.g);
+        assert_eq!(rusak.g, rusak.b);
 
         let mut picker = ColorPicker::new("Aksen", hijau);
         picker.set_hex_text("#FF0000");
@@ -2976,6 +3199,27 @@ mod tests {
         assert!(order.handle_key(Key::BackTab));
         assert_eq!(order.focused_id(), Some("Select"));
         assert!(order.is_focused("Select"));
+    }
+
+    #[test]
+    fn range_slider_dan_virtual_window_batas_rusak() {
+        // Batas NaN dulu panik; batas tak hingga meruntuhkan nilai.
+        let range = RangeSlider::new("X", 1.0, 2.0, f32::NAN, 10.0);
+        assert!(range.low.is_finite() && range.high.is_finite());
+        assert!(range.low <= range.high);
+        let range = RangeSlider::new("X", 0.0, 1.0, f32::NEG_INFINITY, f32::INFINITY);
+        assert!(range.low.is_finite() && range.high.is_finite());
+        assert!(range.low <= range.high);
+        // Jendela "semua" dengan tinggi baris rusak tetap semua.
+        assert_eq!(VirtualWindow::all(100, f32::INFINITY).range(), 0..100);
+        assert_eq!(VirtualWindow::all(100, f32::NAN).range(), 0..100);
+        assert_eq!(VirtualWindow::all(100, 0.0).range(), 0..100);
+        // Fokus basi di luar daftar pulih ke ujung yang benar.
+        let mut order = FocusOrder::new(["a", "b"]);
+        order.current = Some(99);
+        assert_eq!(order.focus_previous(), Some("b"));
+        order.current = Some(99);
+        assert_eq!(order.focus_next(), Some("a"));
     }
 
     #[test]

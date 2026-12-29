@@ -56,7 +56,10 @@ impl Color {
         let digits = input.strip_prefix('#').ok_or_else(|| ParseColorError {
             input: input.to_owned(),
         })?;
-        if digits.len() != 6 && digits.len() != 8 {
+        // Periksa ASCII dulu: panjang byte 6/8 bisa saja berisi
+        // karakter multibyte (mis. "#aéabc") yang memotong slice
+        // kanal di tengah karakter dan panik.
+        if (digits.len() != 6 && digits.len() != 8) || !digits.is_ascii() {
             return Err(ParseColorError {
                 input: input.to_owned(),
             });
@@ -81,7 +84,13 @@ impl Color {
 
     /// Campur warna ini ke arah `other` sebesar `amount` (0.0-1.0).
     pub fn blend(self, other: Self, amount: f32) -> Self {
-        let amount = amount.clamp(0.0, 1.0);
+        // NaN tidak dijepit clamp dan akan menjadi hitam; perlakukan
+        // sebagai tidak dicampur sama sekali.
+        let amount = if amount.is_finite() {
+            amount.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let mix =
             |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * amount).round() as u8;
         Self::rgba(
@@ -543,6 +552,14 @@ mod tests {
         assert!(Color::from_hex("57C76E").is_err());
         assert!(Color::from_hex("#12345").is_err());
         assert!(Color::from_hex("#ZZZZZZ").is_err());
+        // Panjang byte pas 6 tetapi multibyte: dulu panik memotong
+        // slice di tengah karakter.
+        assert!(Color::from_hex("#aéabc").is_err());
+        assert!(Color::from_hex("#éééé").is_err());
+        // Blend NaN/tak hingga tidak mengubah warna jadi hitam.
+        let putih = Color::rgb(255, 255, 255);
+        assert_eq!(putih.blend(Color::rgb(0, 0, 0), f32::NAN), putih);
+        assert_eq!(putih.blend(Color::rgb(0, 0, 0), f32::INFINITY), putih);
     }
 
     #[test]

@@ -256,6 +256,36 @@ impl Padding {
     }
 }
 
+/// Faktor scale yang aman digambar: NaN/tak hingga menjadi
+/// identitas (1.0), negatif menjadi 0, dan nilai raksasa dijepit
+/// agar transformasi renderer tidak meluber ke tak hingga.
+fn sanitize_scale_factor(factor: f32) -> f32 {
+    if factor.is_finite() {
+        factor.clamp(0.0, 1_000_000.0)
+    } else {
+        1.0
+    }
+}
+
+/// Alpha yang aman: NaN/tak hingga berarti buram penuh, bukan
+/// transparan total.
+fn sanitize_alpha(alpha: f32) -> f32 {
+    if alpha.is_finite() {
+        alpha.clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
+/// Geometri dp yang aman: NaN/tak hingga/negatif menjadi 0.
+fn sanitize_geometry(value: f32) -> f32 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
 /// Titik pivot scale visual, fraksi 0.0..=1.0 dari ukuran layout,
 /// seperti `TransformOrigin` di Compose.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -277,9 +307,16 @@ impl TransformOrigin {
 
     /// Pivot bebas; nilai dijepit ke 0.0..=1.0.
     pub fn new(x: f32, y: f32) -> Self {
+        let sanitize = |value: f32| {
+            if value.is_finite() {
+                value.clamp(0.0, 1.0)
+            } else {
+                0.5
+            }
+        };
         Self {
-            x: x.clamp(0.0, 1.0),
-            y: y.clamp(0.0, 1.0),
+            x: sanitize(x),
+            y: sanitize(y),
         }
     }
 }
@@ -314,8 +351,8 @@ impl Scale {
     /// Scale X dan Y terpisah dari tengah.
     pub fn xy(scale_x: f32, scale_y: f32) -> Self {
         Self {
-            scale_x: scale_x.max(0.0),
-            scale_y: scale_y.max(0.0),
+            scale_x: sanitize_scale_factor(scale_x),
+            scale_y: sanitize_scale_factor(scale_y),
             origin: TransformOrigin::CENTER,
         }
     }
@@ -342,20 +379,22 @@ impl Scale {
 
     /// Lebar visual dari lebar layout.
     pub fn visual_width(self, layout_width: f32) -> f32 {
-        layout_width * self.scale_x
+        layout_width * sanitize_scale_factor(self.scale_x)
     }
 
     /// Tinggi visual dari tinggi layout.
     pub fn visual_height(self, layout_height: f32) -> f32 {
-        layout_height * self.scale_y
+        layout_height * sanitize_scale_factor(self.scale_y)
     }
 
     /// Geser gambar visual agar pivot tetap di tempatnya:
     /// `origin * (layout - visual)` per sumbu.
     pub fn transform_offset(self, layout_width: f32, layout_height: f32) -> (f32, f32) {
         (
-            self.origin.x * (layout_width - self.visual_width(layout_width)),
-            self.origin.y * (layout_height - self.visual_height(layout_height)),
+            TransformOrigin::new(self.origin.x, self.origin.y).x
+                * (layout_width - self.visual_width(layout_width)),
+            TransformOrigin::new(self.origin.x, self.origin.y).y
+                * (layout_height - self.visual_height(layout_height)),
         )
     }
 
@@ -367,10 +406,12 @@ impl Scale {
     /// persis tetap tersedia lewat [`Scale::visual_width`] dan
     /// [`Scale::visual_height`] untuk perhitungan sendiri.
     pub fn render_factor(self) -> f32 {
-        if self.scale_x == self.scale_y {
-            self.scale_x
+        let scale_x = sanitize_scale_factor(self.scale_x);
+        let scale_y = sanitize_scale_factor(self.scale_y);
+        if scale_x == scale_y {
+            scale_x
         } else {
-            (self.scale_x * self.scale_y).sqrt()
+            (scale_x * scale_y).sqrt()
         }
     }
 
@@ -385,9 +426,10 @@ impl Scale {
 
     /// Titik pivot absolut di dalam `bounds`.
     pub fn pivot(self, bounds: Rectangle) -> Point {
+        let origin = TransformOrigin::new(self.origin.x, self.origin.y);
         Point::new(
-            bounds.x + self.origin.x * bounds.width,
-            bounds.y + self.origin.y * bounds.height,
+            bounds.x + origin.x * bounds.width,
+            bounds.y + origin.y * bounds.height,
         )
     }
 }
@@ -624,7 +666,7 @@ impl StyleOverride {
 
     /// Opasitas keseluruhan 0.0..=1.0.
     pub fn alpha(mut self, alpha: f32) -> Self {
-        self.alpha = Some(alpha.clamp(0.0, 1.0));
+        self.alpha = Some(sanitize_alpha(alpha));
         self
     }
 
@@ -682,7 +724,11 @@ impl StyleOverride {
         state: ComponentState,
         theme_density: Density,
     ) -> ResolvedStyle {
-        let density = self.density.unwrap_or(theme_density);
+        // Density field publik bisa rusak; normalkan lewat
+        // konstruktornya (NaN/tak hingga menjadi 1.0, jepit
+        // 0.25..=4.0).
+        let raw_density = self.density.unwrap_or(theme_density);
+        let density = Density::new(raw_density.density, raw_density.font_scale);
         let mut style = base;
         self.colors.enabled.apply_to(&mut style);
         if state != ComponentState::Enabled {
@@ -700,21 +746,46 @@ impl StyleOverride {
         if let Some(height) = self.height {
             style.height = Some(height);
         }
-        if let Some(font_size) = self.font_size {
+        if let Some(font_size) = self
+            .font_size
+            .filter(|size| size.is_finite() && *size > 0.0)
+        {
             style.font_size = font_size;
         }
         if let Some(elevation) = self.elevation {
-            style.elevation = elevation;
+            style.elevation = sanitize_geometry(elevation);
         }
         if let Some(alpha) = self.alpha {
-            style.alpha = alpha.clamp(0.0, 1.0);
+            style.alpha = sanitize_alpha(alpha);
         }
-        style.scale = self.scale;
+        style.scale = Scale {
+            scale_x: sanitize_scale_factor(self.scale.scale_x),
+            scale_y: sanitize_scale_factor(self.scale.scale_y),
+            origin: TransformOrigin::new(self.scale.origin.x, self.scale.origin.y),
+        };
         style.density = density;
-        style.shape = style.shape.scaled(density.density);
-        style.padding = style.padding.scaled(density.density);
-        style.width = style.width.map(|value| density.dp(value));
-        style.height = style.height.map(|value| density.dp(value));
+        style.shape = CornerRadius::only(
+            sanitize_geometry(style.shape.top_left),
+            sanitize_geometry(style.shape.top_right),
+            sanitize_geometry(style.shape.bottom_right),
+            sanitize_geometry(style.shape.bottom_left),
+        )
+        .scaled(density.density);
+        style.padding = Padding::only(
+            sanitize_geometry(style.padding.left),
+            sanitize_geometry(style.padding.top),
+            sanitize_geometry(style.padding.right),
+            sanitize_geometry(style.padding.bottom),
+        )
+        .scaled(density.density);
+        style.width = style
+            .width
+            .filter(|value| value.is_finite())
+            .map(|value| density.dp(value.max(0.0)));
+        style.height = style
+            .height
+            .filter(|value| value.is_finite())
+            .map(|value| density.dp(value.max(0.0)));
         style.font_size = density.sp(style.font_size);
         style.elevation = density.dp(style.elevation);
         style
@@ -853,7 +924,7 @@ impl ResolvedStyle {
 }
 
 fn apply_alpha(color: Color, alpha: f32) -> Color {
-    let scaled = (f32::from(color.a) * alpha.clamp(0.0, 1.0)).round() as u8;
+    let scaled = (f32::from(color.a) * sanitize_alpha(alpha)).round() as u8;
     color.with_alpha(scaled)
 }
 
@@ -931,7 +1002,7 @@ impl RenderStyleContext {
             foregrounds: style.colors,
             font_size: style.font_size,
             font_scale_factor: sanitize_font_factor(font_ratio * density_ratio),
-            alpha: style.alpha.unwrap_or(1.0).clamp(0.0, 1.0),
+            alpha: sanitize_alpha(style.alpha.unwrap_or(1.0)),
             scale: style.scale,
         }
     }
@@ -1017,10 +1088,16 @@ impl RenderStyleContext {
             font_scale_factor: sanitize_font_factor(
                 self.font_scale_factor * inner.font_scale_factor,
             ),
-            alpha: (self.alpha * inner.alpha).clamp(0.0, 1.0),
+            alpha: sanitize_alpha(self.alpha * inner.alpha),
             scale: Scale {
-                scale_x: self.scale.scale_x * inner.scale.scale_x,
-                scale_y: self.scale.scale_y * inner.scale.scale_y,
+                scale_x: sanitize_scale_factor(
+                    sanitize_scale_factor(self.scale.scale_x)
+                        * sanitize_scale_factor(inner.scale.scale_x),
+                ),
+                scale_y: sanitize_scale_factor(
+                    sanitize_scale_factor(self.scale.scale_y)
+                        * sanitize_scale_factor(inner.scale.scale_y),
+                ),
                 origin: if inner.scale.is_identity() {
                     self.scale.origin
                 } else {
@@ -1419,7 +1496,12 @@ impl Scaled<'_> {
     /// Petakan posisi kursor dari ruang visual ke ruang layout.
     fn map_cursor(&self, layout: Layout<'_>, cursor: mouse::Cursor) -> mouse::Cursor {
         let factor = self.scale.render_factor();
-        if factor == 1.0 || factor == 0.0 {
+        if factor == 0.0 {
+            // Isi ter-scale nol tidak terlihat; jangan biarkan
+            // seluruh layout-nya tetap bisa di-hover/diklik.
+            return mouse::Cursor::Unavailable;
+        }
+        if factor == 1.0 {
             return cursor;
         }
         let pivot = self.scale.pivot(layout.bounds());
@@ -1591,15 +1673,29 @@ impl<T: ComponentView> Styled<T> {
         let inner = self.component.view_with_style(theme, context);
         let style = &self.style;
         let colors = style.colors.enabled;
-        let alpha = style.alpha.unwrap_or(1.0);
+        let alpha = sanitize_alpha(style.alpha.unwrap_or(1.0));
+        // Geometri override dalam dp: kalikan density yang berlaku
+        // (override per-komponen atau tema), sama seperti
+        // StyleOverride::apply, bukan dipakai mentah sebagai piksel.
+        let raw_density = style.density.unwrap_or(theme.density);
+        let density = Density::new(raw_density.density, raw_density.font_scale);
         let background = colors.background.map(|color| apply_alpha(color, alpha));
         let foreground = colors.foreground.map(|color| apply_alpha(color, alpha));
         let border_color = colors
             .border
             .and_then(|border| border)
             .map(|color| apply_alpha(color, alpha));
-        let shape = style.shape.unwrap_or(CornerRadius::ZERO);
-        let elevation = style.elevation.unwrap_or(0.0);
+        let shape = style
+            .shape
+            .unwrap_or(CornerRadius::ZERO)
+            .scaled(density.density);
+        let shape = CornerRadius::only(
+            sanitize_geometry(shape.top_left),
+            sanitize_geometry(shape.top_right),
+            sanitize_geometry(shape.bottom_right),
+            sanitize_geometry(shape.bottom_left),
+        );
+        let elevation = density.dp(sanitize_geometry(style.elevation.unwrap_or(0.0)));
         let mut element = container(inner).style(move |_| container::Style {
             text_color: foreground.map(iced_color),
             background: background.map(|color| Background::Color(iced_color(color))),
@@ -1626,17 +1722,17 @@ impl<T: ComponentView> Styled<T> {
         });
         if let Some(padding) = style.padding {
             element = element.padding(iced::Padding {
-                top: padding.top,
-                right: padding.right,
-                bottom: padding.bottom,
-                left: padding.left,
+                top: density.dp(sanitize_geometry(padding.top)),
+                right: density.dp(sanitize_geometry(padding.right)),
+                bottom: density.dp(sanitize_geometry(padding.bottom)),
+                left: density.dp(sanitize_geometry(padding.left)),
             });
         }
-        if let Some(width) = style.width {
-            element = element.width(Length::Fixed(width));
+        if let Some(width) = style.width.filter(|value| value.is_finite()) {
+            element = element.width(Length::Fixed(density.dp(width.max(0.0))));
         }
-        if let Some(height) = style.height {
-            element = element.height(Length::Fixed(height));
+        if let Some(height) = style.height.filter(|value| value.is_finite()) {
+            element = element.height(Length::Fixed(density.dp(height.max(0.0))));
         }
         let element: Element<'_, ComponentEvent> = element.into();
         if style.scale.is_identity() {
@@ -2531,6 +2627,36 @@ mod tests {
         let bawah = Scale::with_origin(2.0, TransformOrigin::BOTTOM_END);
         assert_eq!(bawah.transform_offset(50.0, 50.0), (-50.0, -50.0));
         assert_eq!(TransformOrigin::new(2.0, -1.0), TransformOrigin::TOP_END);
+    }
+
+    #[test]
+    fn scale_alpha_origin_rusak_dinormalkan() {
+        assert_eq!(Scale::uniform(f32::NAN), Scale::IDENTITY);
+        assert_eq!(Scale::uniform(f32::INFINITY), Scale::IDENTITY);
+        assert_eq!(Scale::uniform(-2.0).render_factor(), 0.0);
+        assert!(Scale::uniform(1e30).render_factor().is_finite());
+        assert_eq!(
+            TransformOrigin::new(f32::NAN, f32::INFINITY),
+            TransformOrigin::CENTER
+        );
+        // Alpha NaN berarti buram, bukan transparan total.
+        let theme = theme();
+        let context =
+            RenderStyleContext::from_override(&StyleOverride::new().alpha(f32::NAN), &theme, None);
+        assert_eq!(context.alpha(), 1.0);
+        assert_eq!(context.apply_to_color(Color::rgb(10, 20, 30)).a, 255);
+        // Geometri rusak tidak lolos ke resolved style.
+        let resolved = Button::filled("X")
+            .styled()
+            .width(f32::NAN)
+            .height(-5.0)
+            .padding(f32::NAN)
+            .font_size(f32::NAN)
+            .resolve(&theme, ComponentState::Enabled);
+        assert_eq!(resolved.width, None);
+        assert_eq!(resolved.height, Some(0.0));
+        assert_eq!(resolved.padding.left, 0.0);
+        assert!(resolved.font_size > 0.0);
     }
 
     #[test]

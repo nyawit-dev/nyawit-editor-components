@@ -543,7 +543,7 @@ impl RadioGroup {
             return None;
         }
         let mut index = match self.focused.or(self.selected) {
-            Some(current) => current as isize,
+            Some(current) => (current % len) as isize,
             None if delta > 0 => -1,
             None => len as isize,
         };
@@ -691,7 +691,7 @@ impl SegmentedControl {
             return None;
         }
         let mut index = match self.selected {
-            Some(current) => current as isize,
+            Some(current) => (current % len) as isize,
             None if delta > 0 => -1,
             None => len as isize,
         };
@@ -887,7 +887,7 @@ impl Breadcrumb {
             return None;
         }
         let mut index = match self.focused {
-            Some(current) => current as isize,
+            Some(current) => (current % len) as isize,
             None if delta > 0 => -1,
             None => len as isize,
         };
@@ -1284,7 +1284,7 @@ impl Accordion {
             return None;
         }
         let mut index = match self.focused {
-            Some(current) => current as isize,
+            Some(current) => (current % len) as isize,
             None if delta > 0 => -1,
             None => len as isize,
         };

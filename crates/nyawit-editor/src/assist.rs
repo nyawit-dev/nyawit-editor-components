@@ -381,6 +381,12 @@ pub enum ApplyEditError {
     /// lebih dulu; berisi label kelompoknya. Panggil lagi dengan
     /// konfirmasi sesudah pengguna menyetujui.
     NeedsConfirmation(String),
+    /// Dokumen ini muncul lebih dari sekali di `documentChanges`:
+    /// kelompok berikutnya berkoordinat sesudah kelompok
+    /// sebelumnya diterapkan, jadi menggabungkannya sebagai edit
+    /// serentak satu langkah undo akan salah tempat. Aplikasi
+    /// harus menerapkannya berurutan sendiri.
+    SequentialDocumentChanges,
 }
 
 impl fmt::Display for ApplyEditError {
@@ -396,6 +402,10 @@ impl fmt::Display for ApplyEditError {
             Self::NeedsConfirmation(label) => {
                 write!(f, "perubahan \"{label}\" perlu konfirmasi pengguna")
             }
+            Self::SequentialDocumentChanges => write!(
+                f,
+                "dokumen muncul berurutan beberapa kali di documentChanges"
+            ),
         }
     }
 }
@@ -496,6 +506,20 @@ impl EditorState {
             .collect();
         if !other.is_empty() {
             return Err(ApplyEditError::OtherDocuments(other));
+        }
+        let groups = edit
+            .document_changes
+            .iter()
+            .filter(|change| {
+                matches!(
+                    change,
+                    crate::lsp::LspDocumentChange::TextDocument { uri: change_uri, .. }
+                        if change_uri == uri
+                )
+            })
+            .count();
+        if groups > 1 {
+            return Err(ApplyEditError::SequentialDocumentChanges);
         }
         let edits: Vec<LspTextEdit> = edit.edits_for(uri).into_iter().cloned().collect();
         if !confirmed {
@@ -678,6 +702,31 @@ mod tests {
         assert_eq!(
             state.apply_lsp_text_edits(&overlapping),
             Err(ApplyEditError::OverlappingEdits)
+        );
+        assert_eq!(state.text(), "let sawit = 1;\n");
+    }
+
+    #[test]
+    fn workspace_edit_sekuensial_satu_dokumen_ditolak() {
+        // Kelompok kedua berkoordinat sesudah kelompok pertama;
+        // menggabungkannya serentak akan salah tempat.
+        let mut state = EditorState::with_text("let sawit = 1;\n", Language::Rust);
+        let uri = "file:///proyek/main.rs";
+        let group = |text: &str| LspDocumentChange::TextDocument {
+            uri: uri.to_owned(),
+            version: None,
+            edits: vec![LspTextEdit::new(
+                LspRange::point(LspPosition::new(0, 0)),
+                text,
+            )],
+        };
+        let edit = LspWorkspaceEdit {
+            document_changes: vec![group("// a\n"), group("// b\n")],
+            ..LspWorkspaceEdit::default()
+        };
+        assert_eq!(
+            state.apply_workspace_edit(&edit, uri, true),
+            Err(ApplyEditError::SequentialDocumentChanges)
         );
         assert_eq!(state.text(), "let sawit = 1;\n");
     }
