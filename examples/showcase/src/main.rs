@@ -15,8 +15,9 @@
 //!
 //! Perbedaan eksplisit dari versi GPUI: pill header berbunyi "iced
 //! native" (bukan "GPUI native") dan token "GPUI" pada data contoh
-//! diganti "iced"; font UI/mono mengikuti bawaan iced (Inter/JetBrains
-//! Mono lama tidak terdaftar); scale visual kustomisasi digambar
+//! diganti "iced"; font terbundel Inter/JetBrains Mono didaftarkan
+//! saat boot dan Inter menjadi `default_font`; scale visual
+//! kustomisasi digambar
 //! dengan kotak layout tetap dan visual diskala dari pivot tengah
 //! sejauh yang bisa dilakukan iced; modal overlay jendela penuh.
 //!
@@ -25,8 +26,6 @@
 //! Screenshot permukaan tertentu: `NYAWIT_SHOWCASE_PAGE=DatePicker
 //! NYAWIT_SHOWCASE_THEME=siang cargo run -p nyawit-showcase`
 //! (PAGE membuka contoh kode komponen itu di panel editor).
-
-use std::time::Duration;
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::border::Radius;
@@ -210,7 +209,6 @@ enum Message {
     Act(&'static str),
     /// Preset kustomisasi: (jenis, nilai) 0=scale 1=density 2=font.
     Customize(u8, f32),
-    Tick,
     /// Pintasan aplikasi yang diteruskan editor (Ctrl+F/H/S/Space,
     /// Ctrl+=/-, Escape) — hanya event yang tidak ditangkap widget.
     Key(iced::keyboard::Event),
@@ -1481,11 +1479,6 @@ impl App {
                     }
                 }
                 self.editor.set_theme(self.effective_theme());
-            }
-            Message::Tick => {
-                if self.spinner.running {
-                    self.spinner.tick(0.09);
-                }
             }
             Message::Key(event) => self.handle_app_key(event),
         }
@@ -2780,16 +2773,11 @@ impl App {
     }
 }
 
-fn subscription(app: &App) -> Subscription<Message> {
-    let keyboard = iced::keyboard::listen().map(Message::Key);
-    if app.spinner.running {
-        Subscription::batch([
-            iced::time::every(Duration::from_millis(90)).map(|_| Message::Tick),
-            keyboard,
-        ])
-    } else {
-        keyboard
-    }
+fn subscription(_app: &App) -> Subscription<Message> {
+    // Spinner dan indikator tak tentu beranimasi sendiri lewat
+    // canvas motion (meminta redraw berikutnya); host tidak perlu
+    // timer tick lagi.
+    iced::keyboard::listen().map(Message::Key)
 }
 
 fn col<'a>(children: Vec<Element<'a, Message>>) -> Element<'a, Message> {
@@ -4329,7 +4317,15 @@ fn main() -> iced::Result {
         return Ok(());
     }
 
-    iced::application(App::new, App::update, view)
+    // Daftarkan font terbundel tema (Inter + JetBrains Mono) dan
+    // jadikan Inter font bawaan; pilihan font sama untuk tema
+    // malam/siang, jadi satu tema acuan cukup.
+    let font_theme = Theme::hutan_malam();
+    let mut app = iced::application(App::new, App::update, view);
+    for bytes in nyawit_components::fonts::registration_bytes(&font_theme) {
+        app = app.font(bytes);
+    }
+    app.default_font(nyawit_components::fonts::ui_font(&font_theme))
         .title("Nyawit Showcase — 76 Komponen iced")
         .window(window::Settings {
             size: WindowSize::new(1320.0, 860.0),

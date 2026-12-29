@@ -16,9 +16,11 @@ pub mod collab;
 pub mod editor_advanced;
 pub mod examples;
 pub mod extra;
+pub mod fonts;
 pub mod general;
 pub mod git_graph;
 pub mod material3;
+pub mod motion;
 pub mod native;
 pub mod style;
 
@@ -27,7 +29,9 @@ pub use extra::{
     MenuAction, NumberInput, RangeSlider, RangeThumb, Select, SelectOption, Semantics, SheetSide,
     SideSheet, SplitButton, VirtualWindow,
 };
+pub use motion::{Easing, Interaction, Ripple, Tween};
 pub use native::ComponentEvent;
+pub use nyawit_editor_theme::FontChoice;
 pub use style::{
     current_render_context, with_render_context, ComponentColors, ComponentState, ComponentStyle,
     ComponentView, CornerRadius, Density, Padding, RenderStyleContext, ResolvedStyle, Scale,
@@ -1634,7 +1638,7 @@ impl Button {
                     .size(context_font_size(resolved.font_size))
                     .font(iced::Font {
                         weight: iced::font::Weight::Semibold,
-                        ..iced::Font::default()
+                        ..crate::fonts::ui_font(theme)
                     })
                     .into(),
             );
@@ -1651,7 +1655,7 @@ impl Button {
                     .size(context_font_size(resolved.font_size))
                     .font(iced::Font {
                         weight: iced::font::Weight::Semibold,
-                        ..iced::Font::default()
+                        ..crate::fonts::ui_font(theme)
                     })
                     .into(),
             );
@@ -1724,7 +1728,7 @@ impl IconButton {
                 .size(context_font_size(12.5))
                 .font(iced::Font {
                     weight: iced::font::Weight::Semibold,
-                    ..iced::Font::default()
+                    ..crate::fonts::ui_font(theme)
                 }),
         )
         .padding([0.0, 12.0])
@@ -2072,7 +2076,7 @@ impl List {
                 themed_text(if item.selected { "●" } else { "▣" }, 11.0, theme.accent),
                 text(item.label.clone())
                     .size(context_font_size(12.0))
-                    .font(iced::Font::MONOSPACE)
+                    .font(crate::fonts::mono_font(theme))
                     .color(iced_color(context_text_color(fg)))
                     .into(),
             ];
@@ -2221,7 +2225,7 @@ impl TreeNode {
                             .into(),
                         text(format!("{prefix}{}", node.label))
                             .size(context_font_size(12.0))
-                            .font(iced::Font::MONOSPACE)
+                            .font(crate::fonts::mono_font(theme))
                             .color(iced_color(context_text_color(fg)))
                             .into(),
                     ])
@@ -2627,7 +2631,7 @@ impl Modal {
                     .size(context_font_size(12.5))
                     .font(iced::Font {
                         weight: iced::font::Weight::Semibold,
-                        ..iced::Font::default()
+                        ..crate::fonts::ui_font(theme)
                     }),
             )
             .padding([0.0, 12.0])
