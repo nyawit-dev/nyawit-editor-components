@@ -18,7 +18,9 @@ use std::sync::Arc;
 pub mod code_editor;
 pub mod find;
 pub mod lsp;
+pub mod minimap;
 pub mod structure;
+pub mod wrap;
 
 pub use code_editor::{CodeEditor, CodeEditorEvent, CompletionKey, EditorDiagnostic};
 
@@ -28,6 +30,7 @@ pub use lsp::{
     LspClient, LspCompletionItem, LspDiagnostic, LspError, LspHover, LspPosition, LspRange,
     LspTransport, MemoryTransport, StdioTransport,
 };
+pub use minimap::{MinimapCache, MinimapSegment, MinimapTexture};
 pub use nyawit_editor_core::{Buffer, Edit, EditError, Position, Selection, SelectionSet};
 pub use nyawit_editor_highlight::{
     builtin, BlockComment, BracketPair, CaptureName, HighlightSpan, Highlighter, IndentConfig,
@@ -36,9 +39,10 @@ pub use nyawit_editor_highlight::{
 };
 pub use nyawit_editor_theme::{Color, Density, Theme, TokenKind};
 pub use structure::{
-    compute_fold_ranges, indent_guides, matching_bracket, FoldKind, FoldRange, FoldState,
-    IndentGuide,
+    compute_fold_ranges, indent_guides, matching_bracket, sticky_headers, sticky_scopes, FoldKind,
+    FoldRange, FoldState, IndentGuide, StickyScope,
 };
+pub use wrap::{SoftWrap, VisualLine, VisualLineMap};
 
 /// Perintah tingkat editor yang diterapkan ke [`EditorState`].
 ///
@@ -188,6 +192,9 @@ pub struct EditorState {
     folds_dirty: bool,
     diagnostics: Vec<LspDiagnostic>,
     settings: EditorSettings,
+    soft_wrap: SoftWrap,
+    editor_columns: Option<usize>,
+    minimap_cache: MinimapCache,
 }
 
 impl Default for EditorState {
@@ -232,6 +239,9 @@ impl EditorState {
             folds_dirty: true,
             diagnostics: Vec::new(),
             settings: EditorSettings::default(),
+            soft_wrap: SoftWrap::None,
+            editor_columns: None,
+            minimap_cache: MinimapCache::new(),
         }
     }
 
@@ -249,6 +259,7 @@ impl EditorState {
         self.folds_dirty = true;
         self.find.clear();
         self.diagnostics.clear();
+        self.minimap_cache.invalidate();
     }
 
     /// Seluruh teks dokumen.
@@ -360,6 +371,7 @@ impl EditorState {
         self.registry = registry;
         self.highlights_dirty = true;
         self.folds_dirty = true;
+        self.minimap_cache.invalidate();
     }
 
     /// Identitas bahasa aktif di registry.
@@ -394,6 +406,7 @@ impl EditorState {
         self.language_id = language_id;
         self.highlights_dirty = true;
         self.folds_dirty = true;
+        self.minimap_cache.invalidate();
     }
 
     /// Menetapkan override warna satu capture tanpa mengubah tema.
@@ -434,6 +447,93 @@ impl EditorState {
     /// Mengganti tema.
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
+        self.minimap_cache.invalidate();
+    }
+
+    /// Mode soft-wrap editor saat ini.
+    pub fn soft_wrap(&self) -> SoftWrap {
+        self.soft_wrap
+    }
+
+    /// Mengatur mode soft-wrap. Navigasi vertikal, Home/End, dan
+    /// tambah kursor atas/bawah mengikuti baris visual sesudah ini;
+    /// widget [`CodeEditor`] membaca mode yang sama dari state.
+    pub fn set_soft_wrap(&mut self, soft_wrap: SoftWrap) {
+        self.soft_wrap = soft_wrap;
+        self.goal_columns = vec![None; self.selections.len()];
+    }
+
+    /// Lebar area teks editor dalam sel, untuk
+    /// [`SoftWrap::EditorWidth`]. Host memperbaruinya saat ukuran
+    /// editor berubah; widget menggambar selebar batas nyatanya,
+    /// nilai ini yang dipakai navigasi di [`EditorState::apply`].
+    pub fn editor_columns(&self) -> Option<usize> {
+        self.editor_columns
+    }
+
+    /// Mengatur lebar area teks editor dalam sel.
+    pub fn set_editor_columns(&mut self, columns: Option<usize>) {
+        self.editor_columns = columns.map(|columns| columns.max(1));
+    }
+
+    /// Kolom putus soft-wrap yang berlaku sekarang, bila wrap aktif
+    /// dan lebarnya diketahui.
+    pub fn wrap_column(&self) -> Option<usize> {
+        self.soft_wrap.wrap_column(self.editor_columns)
+    }
+
+    /// Peta baris visual dokumen saat ini, menghormati lipatan.
+    pub fn visual_line_map(&mut self) -> VisualLineMap {
+        self.refresh_folds();
+        let text = self.buffer.text();
+        let folds = &self.folds;
+        VisualLineMap::build(&text, self.wrap_column(), |line| folds.is_hidden(line))
+    }
+
+    /// Kepala scope yang menempel (sticky scroll) untuk viewport
+    /// yang dimulai di baris buffer `scroll_line`.
+    pub fn sticky_headers(&mut self, scroll_line: usize, max_headers: usize) -> Vec<StickyScope> {
+        self.refresh_folds();
+        let text = self.buffer.text();
+        let scopes = sticky_scopes(&text, self.folds.ranges());
+        sticky_headers(&scopes, scroll_line, max_headers)
+    }
+
+    /// Jejak simbol (breadcrumb) di posisi kursor primer: label
+    /// scope yang memuat baris kursor, terluar ke terdalam, untuk
+    /// dirangkai host/chrome menjadi breadcrumb.
+    pub fn symbol_breadcrumb(&mut self) -> Vec<String> {
+        self.refresh_folds();
+        let text = self.buffer.text();
+        let line = self.cursor_position().line;
+        let mut scopes: Vec<StickyScope> = sticky_scopes(&text, self.folds.ranges())
+            .into_iter()
+            .filter(|scope| scope.start_line <= line && line <= scope.end_line)
+            .collect();
+        scopes.sort_by_key(|scope| scope.depth);
+        scopes.into_iter().map(|scope| scope.label).collect()
+    }
+
+    /// Tekstur minimap dokumen dari token highlight saat ini,
+    /// dibangun sekali per versi buffer lalu disimpan di cache.
+    pub fn minimap_texture(&mut self) -> &MinimapTexture {
+        let version = self.buffer.version();
+        let text_len = self.buffer.len_bytes();
+        if !self.minimap_cache.is_valid(version, text_len) {
+            let text = self.buffer.text();
+            let highlights = self.highlights().to_vec();
+            let foreground = self.theme.foreground;
+            let registry = Arc::clone(&self.registry);
+            let theme = self.theme.clone();
+            let texture = MinimapTexture::build(&text, version, &highlights, foreground, |span| {
+                registry.resolve_color(span, &theme)
+            });
+            self.minimap_cache
+                .get_or_build(version, text_len, || texture);
+        }
+        self.minimap_cache
+            .texture()
+            .expect("tekstur minimap baru saja dibangun")
     }
 
     /// Span highlight saat ini, dihitung ulang bila teks atau bahasa berubah.
@@ -700,15 +800,32 @@ impl EditorState {
                 });
             }
             Action::MoveLineStart { extend } => {
-                self.move_each(extend, |state, selection| {
-                    let line = state.buffer.byte_to_position(selection.head).line;
-                    state.buffer.line_range(line).map_or(0, |range| range.start)
+                // Dengan soft-wrap, Home berhenti di awal baris
+                // visual; tanpa wrap di awal baris buffer seperti
+                // sebelumnya.
+                let map = self.wrap_column().map(|_| self.visual_line_map());
+                self.move_each(extend, |state, selection| match &map {
+                    Some(map) => map
+                        .row_for_offset(selection.head)
+                        .and_then(|row| map.row(row))
+                        .map_or(selection.head, |row| row.range.start),
+                    None => {
+                        let line = state.buffer.byte_to_position(selection.head).line;
+                        state.buffer.line_range(line).map_or(0, |range| range.start)
+                    }
                 });
             }
             Action::MoveLineEnd { extend } => {
-                self.move_each(extend, |state, selection| {
-                    let line = state.buffer.byte_to_position(selection.head).line;
-                    state.buffer.line_range(line).map_or(0, |range| range.end)
+                let map = self.wrap_column().map(|_| self.visual_line_map());
+                self.move_each(extend, |state, selection| match &map {
+                    Some(map) => map
+                        .row_for_offset(selection.head)
+                        .and_then(|row| map.row(row))
+                        .map_or(selection.head, |row| row.range.end),
+                    None => {
+                        let line = state.buffer.byte_to_position(selection.head).line;
+                        state.buffer.line_range(line).map_or(0, |range| range.end)
+                    }
                 });
             }
             Action::MoveDocumentStart { extend } => self.move_each(extend, |_, _| 0),
@@ -789,6 +906,7 @@ impl EditorState {
     fn mark_text_changed(&mut self) {
         self.highlights_dirty = true;
         self.folds_dirty = true;
+        self.minimap_cache.invalidate();
         self.refresh_find_after_edit();
     }
 
@@ -856,9 +974,15 @@ impl EditorState {
     }
 
     fn move_vertical(&mut self, direction: i32, extend: bool) {
+        // Gerak vertikal selalu di atas peta baris visual: dengan
+        // soft-wrap turun masuk ke baris lanjutan dulu, dan baris
+        // yang disembunyikan lipatan selalu dilewati. Kolom tujuan
+        // adalah kolom tampilan, bukan kolom byte.
         if self.goal_columns.len() != self.selections.len() {
             self.goal_columns = vec![None; self.selections.len()];
         }
+        let map = self.visual_line_map();
+        let text = self.buffer.text();
         let mut goals = Vec::with_capacity(self.selections.len());
         let selections: Vec<Selection> = self
             .selections
@@ -866,25 +990,13 @@ impl EditorState {
             .iter()
             .enumerate()
             .map(|(index, selection)| {
-                let position = self.buffer.byte_to_position(selection.head);
-                let goal = self.goal_columns[index].unwrap_or(position.column);
+                let (target, goal) = map.move_vertical(
+                    &text,
+                    selection.head,
+                    direction as isize,
+                    self.goal_columns[index],
+                );
                 goals.push(Some(goal));
-                let target_line = if direction < 0 {
-                    position.line.saturating_sub(1)
-                } else {
-                    (position.line + 1).min(self.buffer.line_count().saturating_sub(1))
-                };
-                let target = if target_line == position.line {
-                    let range = self.buffer.line_range(position.line).unwrap_or(0..0);
-                    if direction < 0 {
-                        range.start
-                    } else {
-                        range.end
-                    }
-                } else {
-                    self.buffer
-                        .position_to_byte(Position::new(target_line, goal))
-                };
                 if extend {
                     selection.extend_to(target)
                 } else {
@@ -914,22 +1026,19 @@ impl EditorState {
     }
 
     fn add_cursors_vertical(&mut self, direction: i32) {
+        let map = self.visual_line_map();
+        let text = self.buffer.text();
         let mut selections = self.selections.selections().to_vec();
         for selection in self.selections.selections() {
-            let position = self.buffer.byte_to_position(selection.head);
-            let target_line = if direction < 0 {
-                position.line.checked_sub(1)
-            } else if position.line + 1 < self.buffer.line_count() {
-                Some(position.line + 1)
-            } else {
-                None
+            let Some(row) = map.row_for_offset(selection.head) else {
+                continue;
             };
-            if let Some(line) = target_line {
-                let target = self
-                    .buffer
-                    .position_to_byte(Position::new(line, position.column));
-                selections.push(Selection::cursor(target));
+            let target_row = row as isize + direction as isize;
+            if target_row < 0 || target_row >= map.row_count() as isize {
+                continue;
             }
+            let (target, _) = map.move_vertical(&text, selection.head, direction as isize, None);
+            selections.push(Selection::cursor(target));
         }
         self.set_selections(selections);
     }
@@ -1993,5 +2102,50 @@ mod tests {
             state.diagnostic_byte_range(&state.diagnostics()[0].clone()),
             4..8
         );
+    }
+    #[test]
+    fn soft_wrap_navigasi_dan_home_end_mengikuti_baris_visual() {
+        let mut state = editor("0123456789ABCDEF\nbaris kedua");
+        state.set_soft_wrap(SoftWrap::PreferredLineLength(8));
+        state.set_selection(Selection::cursor(6));
+        state.apply(Action::MoveDown { extend: false });
+        // Turun ke baris lanjutan baris yang sama, bukan baris kedua.
+        assert_eq!(state.selection().head, 14);
+        state.apply(Action::MoveLineStart { extend: false });
+        assert_eq!(state.selection().head, 8);
+        state.apply(Action::MoveLineEnd { extend: false });
+        assert_eq!(state.selection().head, 16);
+        state.apply(Action::MoveDown { extend: false });
+        assert_eq!(state.cursor_position().line, 1);
+        // EditorWidth memakai lebar yang dipasok host.
+        state.set_soft_wrap(SoftWrap::EditorWidth);
+        assert_eq!(state.wrap_column(), None);
+        state.set_editor_columns(Some(8));
+        assert_eq!(state.wrap_column(), Some(8));
+        assert_eq!(state.visual_line_map().row_count(), 4);
+    }
+
+    #[test]
+    fn sticky_dan_breadcrumb_dari_state() {
+        let mut state = editor("impl Mesin {\n    fn jalan(&self) {\n        mulai();\n    }\n}");
+        state.set_selection(Selection::cursor(30));
+        assert_eq!(
+            state.symbol_breadcrumb(),
+            vec!["impl Mesin {", "fn jalan(&self) {"]
+        );
+        let headers = state.sticky_headers(2, 4);
+        assert_eq!(headers.len(), 2);
+        assert_eq!(headers[1].label, "fn jalan(&self) {");
+    }
+
+    #[test]
+    fn tekstur_minimap_state_berubah_mengikuti_versi() {
+        let mut state = editor("fn main() {}\nlet x = 1;");
+        let first = state.minimap_texture().clone();
+        assert_eq!(first.line_count(), 2);
+        assert!(!first.line_segments(0).is_empty());
+        state.apply(Action::InsertChar('x'));
+        let second = state.minimap_texture().clone();
+        assert_ne!(first.buffer_version(), second.buffer_version());
     }
 }

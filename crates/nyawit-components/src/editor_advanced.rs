@@ -10,10 +10,13 @@
 //! kecuali label nomor baris gutter yang memang untuk ditampilkan ke
 //! pengguna sehingga berbasis satu.
 
+use std::sync::Arc;
+
+use crate::general::Breadcrumb;
 use crate::native::{
     accent_bg, faint, hover, iced_color, muted, muted_text, raised, themed_text, ComponentEvent,
 };
-use crate::Tone;
+use crate::{TabBar, Tone};
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Stroke};
 use iced::widget::{button, column, container, row, space, text, text_input};
 use iced::{alignment, Background, Border, Element, Length, Point, Shadow, Size};
@@ -404,9 +407,141 @@ impl MinimapViewport {
     }
 }
 
+/// Satu token berwarna untuk tekstur minimap, dalam sel kolom
+/// visual baris dokumennya.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MinimapToken {
+    /// Baris dokumen token ini, berbasis nol.
+    pub line: usize,
+    /// Kolom visual awal, inklusif.
+    pub start_column: usize,
+    /// Kolom visual akhir, eksklusif.
+    pub end_column: usize,
+    /// Warna token menurut highlight/tema host.
+    pub color: Color,
+}
+
+/// Tekstur minimap asli satu versi dokumen: segmen token berwarna
+/// per baris, bukan batang hiasan. Host membangunnya dari token
+/// highlight editornya (mis. `nyawit_editor::MinimapTexture`) lalu
+/// menyerahkannya ke [`Minimap::with_texture`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MinimapTexture {
+    buffer_version: u64,
+    total_lines: usize,
+    max_column: usize,
+    lines: Vec<Vec<MinimapToken>>,
+}
+
+impl MinimapTexture {
+    /// Membangun tekstur dari token-token dokumen `total_lines`
+    /// baris pada versi buffer `buffer_version`. Token di luar
+    /// dokumen dibuang; segmen sebaris diurutkan menurut kolom.
+    pub fn build(
+        total_lines: usize,
+        buffer_version: u64,
+        tokens: impl IntoIterator<Item = MinimapToken>,
+    ) -> Self {
+        let mut lines: Vec<Vec<MinimapToken>> = vec![Vec::new(); total_lines];
+        let mut max_column = 0;
+        for token in tokens {
+            if token.line >= total_lines || token.end_column <= token.start_column {
+                continue;
+            }
+            max_column = max_column.max(token.end_column);
+            lines[token.line].push(token);
+        }
+        for line in &mut lines {
+            line.sort_by_key(|token| (token.start_column, token.end_column));
+        }
+        Self {
+            buffer_version,
+            total_lines,
+            max_column,
+            lines,
+        }
+    }
+
+    /// Versi buffer tekstur ini dibangun.
+    pub const fn buffer_version(&self) -> u64 {
+        self.buffer_version
+    }
+
+    /// Jumlah baris dokumen dalam tekstur.
+    pub const fn total_lines(&self) -> usize {
+        self.total_lines
+    }
+
+    /// Kolom visual terlebar, untuk skala mendatar.
+    pub const fn max_column(&self) -> usize {
+        self.max_column
+    }
+
+    /// Token satu baris dokumen; kosong untuk baris kosong/di luar
+    /// dokumen.
+    pub fn line_tokens(&self, line: usize) -> &[MinimapToken] {
+        self.lines.get(line).map_or(&[], Vec::as_slice)
+    }
+
+    /// Apakah tekstur ini masih cocok untuk versi dan jumlah baris
+    /// tersebut.
+    pub const fn is_current(&self, buffer_version: u64, total_lines: usize) -> bool {
+        self.buffer_version == buffer_version && self.total_lines == total_lines
+    }
+}
+
+/// Cache tekstur minimap per versi buffer: tekstur hanya dibangun
+/// ulang bila versi buffer atau jumlah baris berubah.
+#[derive(Debug, Clone, Default)]
+pub struct MinimapTextureCache {
+    texture: Option<Arc<MinimapTexture>>,
+}
+
+impl MinimapTextureCache {
+    /// Cache kosong.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Tekstur tersimpan, bila ada.
+    pub fn texture(&self) -> Option<&Arc<MinimapTexture>> {
+        self.texture.as_ref()
+    }
+
+    /// Apakah cache memuat tekstur untuk versi dan jumlah baris ini.
+    pub fn is_valid(&self, buffer_version: u64, total_lines: usize) -> bool {
+        self.texture
+            .as_ref()
+            .is_some_and(|texture| texture.is_current(buffer_version, total_lines))
+    }
+
+    /// Mengambil tekstur untuk versi ini, membangunnya lewat
+    /// `build` hanya bila cache basi.
+    pub fn get_or_build(
+        &mut self,
+        buffer_version: u64,
+        total_lines: usize,
+        build: impl FnOnce() -> MinimapTexture,
+    ) -> Arc<MinimapTexture> {
+        if !self.is_valid(buffer_version, total_lines) {
+            self.texture = Some(Arc::new(build()));
+        }
+        Arc::clone(self.texture.as_ref().expect("tekstur baru saja dibangun"))
+    }
+
+    /// Membuang tekstur tersimpan, mis. sesudah tema berganti.
+    pub fn invalidate(&mut self) {
+        self.texture = None;
+    }
+}
+
 /// Minimap: peta kecil seluruh dokumen yang diskalakan ke baris-baris
 /// ringkas, lengkap dengan persegi viewport dan pemetaan klik ke baris.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Isi peta adalah tekstur token asli dari
+/// [`Minimap::with_texture`]; tanpa tekstur hanya persegi viewport
+/// yang digambar, bukan batang karangan.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Minimap {
     pub total_lines: usize,
     /// Jumlah baris minimap yang tersedia untuk menggambar.
@@ -415,6 +550,7 @@ pub struct Minimap {
     pub viewport_start: usize,
     /// Jumlah baris dokumen yang terlihat di editor.
     pub viewport_lines: usize,
+    texture: Option<Arc<MinimapTexture>>,
 }
 
 impl Minimap {
@@ -426,7 +562,25 @@ impl Minimap {
             height_rows,
             viewport_start: 0,
             viewport_lines: 1,
+            texture: None,
         }
+    }
+
+    /// Memasang tekstur token asli yang digambar minimap ini.
+    pub fn with_texture(mut self, texture: Arc<MinimapTexture>) -> Self {
+        self.texture = Some(texture);
+        self
+    }
+
+    /// Mengganti tekstur token minimap, mis. dari
+    /// [`MinimapTextureCache`] sesudah versi buffer berubah.
+    pub fn set_texture(&mut self, texture: Option<Arc<MinimapTexture>>) {
+        self.texture = texture;
+    }
+
+    /// Tekstur token yang sedang dipasang, bila ada.
+    pub fn texture(&self) -> Option<&Arc<MinimapTexture>> {
+        self.texture.as_ref()
     }
 
     /// Baris minimap yang benar-benar terpakai.
@@ -1574,6 +1728,221 @@ fn find_literal_matches(
     matches
 }
 
+/// Satu scope untuk sticky scroll: kepala scope/fungsi yang
+/// menempel di atas viewport saat isinya digulir.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StickyScope {
+    /// Baris kepala scope, berbasis nol.
+    pub start_line: usize,
+    /// Baris terakhir isi scope, berbasis nol.
+    pub end_line: usize,
+    /// Kedalaman sarang scope (0 terluar), untuk jorokan tampilan.
+    pub depth: usize,
+    /// Label kepala scope yang ditampilkan.
+    pub label: String,
+}
+
+impl StickyScope {
+    /// Scope dari baris `start_line` sampai `end_line` berlabel
+    /// `label`, kedalaman nol.
+    pub fn new(start_line: usize, end_line: usize, label: impl Into<String>) -> Self {
+        Self {
+            start_line,
+            end_line,
+            depth: 0,
+            label: label.into(),
+        }
+    }
+
+    /// Menetapkan kedalaman sarang scope ini.
+    pub fn with_depth(mut self, depth: usize) -> Self {
+        self.depth = depth;
+        self
+    }
+}
+
+/// Memilih kepala scope yang menempel untuk viewport yang dimulai
+/// di baris `scroll_line`: kepalanya sudah tergulir keluar di atas
+/// tetapi isinya masih mengisi viewport. Terurut terluar ke
+/// terdalam; melebihi `max_headers`, yang terdalam dipertahankan.
+pub fn sticky_headers(
+    scopes: &[StickyScope],
+    scroll_line: usize,
+    max_headers: usize,
+) -> Vec<StickyScope> {
+    if max_headers == 0 || scroll_line == 0 {
+        return Vec::new();
+    }
+    let mut headers: Vec<StickyScope> = scopes
+        .iter()
+        .filter(|scope| scope.start_line < scroll_line && scroll_line <= scope.end_line)
+        .cloned()
+        .collect();
+    headers.sort_by_key(|scope| (scope.depth, scope.start_line));
+    if headers.len() > max_headers {
+        headers.drain(..headers.len() - max_headers);
+    }
+    headers
+}
+
+/// Deretan kepala scope menempel (sticky scroll) siap gambar.
+/// Klik satu kepala melaporkan `Selected("StickyScroll", baris)`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StickyScroll {
+    /// Kepala yang sedang menempel, terluar ke terdalam.
+    pub headers: Vec<StickyScope>,
+}
+
+impl StickyScroll {
+    /// Sticky scroll kosong.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Memperbarui kepala menempel dari scope dokumen dan baris
+    /// gulir saat ini.
+    pub fn update(&mut self, scopes: &[StickyScope], scroll_line: usize, max_headers: usize) {
+        self.headers = sticky_headers(scopes, scroll_line, max_headers);
+    }
+
+    /// Benar bila tidak ada kepala yang menempel.
+    pub fn is_empty(&self) -> bool {
+        self.headers.is_empty()
+    }
+}
+
+/// Bilah status editor: posisi kursor, bahasa, dan ringkasan lain
+/// di kaki chrome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorStatusBar {
+    /// Baris kursor, berbasis nol (ditampilkan berbasis satu).
+    pub line: usize,
+    /// Kolom kursor, berbasis nol (ditampilkan berbasis satu).
+    pub column: usize,
+    /// Nama bahasa dokumen aktif, mis. "Rust".
+    pub language: String,
+    /// Jumlah kursor/selection aktif; ditampilkan bila lebih dari 1.
+    pub selection_count: usize,
+    /// Ringkasan diagnostik, mis. "✕ 2  ⚠ 1", bila ada.
+    pub diagnostics: Option<String>,
+    /// Teks tambahan di ujung kanan, mis. encoding atau akhir baris.
+    pub extra: Option<String>,
+}
+
+impl Default for EditorStatusBar {
+    fn default() -> Self {
+        Self::new(0, 0, "Teks Polos")
+    }
+}
+
+impl EditorStatusBar {
+    /// Bilah status pada posisi dan bahasa tersebut.
+    pub fn new(line: usize, column: usize, language: impl Into<String>) -> Self {
+        Self {
+            line,
+            column,
+            language: language.into(),
+            selection_count: 1,
+            diagnostics: None,
+            extra: None,
+        }
+    }
+
+    /// Label posisi kursor untuk ditampilkan, berbasis satu.
+    pub fn position_label(&self) -> String {
+        format!("Baris {}, Kolom {}", self.line + 1, self.column + 1)
+    }
+}
+
+/// Chrome editor siap pakai (opsional): merangkai tab bar berkas,
+/// breadcrumb simbol, bilah cari/ganti terpadu, area editor host,
+/// dan bilah status posisi kursor/bahasa menjadi satu kolom.
+///
+/// Chrome ini murni perangkai komponen yang sudah ada
+/// ([`TabBar`], [`Breadcrumb`], [`FindReplaceBar`]); area editornya
+/// sendiri dipasok host sebagai element (mis. `CodeEditor` dari
+/// crate editor) sehingga host lama yang tidak memakainya tidak
+/// berubah sama sekali. Peristiwa komponen diteruskan apa adanya
+/// sebagai [`ComponentEvent`] (tab: `Selected("TabBar", i)`,
+/// breadcrumb: `Selected("breadcrumb", i)`, cari/ganti:
+/// `FindReplaceBar:*`), dipetakan ke pesan host lewat
+/// [`EditorChrome::view`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorChrome {
+    /// Tab bar berkas terbuka.
+    pub tabs: TabBar,
+    /// Breadcrumb jalur/simbol dokumen aktif.
+    pub breadcrumb: Breadcrumb,
+    /// Bilah cari/ganti terpadu; tertutup berarti tidak digambar.
+    pub find: FindReplaceBar,
+    /// Bilah status di kaki chrome.
+    pub status: EditorStatusBar,
+    /// Tampilkan tab bar.
+    pub show_tabs: bool,
+    /// Tampilkan breadcrumb.
+    pub show_breadcrumb: bool,
+    /// Tampilkan bilah status.
+    pub show_status: bool,
+}
+
+impl Default for EditorChrome {
+    fn default() -> Self {
+        Self::new(
+            TabBar::default(),
+            Breadcrumb::default(),
+            EditorStatusBar::default(),
+        )
+    }
+}
+
+impl EditorChrome {
+    /// Chrome dari tab bar, breadcrumb, dan bilah status; bilah
+    /// cari/ganti mulai tertutup.
+    pub fn new(tabs: TabBar, breadcrumb: Breadcrumb, status: EditorStatusBar) -> Self {
+        Self {
+            tabs,
+            breadcrumb,
+            find: FindReplaceBar::new(),
+            status,
+            show_tabs: true,
+            show_breadcrumb: true,
+            show_status: true,
+        }
+    }
+
+    /// Memasang bilah cari/ganti yang sudah diatur host.
+    pub fn with_find(mut self, find: FindReplaceBar) -> Self {
+        self.find = find;
+        self
+    }
+
+    /// Menampilkan/menyembunyikan tab bar.
+    pub fn show_tabs(mut self, show: bool) -> Self {
+        self.show_tabs = show;
+        self
+    }
+
+    /// Menampilkan/menyembunyikan breadcrumb.
+    pub fn show_breadcrumb(mut self, show: bool) -> Self {
+        self.show_breadcrumb = show;
+        self
+    }
+
+    /// Menampilkan/menyembunyikan bilah status.
+    pub fn show_status(mut self, show: bool) -> Self {
+        self.show_status = show;
+        self
+    }
+
+    /// Memperbarui posisi kursor dan bahasa pada bilah status,
+    /// mis. sesudah setiap peristiwa editor host.
+    pub fn set_cursor(&mut self, line: usize, column: usize, language: impl Into<String>) {
+        self.status.line = line;
+        self.status.column = column;
+        self.status.language = language.into();
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Tampilan iced native
 // ---------------------------------------------------------------------------
@@ -1759,13 +2128,14 @@ impl Gutter {
     }
 }
 
-/// Program canvas minimap: blok baris dokumen dan persegi viewport.
+/// Program canvas minimap: segmen token tekstur dan persegi viewport.
 struct MinimapProgram {
     rows: usize,
+    total_lines: usize,
     viewport: Option<MinimapViewport>,
     background: iced::Color,
-    bar: iced::Color,
     viewport_border: iced::Color,
+    texture: Option<Arc<MinimapTexture>>,
 }
 
 impl canvas::Program<ComponentEvent> for MinimapProgram {
@@ -1810,14 +2180,44 @@ impl canvas::Program<ComponentEvent> for MinimapProgram {
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), self.background);
-        // Lebar batang lama berputar pada daftar tetap ini.
-        const WIDTHS: [f32; 10] = [38.0, 22.0, 44.0, 30.0, 48.0, 18.0, 40.0, 26.0, 34.0, 46.0];
-        for row_index in 0..self.rows {
-            frame.fill_rectangle(
-                Point::new(6.0, 6.0 + row_index as f32 * 7.0),
-                Size::new(WIDTHS[row_index % WIDTHS.len()], 4.0),
-                self.bar,
-            );
+        // Tekstur asli: segmen token berwarna diskalakan ke baris
+        // minimap; baris minimap yang mewakili banyak baris dokumen
+        // menggambar contoh baris-barisnya bertumpuk (maks 8).
+        // Tanpa tekstur tidak ada batang karangan yang digambar.
+        if let Some(texture) = &self.texture {
+            let total = self.total_lines.max(1);
+            let rows = self.rows.max(1);
+            let scale = 52.0 / texture.max_column().max(40) as f32;
+            let mut drawn = 0_usize;
+            for row_index in 0..self.rows {
+                let line_start = row_index * total / rows;
+                let line_end = ((row_index + 1) * total / rows)
+                    .max(line_start + 1)
+                    .min(total);
+                let represented = line_end.saturating_sub(line_start).max(1);
+                let stride = represented.div_ceil(8).max(1);
+                let mut line = line_start;
+                while line < line_end && drawn < 6000 {
+                    for token in texture.line_tokens(line) {
+                        let x = 6.0 + token.start_column as f32 * scale;
+                        if x >= 62.0 {
+                            continue;
+                        }
+                        let width =
+                            ((token.end_column - token.start_column) as f32 * scale).max(1.0);
+                        frame.fill_rectangle(
+                            Point::new(x, 6.0 + row_index as f32 * 7.0),
+                            Size::new(width.min(62.0 - x), 4.0),
+                            iced::Color {
+                                a: 0.8,
+                                ..iced_color(token.color)
+                            },
+                        );
+                        drawn += 1;
+                    }
+                    line += stride;
+                }
+            }
         }
         if let Some(viewport) = self.viewport {
             let top = 6.0 + viewport.start_row as f32 * 7.0;
@@ -1848,8 +2248,8 @@ impl canvas::Program<ComponentEvent> for MinimapProgram {
 }
 
 impl Minimap {
-    /// Gambar minimap lama: kotak lebar 64 radius 7 latar gutter
-    /// berbingkai, batang redup opacity 0.65 tinggi 4 berjarak 3,
+    /// Gambar minimap: kotak lebar 64 radius 7 latar gutter
+    /// berbingkai, segmen token tekstur asli setinggi 4 berjarak 3,
     /// persegi viewport hanya berbingkai aksen. Klik melaporkan
     /// `ValueChanged("Minimap", pecahan baris)`.
     pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
@@ -1859,13 +2259,11 @@ impl Minimap {
         let height = 12.0 + rows as f32 * 7.0 - 3.0;
         let program = MinimapProgram {
             rows,
+            total_lines: self.total_lines,
             viewport: self.viewport_rect(),
             background: iced_color(theme.gutter_background),
-            bar: iced::Color {
-                a: 0.65,
-                ..iced_color(muted(theme))
-            },
             viewport_border: iced_color(theme.accent),
+            texture: self.texture.clone(),
         };
         let theme = theme.clone();
         container(
@@ -2228,6 +2626,155 @@ impl FindReplaceBar {
     }
 }
 
+impl StickyScroll {
+    /// Gambar kepala menempel sebagai deretan baris latar baris
+    /// saat ini berbingkai bawah, menjorok menurut kedalaman. Klik
+    /// melaporkan `Selected("StickyScroll", baris kepala)`. Kosong
+    /// berarti element kosong.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        if self.headers.is_empty() {
+            return space().width(0.0).height(0.0).into();
+        }
+        let rows: Vec<Element<'_, ComponentEvent>> = self
+            .headers
+            .iter()
+            .map(|header| {
+                let theme_row = theme.clone();
+                button(
+                    row(vec![
+                        muted_text((header.start_line + 1).to_string(), 11.0, theme),
+                        text(header.label.clone())
+                            .size(12)
+                            .font(iced::Font::MONOSPACE)
+                            .color(iced_color(theme.foreground))
+                            .into(),
+                    ])
+                    .spacing(8)
+                    .align_y(alignment::Vertical::Center),
+                )
+                .width(Length::Fill)
+                .padding([3.0, 8.0 + header.depth as f32 * 16.0])
+                .on_press(ComponentEvent::Selected(
+                    "StickyScroll".to_string(),
+                    header.start_line,
+                ))
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(iced_color(
+                        if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                            hover(&theme_row)
+                        } else {
+                            theme_row.current_line
+                        },
+                    ))),
+                    text_color: iced_color(theme_row.foreground),
+                    border: Border {
+                        color: iced_color(theme_row.border),
+                        width: 0.0,
+                        radius: 0.0.into(),
+                    },
+                    shadow: Shadow::default(),
+                    snap: false,
+                })
+                .into()
+            })
+            .collect();
+        column(rows).spacing(0).width(Length::Fill).into()
+    }
+}
+
+impl EditorStatusBar {
+    /// Gambar bilah status: posisi kursor dan bahasa di kiri,
+    /// diagnostik/selection/ekstra menyusul, latar `raised`
+    /// berbingkai atas.
+    pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let mut parts: Vec<Element<'_, ComponentEvent>> = vec![
+            themed_text(self.position_label(), 11.5, muted(theme)),
+            themed_text(self.language.clone(), 11.5, muted(theme)),
+        ];
+        if self.selection_count > 1 {
+            parts.push(themed_text(
+                format!("{} kursor", self.selection_count),
+                11.5,
+                muted(theme),
+            ));
+        }
+        if let Some(diagnostics) = &self.diagnostics {
+            parts.push(themed_text(diagnostics.clone(), 11.5, muted(theme)));
+        }
+        parts.push(space().width(Length::Fill).into());
+        if let Some(extra) = &self.extra {
+            parts.push(themed_text(extra.clone(), 11.5, faint(theme)));
+        }
+        let theme = theme.clone();
+        container(
+            row(parts)
+                .spacing(14)
+                .align_y(alignment::Vertical::Center)
+                .width(Length::Fill),
+        )
+        .padding([4.0, 10.0])
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            text_color: Some(iced_color(theme.foreground)),
+            background: Some(Background::Color(iced_color(raised(&theme)))),
+            border: Border {
+                color: iced_color(theme.border),
+                width: 1.0,
+                radius: 0.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        })
+        .into()
+    }
+}
+
+impl EditorChrome {
+    /// Merangkai chrome mengelilingi element editor host: tab bar,
+    /// breadcrumb, bilah cari/ganti (bila terbuka), editor, lalu
+    /// bilah status. Peristiwa komponen dipetakan ke pesan host
+    /// lewat `From<ComponentEvent>`; peristiwa editor host sendiri
+    /// tidak disentuh.
+    pub fn view<'a, Message>(
+        &'a self,
+        theme: &Theme,
+        editor: Element<'a, Message>,
+    ) -> Element<'a, Message>
+    where
+        Message: From<ComponentEvent> + Clone + 'a,
+    {
+        let mut parts: Vec<Element<'a, Message>> = Vec::new();
+        if self.show_tabs && !self.tabs.tabs.is_empty() {
+            parts.push(self.tabs.view(theme).map(Message::from));
+        }
+        if self.show_breadcrumb && !self.breadcrumb.items.is_empty() {
+            parts.push(self.breadcrumb.view(theme).map(Message::from));
+        }
+        if self.find.is_open() {
+            parts.push(self.find.view(theme).map(Message::from));
+        }
+        parts.push(editor);
+        if self.show_status {
+            parts.push(self.status.view(theme).map(Message::from));
+        }
+        column(parts)
+            .spacing(6)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    /// Seperti [`EditorChrome::view`] untuk host yang pesannya
+    /// memang [`ComponentEvent`].
+    pub fn view_component<'a>(
+        &'a self,
+        theme: &Theme,
+        editor: Element<'a, ComponentEvent>,
+    ) -> Element<'a, ComponentEvent> {
+        self.view(theme, editor)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2544,5 +3091,84 @@ mod tests {
         let (text, replaced) = bar.replace_all("a1 b22");
         assert_eq!((text.as_str(), replaced), ("a# b#", 2));
         assert_eq!(bar.match_count(), 0);
+    }
+    #[test]
+    fn minimap_texture_dan_cache_invalidasi_versi() {
+        use std::cell::Cell;
+        let token = |line, start, end| MinimapToken {
+            line,
+            start_column: start,
+            end_column: end,
+            color: Color::rgb(255, 0, 0),
+        };
+        let texture = MinimapTexture::build(
+            3,
+            7,
+            [
+                token(0, 0, 2),
+                token(0, 3, 7),
+                token(2, 2, 5),
+                token(9, 0, 1),
+            ],
+        );
+        assert_eq!(texture.line_tokens(0).len(), 2);
+        assert!(texture.line_tokens(1).is_empty());
+        assert_eq!(texture.max_column(), 7);
+        assert!(texture.is_current(7, 3));
+        assert!(!texture.is_current(8, 3));
+
+        let builds = Cell::new(0);
+        let mut cache = MinimapTextureCache::new();
+        let build = |version: u64| {
+            builds.set(builds.get() + 1);
+            MinimapTexture::build(3, version, [token(0, 0, 2)])
+        };
+        let first = cache.get_or_build(1, 3, || build(1));
+        let again = cache.get_or_build(1, 3, || build(1));
+        assert_eq!(builds.get(), 1);
+        assert!(Arc::ptr_eq(&first, &again));
+        // Versi buffer berubah: tekstur lama dibuang.
+        let next = cache.get_or_build(2, 3, || build(2));
+        assert_eq!(builds.get(), 2);
+        assert_eq!(next.buffer_version(), 2);
+        cache.invalidate();
+        assert!(!cache.is_valid(2, 3));
+
+        let minimap = Minimap::new(3, 10).with_texture(next);
+        assert_eq!(minimap.texture().unwrap().buffer_version(), 2);
+    }
+
+    #[test]
+    fn sticky_scroll_memilih_kepala_yang_benar() {
+        let scopes = vec![
+            StickyScope::new(0, 8, "impl Mesin {"),
+            StickyScope::new(1, 4, "fn jalan() {").with_depth(1),
+            StickyScope::new(2, 3, "if siap {").with_depth(2),
+            StickyScope::new(5, 7, "fn berhenti() {").with_depth(1),
+        ];
+        assert!(sticky_headers(&scopes, 0, 4).is_empty());
+        let headers = sticky_headers(&scopes, 3, 4);
+        let labels: Vec<&str> = headers.iter().map(|header| header.label.as_str()).collect();
+        assert_eq!(labels, vec!["impl Mesin {", "fn jalan() {", "if siap {"]);
+        assert_eq!(sticky_headers(&scopes, 3, 1)[0].label, "if siap {");
+        let headers = sticky_headers(&scopes, 6, 4);
+        let labels: Vec<&str> = headers.iter().map(|header| header.label.as_str()).collect();
+        assert_eq!(labels, vec!["impl Mesin {", "fn berhenti() {"]);
+        let mut sticky = StickyScroll::new();
+        sticky.update(&scopes, 3, 4);
+        assert_eq!(sticky.headers.len(), 3);
+        sticky.update(&scopes, 0, 4);
+        assert!(sticky.is_empty());
+    }
+
+    #[test]
+    fn editor_chrome_status_dan_kursor() {
+        let mut chrome = EditorChrome::default();
+        chrome.set_cursor(4, 9, "Rust");
+        assert_eq!(chrome.status.position_label(), "Baris 5, Kolom 10");
+        assert_eq!(chrome.status.language, "Rust");
+        assert!(!chrome.find.is_open());
+        chrome.find.open(true);
+        assert!(chrome.find.is_open() && chrome.find.show_replace);
     }
 }

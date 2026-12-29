@@ -56,6 +56,17 @@
 //! bisa diakses dengan `&mut`; melipat lewat jalur lain (menu,
 //! `Action::FoldAll` dari aplikasi) tidak terlihat widget sampai
 //! ada akses baca `&self` untuk keadaan lipatan.
+//!
+//! Soft-wrap ([`SoftWrap`], dari state atau
+//! [`CodeEditor::soft_wrap`]) memutus baris panjang menjadi baris
+//! visual: gambar, kursor, seleksi, preedit IME, klik, dan navigasi
+//! atas/bawah semuanya mengikuti baris visual itu. Dengan wrap,
+//! host sebaiknya mengendalikan gulir per baris visual lewat
+//! [`CodeEditor::scroll_row`] dan [`ensure_visible_scroll_row`];
+//! `scroll_line` lama tetap bekerja sebagai baris buffer pertama.
+//! Minimap menggambar tekstur token highlight asli (cache per versi
+//! buffer), dan [`CodeEditor::sticky_scroll`] menempelkan kepala
+//! scope di atas viewport saat digulir.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -80,9 +91,11 @@ use iced::{
     Size,
 };
 
+use crate::wrap::{char_cells, visual_column, VisualLineMap};
 use crate::{
-    compute_fold_ranges, Action, BracketPair, Color, DiagnosticSeverity, EditorState, FoldRange,
-    HighlightSpan, KeyCode, KeyEvent, Keymap, LanguageRegistry, Modifiers, Selection,
+    compute_fold_ranges, sticky_headers, sticky_scopes, Action, BracketPair, Color,
+    DiagnosticSeverity, EditorState, FoldRange, HighlightSpan, KeyCode, KeyEvent, Keymap,
+    LanguageRegistry, MinimapTexture, Modifiers, Selection, SoftWrap, StickyScope, Theme,
 };
 
 /// Peristiwa yang diterbitkan [`CodeEditor`] ke aplikasi.
@@ -150,6 +163,10 @@ pub struct CodeEditor<'a> {
     show_minimap: bool,
     completion_mode: bool,
     diagnostics: Option<&'a [EditorDiagnostic]>,
+    soft_wrap: Option<SoftWrap>,
+    scroll_row: Option<usize>,
+    sticky_scroll: bool,
+    sticky_max_headers: usize,
 }
 
 impl<'a> CodeEditor<'a> {
@@ -172,6 +189,10 @@ impl<'a> CodeEditor<'a> {
             show_minimap: false,
             completion_mode: false,
             diagnostics: None,
+            soft_wrap: None,
+            scroll_row: None,
+            sticky_scroll: false,
+            sticky_max_headers: 4,
         }
     }
 
@@ -289,6 +310,39 @@ impl<'a> CodeEditor<'a> {
         (((height - 16.0) / line_height).floor() as usize).max(1)
     }
 
+    /// Mode soft-wrap widget, menimpa mode dari state. Tanpa ini
+    /// widget mengikuti [`EditorState::soft_wrap`].
+    pub fn soft_wrap(mut self, soft_wrap: SoftWrap) -> Self {
+        self.soft_wrap = Some(soft_wrap);
+        self
+    }
+
+    /// Baris visual pertama yang ditampilkan (terkendali aplikasi).
+    /// Inilah satuan gulir yang tepat saat soft-wrap aktif:
+    /// [`CodeEditorEvent::Scroll`] lalu berdelta baris visual, dan
+    /// host menjaga kursor terlihat dengan
+    /// [`ensure_visible_scroll_row`]. Tanpa ini gulir memakai
+    /// `scroll_line` (baris buffer) seperti sebelumnya.
+    pub fn scroll_row(mut self, scroll_row: usize) -> Self {
+        self.scroll_row = Some(scroll_row);
+        self
+    }
+
+    /// Tempelkan kepala scope/fungsi di atas viewport saat digulir
+    /// (sticky scroll). Bawaan mati; klik kepala menempel menggulir
+    /// kembali ke baris kepalanya.
+    pub fn sticky_scroll(mut self, sticky: bool) -> Self {
+        self.sticky_scroll = sticky;
+        self
+    }
+
+    /// Jumlah kepala scope menempel terbanyak (yang terdalam
+    /// dipertahankan). Bawaan 4.
+    pub fn sticky_max_headers(mut self, max_headers: usize) -> Self {
+        self.sticky_max_headers = max_headers;
+        self
+    }
+
     /// Mengubah widget menjadi [`Element`] iced.
     pub fn view(self) -> Element<'a, CodeEditorEvent> {
         Element::new(self)
@@ -342,6 +396,7 @@ impl<'a> CodeEditor<'a> {
 
     fn cache_valid(&self, cache: &Cache) -> bool {
         cache.language == self.state.language_id().as_str()
+            && cache.theme == *self.state.theme()
             && Arc::ptr_eq(&cache.registry, self.state.registry())
             && cache.text.len() == self.state.buffer().len_bytes()
             && chunks_equal(&cache.text, self.state)
@@ -358,6 +413,18 @@ impl<'a> CodeEditor<'a> {
             None => (BracketPair::DEFAULTS.to_vec(), 4),
         };
         let folds = compute_fold_ranges(&text, &pairs, tab_size, &highlights);
+        // Tekstur minimap dibangun bersama cache teks/highlight ini,
+        // jadi ia hanya dibangun ulang saat versi buffer (isi teks)
+        // atau bahasa berubah, bukan per frame.
+        let theme = self.state.theme().clone();
+        let registry = Arc::clone(self.state.registry());
+        let minimap = MinimapTexture::build(
+            &text,
+            self.state.buffer().version(),
+            &highlights,
+            theme.foreground,
+            |span| registry.resolve_color(span, &theme),
+        );
         let mut line_starts = vec![0_usize];
         for (index, byte) in text.bytes().enumerate() {
             if byte == b'\n' {
@@ -366,11 +433,13 @@ impl<'a> CodeEditor<'a> {
         }
         Cache {
             language: self.state.language_id().as_str().to_owned(),
+            theme: self.state.theme().clone(),
             registry: Arc::clone(self.state.registry()),
             text,
             highlights,
             folds,
             line_starts,
+            minimap,
         }
     }
 
@@ -381,6 +450,7 @@ impl<'a> CodeEditor<'a> {
                 highlights: Cow::Borrowed(cache.highlights.as_slice()),
                 folds: Cow::Borrowed(cache.folds.as_slice()),
                 line_starts: Cow::Borrowed(cache.line_starts.as_slice()),
+                minimap: Cow::Borrowed(&cache.minimap),
             };
         }
         let built = self.build_cache();
@@ -389,6 +459,7 @@ impl<'a> CodeEditor<'a> {
             highlights: Cow::Owned(built.highlights),
             folds: Cow::Owned(built.folds),
             line_starts: Cow::Owned(built.line_starts),
+            minimap: Cow::Owned(built.minimap),
         }
     }
 
@@ -399,6 +470,7 @@ impl<'a> CodeEditor<'a> {
             .is_some_and(|cache| self.cache_valid(cache));
         if !valid {
             internal.cache = Some(self.build_cache());
+            internal.visual_cache = None;
         }
     }
 }
@@ -421,6 +493,19 @@ pub fn ensure_visible_scroll(scroll_line: usize, cursor_line: usize, visible_row
     } else {
         scroll_line
     }
+}
+
+/// Pasangan [`ensure_visible_scroll`] untuk gulir per baris visual
+/// ([`CodeEditor::scroll_row`]): menjaga baris visual kursor tetap
+/// terlihat. Baris visual kursor didapat dari
+/// [`VisualLineMap::row_for_offset`] pada
+/// [`EditorState::visual_line_map`].
+pub fn ensure_visible_scroll_row(
+    scroll_row: usize,
+    cursor_row: usize,
+    visible_rows: usize,
+) -> usize {
+    ensure_visible_scroll(scroll_row, cursor_row, visible_rows)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -460,11 +545,13 @@ impl Metrics {
 
 struct Cache {
     language: String,
+    theme: Theme,
     registry: Arc<LanguageRegistry>,
     text: String,
     highlights: Vec<HighlightSpan>,
     folds: Vec<FoldRange>,
     line_starts: Vec<usize>,
+    minimap: MinimapTexture,
 }
 
 struct Document<'a> {
@@ -472,6 +559,7 @@ struct Document<'a> {
     highlights: Cow<'a, [HighlightSpan]>,
     folds: Cow<'a, [FoldRange]>,
     line_starts: Cow<'a, [usize]>,
+    minimap: Cow<'a, MinimapTexture>,
 }
 
 impl Document<'_> {
@@ -535,6 +623,18 @@ struct Internal {
     wheel_accum: f32,
     h_wheel_accum: f32,
     scrollbar_dragging: bool,
+    goal_column: Option<usize>,
+    visual_cache: Option<VisualCache>,
+}
+
+/// Peta baris visual tersimpan beserta kunci keabsahannya: versi
+/// buffer, panjang teks, kolom putus, dan himpunan lipatan.
+struct VisualCache {
+    version: u64,
+    text_len: usize,
+    wrap_column: Option<usize>,
+    folded: BTreeSet<usize>,
+    map: VisualLineMap,
 }
 
 impl Default for Internal {
@@ -552,6 +652,8 @@ impl Default for Internal {
             wheel_accum: 0.0,
             h_wheel_accum: 0.0,
             scrollbar_dragging: false,
+            goal_column: None,
+            visual_cache: None,
         }
     }
 }
@@ -623,101 +725,6 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     truncated
 }
 
-/// Sel visual satu karakter: tab selalu 4 sel seperti panel lama,
-/// karakter lebar (CJK, emoji) 2 sel, sisanya 1 sel.
-fn char_cells(ch: char) -> usize {
-    match ch {
-        '\t' => 4,
-        ch if is_zero_width(ch) => 0,
-        ch if is_wide(ch) => 2,
-        _ => 1,
-    }
-}
-
-/// Karakter yang tidak memakan sel grid sendiri: tanda gabung
-/// (combining marks), pemilih variasi, penggabung lebar-nol, dan
-/// kontrol. Tanpa ini, teks seperti "e\u{301}" atau emoji berurutan
-/// ZWJ menggeser kolom kursor/seleksi dari glif yang digambar.
-fn is_zero_width(ch: char) -> bool {
-    matches!(ch as u32,
-        0x00..=0x1F
-        | 0x7F..=0x9F
-        | 0x0300..=0x036F
-        | 0x0483..=0x0489
-        | 0x0591..=0x05BD
-        | 0x0610..=0x061A
-        | 0x064B..=0x065F
-        | 0x0670
-        | 0x06D6..=0x06DC
-        | 0x0E31
-        | 0x0E34..=0x0E3A
-        | 0x0E47..=0x0E4E
-        | 0x1AB0..=0x1AFF
-        | 0x1DC0..=0x1DFF
-        | 0x200B..=0x200F
-        | 0x202A..=0x202E
-        | 0x2060..=0x2064
-        | 0x20D0..=0x20FF
-        | 0x3099..=0x309A
-        | 0xFE00..=0xFE0F
-        | 0xFE20..=0xFE2F
-        | 0xFEFF
-        | 0xFFF9..=0xFFFB
-        | 0x101FD
-        | 0x102E0
-        | 0x10376..=0x1037A
-        | 0x10A01..=0x10A0F
-        | 0x1BCA0..=0x1BCAF
-        | 0x1D165..=0x1D169
-        | 0x1D16D..=0x1D172
-        | 0x1D17B..=0x1D182
-        | 0x1D185..=0x1D18B
-        | 0x1D1AA..=0x1D1AD
-        | 0x1D242..=0x1D244
-        | 0xE0020..=0xE007F
-        | 0xE0100..=0xE01EF)
-}
-
-fn is_wide(ch: char) -> bool {
-    matches!(ch as u32,
-        0x1100..=0x115F
-        | 0x2E80..=0xA4CF
-        | 0xAC00..=0xD7A3
-        | 0xF900..=0xFAFF
-        | 0xFE30..=0xFE6F
-        | 0xFF00..=0xFF60
-        | 0xFFE0..=0xFFE6
-        | 0x1F300..=0x1F64F
-        | 0x1F900..=0x1F9FF
-        | 0x20000..=0x3FFFD)
-}
-
-/// Kolom visual offset byte di dalam satu baris.
-fn visual_column(line: &str, byte_in_line: usize) -> usize {
-    let mut column = 0;
-    for (index, ch) in line.char_indices() {
-        if index >= byte_in_line {
-            break;
-        }
-        column += char_cells(ch);
-    }
-    column
-}
-
-/// Offset byte terdekat untuk kolom visual target di dalam baris,
-/// meniru `closest_index_for_x` panel lama.
-fn byte_at_visual(line: &str, target_column: usize) -> usize {
-    let mut column = 0;
-    for (index, ch) in line.char_indices() {
-        let cells = char_cells(ch);
-        if target_column <= column + cells / 2 {
-            return index;
-        }
-        column += cells;
-    }
-    line.len()
-}
-
 /// Mengembangkan tab menjadi 4 spasi untuk digambar; mengembalikan
 /// teks dan kolom visual akhir.
 fn expand_tabs(text: &str, start_column: usize) -> (String, usize) {
@@ -739,37 +746,12 @@ fn expand_tabs(text: &str, start_column: usize) -> (String, usize) {
     (expanded, column)
 }
 
-/// Baris dokumen yang tampil mulai `scroll_line`, melewati baris
-/// yang disembunyikan lipatan, sebanyak `max_rows`.
-fn visible_rows(
-    doc: &Document<'_>,
-    scroll_line: usize,
-    max_rows: usize,
-    folded: &BTreeSet<usize>,
-) -> Vec<usize> {
-    let total = doc.line_count();
-    let hidden: Vec<(usize, usize)> = doc
-        .folds
+/// Baris buffer yang disembunyikan lipatan internal widget.
+fn is_hidden_line(doc: &Document<'_>, folded: &BTreeSet<usize>, line: usize) -> bool {
+    doc.folds
         .iter()
         .filter(|range| folded.contains(&range.start_line))
-        .map(|range| (range.start_line + 1, range.end_line))
-        .collect();
-    let mut rows = Vec::with_capacity(max_rows.min(total));
-    let mut hidden_index = 0;
-    let mut line = scroll_line.min(total.saturating_sub(1));
-    while line < total && rows.len() < max_rows {
-        while hidden_index < hidden.len() && hidden[hidden_index].1 < line {
-            hidden_index += 1;
-        }
-        let is_hidden = hidden_index < hidden.len()
-            && hidden[hidden_index].0 <= line
-            && line <= hidden[hidden_index].1;
-        if !is_hidden {
-            rows.push(line);
-        }
-        line += 1;
-    }
-    rows
+        .any(|range| range.hides(line))
 }
 
 /// Rentang kata persis di `offset` untuk klik ganda: kelas karakter
@@ -943,9 +925,154 @@ fn ui_font() -> Font {
 }
 
 impl CodeEditor<'_> {
-    /// Baris dan offset byte pada titik mouse, meniru
-    /// `editor_offset_at` panel lama (baris dijepit ke baris
-    /// terlihat terakhir, kolom ke batas karakter terdekat).
+    fn effective_soft_wrap(&self) -> SoftWrap {
+        self.soft_wrap.unwrap_or_else(|| self.state.soft_wrap())
+    }
+
+    fn wrap_enabled(&self) -> bool {
+        self.effective_soft_wrap().is_enabled()
+    }
+
+    /// Lebar area teks dalam sel pada lebar widget ini.
+    fn editor_columns(&self, width: f32, metrics: &Metrics) -> usize {
+        let text_width = width - metrics.text_x - metrics.scrollbar_width - metrics.minimap_width;
+        ((text_width / metrics.char_width).floor() as usize).max(1)
+    }
+
+    fn wrap_column(&self, width: f32, metrics: &Metrics) -> Option<usize> {
+        self.effective_soft_wrap()
+            .wrap_column(Some(self.editor_columns(width, metrics)))
+    }
+
+    fn build_visual_map(
+        &self,
+        doc: &Document<'_>,
+        folded: &BTreeSet<usize>,
+        width: f32,
+        metrics: &Metrics,
+    ) -> VisualLineMap {
+        VisualLineMap::build(&doc.text, self.wrap_column(width, metrics), |line| {
+            is_hidden_line(doc, folded, line)
+        })
+    }
+
+    /// Peta baris visual untuk lebar ini, dari cache internal bila
+    /// kunci keabsahannya masih cocok.
+    fn visual_map<'b>(
+        &self,
+        doc: &Document<'_>,
+        internal: &'b Internal,
+        bounds: Rectangle,
+        metrics: &Metrics,
+    ) -> Cow<'b, VisualLineMap> {
+        let wrap_column = self.wrap_column(bounds.width, metrics);
+        if let Some(cache) = &internal.visual_cache {
+            if cache.version == self.state.buffer().version()
+                && cache.text_len == doc.text.len()
+                && cache.wrap_column == wrap_column
+                && cache.folded == internal.folded
+            {
+                return Cow::Borrowed(&cache.map);
+            }
+        }
+        Cow::Owned(self.build_visual_map(doc, &internal.folded, bounds.width, metrics))
+    }
+
+    fn refresh_visual_cache(&self, internal: &mut Internal, width: f32, metrics: &Metrics) {
+        let doc = self.document(internal.cache.as_ref());
+        let wrap_column = self.wrap_column(width, metrics);
+        let valid = internal.visual_cache.as_ref().is_some_and(|cache| {
+            cache.version == self.state.buffer().version()
+                && cache.text_len == doc.text.len()
+                && cache.wrap_column == wrap_column
+                && cache.folded == internal.folded
+        });
+        if !valid {
+            let map = self.build_visual_map(&doc, &internal.folded, width, metrics);
+            internal.visual_cache = Some(VisualCache {
+                version: self.state.buffer().version(),
+                text_len: doc.text.len(),
+                wrap_column,
+                folded: internal.folded.clone(),
+                map,
+            });
+        }
+    }
+
+    /// Indeks baris visual pertama yang ditampilkan menurut satuan
+    /// gulir host (`scroll_row` bila diberikan, selain itu baris
+    /// buffer `scroll_line`).
+    fn start_row(&self, map: &VisualLineMap) -> usize {
+        if let Some(scroll_row) = self.scroll_row {
+            return scroll_row.min(map.row_count().saturating_sub(1));
+        }
+        let total_lines = map.rows().last().map_or(0, |row| row.buffer_line + 1);
+        let mut line = self.scroll_line.min(total_lines.saturating_sub(1));
+        loop {
+            if let Some(row) = map.first_row_of_line(line) {
+                return row;
+            }
+            if line == 0 {
+                return 0;
+            }
+            line -= 1;
+        }
+    }
+
+    /// Indeks baris visual yang terlihat pada tinggi ini.
+    fn visible_visual_rows(
+        &self,
+        map: &VisualLineMap,
+        bounds: Rectangle,
+        metrics: &Metrics,
+    ) -> Vec<usize> {
+        let start = self.start_row(map);
+        let max_rows = metrics.rows_for_height(bounds.height);
+        (start..(start + max_rows).min(map.row_count())).collect()
+    }
+
+    /// Satuan gulir host saat ini dan jumlah satuannya: baris
+    /// visual bila `scroll_row` dipakai, selain itu baris buffer.
+    fn scroll_units(&self, map: &VisualLineMap, doc: &Document<'_>) -> (usize, usize) {
+        if self.scroll_row.is_some() {
+            (self.start_row(map), map.row_count().max(1))
+        } else {
+            (
+                self.scroll_line.min(doc.line_count().saturating_sub(1)),
+                doc.line_count().max(1),
+            )
+        }
+    }
+
+    /// Delta [`CodeEditorEvent::Scroll`] untuk menggulir ke baris
+    /// buffer `line`, dalam satuan gulir host.
+    fn scroll_delta_to_line(&self, map: &VisualLineMap, doc: &Document<'_>, line: usize) -> f32 {
+        if self.scroll_row.is_some() {
+            let target = map
+                .first_row_of_line(line)
+                .unwrap_or_else(|| self.start_row(map));
+            target as f32 - self.start_row(map) as f32
+        } else {
+            let current = self.scroll_line.min(doc.line_count().saturating_sub(1));
+            line.min(doc.line_count().saturating_sub(1)) as f32 - current as f32
+        }
+    }
+
+    /// Kepala scope menempel untuk viewport ini, bila sticky aktif.
+    fn sticky_headers_for(&self, doc: &Document<'_>, map: &VisualLineMap) -> Vec<StickyScope> {
+        if !self.sticky_scroll || self.sticky_max_headers == 0 {
+            return Vec::new();
+        }
+        let first_line = map
+            .row(self.start_row(map))
+            .map_or(0, |row| row.buffer_line);
+        let scopes = sticky_scopes(&doc.text, &doc.folds);
+        sticky_headers(&scopes, first_line, self.sticky_max_headers)
+    }
+
+    /// Baris buffer dan offset byte pada titik mouse, mengikuti
+    /// baris visual (baris dijepit ke baris visual terlihat
+    /// terakhir, kolom ke batas karakter terdekat).
     fn offset_at(
         &self,
         doc: &Document<'_>,
@@ -954,44 +1081,55 @@ impl CodeEditor<'_> {
         point: Point,
     ) -> (usize, usize) {
         let metrics = self.metrics();
-        let max_rows = metrics.rows_for_height(bounds.height);
-        let rows = visible_rows(doc, self.scroll_line, max_rows, &internal.folded);
+        let map = self.visual_map(doc, internal, bounds, &metrics);
+        let rows = self.visible_visual_rows(&map, bounds, &metrics);
         let rel_y = point.y - bounds.y - metrics.pad_top;
         let row = if rel_y <= 0.0 {
             0
         } else {
             (rel_y / metrics.line_height).floor() as usize
         };
-        let line = rows
+        let row_index = rows
             .get(row.min(rows.len().saturating_sub(1)))
             .copied()
-            .unwrap_or_else(|| self.scroll_line.min(doc.line_count().saturating_sub(1)));
-        let range = doc.line_range(line);
+            .unwrap_or_else(|| self.start_row(&map));
+        let Some(visual) = map.row(row_index) else {
+            return (0, 0);
+        };
         let rel_x = point.x - bounds.x - metrics.text_x;
         if rel_x <= 0.0 {
-            return (line, range.start);
+            return (visual.buffer_line, visual.range.start);
         }
+        let h_offset = if self.wrap_enabled() {
+            0
+        } else {
+            internal.h_offset
+        };
         let target_column =
-            ((rel_x / metrics.char_width) + 0.5).floor().max(0.0) as usize + internal.h_offset;
-        let offset = range.start + byte_at_visual(doc.line_text(line), target_column);
-        (line, offset.min(range.end))
+            ((rel_x / metrics.char_width) + 0.5).floor().max(0.0) as usize + h_offset;
+        let offset = map
+            .offset_at(&doc.text, row_index, target_column)
+            .unwrap_or(visual.range.start);
+        (visual.buffer_line, offset)
     }
 
-    fn row_of_line(
+    /// Baris layar (0 = teratas terlihat) yang memuat offset, bila
+    /// sedang terlihat.
+    fn screen_row_of_offset(
         &self,
-        doc: &Document<'_>,
-        internal: &Internal,
+        map: &VisualLineMap,
         bounds: Rectangle,
-        line: usize,
+        metrics: &Metrics,
+        offset: usize,
     ) -> Option<usize> {
-        let metrics = self.metrics();
-        let rows = visible_rows(
-            doc,
-            self.scroll_line,
-            metrics.rows_for_height(bounds.height),
-            &internal.folded,
-        );
-        rows.iter().position(|row_line| *row_line == line)
+        let row = map.row_for_offset(offset)?;
+        let start = self.start_row(map);
+        let max_rows = metrics.rows_for_height(bounds.height);
+        if row >= start && row < start + max_rows {
+            Some(row - start)
+        } else {
+            None
+        }
     }
 }
 
@@ -1025,38 +1163,41 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
         let metrics = self.metrics();
         let max = limits.max();
         if max.width.is_finite() && max.height.is_finite() {
-            let doc = self.document(internal.cache.as_ref());
-            let cursor = self.state.selection().head;
-            let line = doc.line_of(cursor.min(doc.text.len()));
-            let rows = visible_rows(
-                &doc,
-                self.scroll_line,
-                metrics.rows_for_height(max.height),
-                &internal.folded,
-            );
-            // Geser mendatar tidak boleh melewati ujung baris
-            // terpanjang yang terlihat (layar kosong tanpa jalan
-            // pulang selain Shift+roda balik).
-            let max_column = rows
-                .iter()
-                .map(|row_line| {
-                    let text = doc.line_text(*row_line);
-                    visual_column(text, text.len())
-                })
-                .max()
-                .unwrap_or(0);
-            internal.h_offset = internal.h_offset.min(max_column);
-            if rows.contains(&line) {
-                let range = doc.line_range(line);
-                let column =
-                    visual_column(doc.line_text(line), cursor.min(range.end) - range.start);
-                let text_width =
-                    max.width - metrics.text_x - metrics.scrollbar_width - metrics.minimap_width;
-                let columns_visible = ((text_width / metrics.char_width).floor() as usize).max(1);
-                if column < internal.h_offset {
-                    internal.h_offset = column;
-                } else if column >= internal.h_offset + columns_visible {
-                    internal.h_offset = column + 1 - columns_visible;
+            self.refresh_visual_cache(internal, max.width, &metrics);
+            if self.wrap_enabled() {
+                // Baris terputus selalu mulai di tepi kiri; tidak
+                // ada geser mendatar saat soft-wrap aktif.
+                internal.h_offset = 0;
+            } else {
+                let doc = self.document(internal.cache.as_ref());
+                let bounds = Rectangle::new(Point::ORIGIN, max);
+                let map = self.visual_map(&doc, internal, bounds, &metrics);
+                let rows = self.visible_visual_rows(&map, bounds, &metrics);
+                let cursor = self.state.selection().head;
+                let line = doc.line_of(cursor.min(doc.text.len()));
+                // Geser mendatar tidak boleh melewati ujung baris
+                // terpanjang yang terlihat (layar kosong tanpa jalan
+                // pulang selain Shift+roda balik).
+                let max_column = rows
+                    .iter()
+                    .filter_map(|row| map.row(*row))
+                    .map(|visual| visual.end_column)
+                    .max()
+                    .unwrap_or(0);
+                internal.h_offset = internal.h_offset.min(max_column);
+                if rows.iter().any(|row| {
+                    map.row(*row)
+                        .is_some_and(|visual| visual.buffer_line == line)
+                }) {
+                    let range = doc.line_range(line);
+                    let column =
+                        visual_column(doc.line_text(line), cursor.min(range.end) - range.start);
+                    let columns_visible = self.editor_columns(max.width, &metrics);
+                    if column < internal.h_offset {
+                        internal.h_offset = column;
+                    } else if column >= internal.h_offset + columns_visible {
+                        internal.h_offset = column + 1 - columns_visible;
+                    }
                 }
             }
         }
@@ -1094,16 +1235,17 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
         let theme = self.state.theme();
         let doc = self.document(internal.cache.as_ref());
         let total_lines = doc.line_count();
-        let rows = visible_rows(
-            &doc,
-            self.scroll_line,
-            metrics.rows_for_height(bounds.height),
-            &internal.folded,
-        );
+        let map = self.visual_map(&doc, internal, bounds, &metrics);
+        let rows = self.visible_visual_rows(&map, bounds, &metrics);
+        let h_offset = if self.wrap_enabled() {
+            0
+        } else {
+            internal.h_offset
+        };
         let selections = self.state.selections();
-        let cursor_lines: Vec<usize> = selections
+        let cursor_rows: Vec<usize> = selections
             .iter()
-            .map(|selection| doc.line_of(selection.head.min(doc.text.len())))
+            .filter_map(|selection| map.row_for_offset(selection.head.min(doc.text.len())))
             .collect();
         let primary_line = doc.line_of(self.state.selection().head.min(doc.text.len()));
         let find_state = self.state.find_state();
@@ -1136,11 +1278,20 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 iced_color(theme.gutter_background),
             );
 
-            for (row, &line) in rows.iter().enumerate() {
+            for (row, &row_index) in rows.iter().enumerate() {
+                let Some(visual) = map.row(row_index) else {
+                    continue;
+                };
+                let line = visual.buffer_line;
+                let seg_range = visual.range.clone();
+                let is_first_row = !visual.is_continuation();
+                let is_last_row = map
+                    .row(row_index + 1)
+                    .is_none_or(|next| next.buffer_line != line);
                 let y = bounds.y + metrics.pad_top + row as f32 * metrics.line_height;
                 let range = doc.line_range(line);
                 let line_text = doc.line_text(line);
-                let is_cursor_line = cursor_lines.contains(&line);
+                let is_cursor_line = cursor_rows.contains(&row_index);
                 if is_cursor_line {
                     fill_rect(
                         renderer,
@@ -1160,14 +1311,14 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                                   end: usize,
                                   color: IcedColor,
                                   extend_eol: bool| {
-                    let start_column = visual_column(line_text, start - range.start);
-                    let mut end_column = visual_column(line_text, end - range.start);
+                    let start_column = visual.display_column(line_text, range.start, start);
+                    let mut end_column = visual.display_column(line_text, range.start, end);
                     if extend_eol {
                         end_column += 1;
                     }
                     let x = bounds.x
                         + metrics.text_x
-                        + (start_column as f32 - internal.h_offset as f32) * metrics.char_width;
+                        + (start_column as f32 - h_offset as f32) * metrics.char_width;
                     let width = (end_column - start_column) as f32 * metrics.char_width;
                     let clipped_x = x.max(text_clip.x);
                     let clipped_width = (x + width).min(code_right) - clipped_x;
@@ -1184,7 +1335,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 };
 
                 for found in find_matches {
-                    if found.range.start < range.end && range.start < found.range.end {
+                    if found.range.start < seg_range.end && seg_range.start < found.range.end {
                         let is_current = current_match
                             .as_ref()
                             .is_some_and(|current| *current == found.range);
@@ -1195,8 +1346,8 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                         };
                         range_rect(
                             renderer,
-                            found.range.start.max(range.start),
-                            found.range.end.min(range.end),
+                            found.range.start.max(seg_range.start),
+                            found.range.end.min(seg_range.end),
                             color,
                             false,
                         );
@@ -1205,15 +1356,18 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 for selection in selections {
                     let selected = selection.range();
                     if !selected.is_empty()
-                        && selected.start <= range.end
-                        && range.start < selected.end
+                        && selected.start < seg_range.end
+                        && seg_range.start < selected.end
                     {
                         range_rect(
                             renderer,
-                            selected.start.max(range.start),
-                            selected.end.min(range.end),
+                            selected.start.max(seg_range.start),
+                            selected.end.min(seg_range.end),
                             iced_color(theme.selection),
-                            selected.end > range.end,
+                            // Seleksi yang berlanjut ke baris berikutnya
+                            // menandai newline hanya di baris visual
+                            // terakhir baris buffer ini.
+                            selected.end > range.end && is_last_row,
                         );
                     }
                 }
@@ -1230,101 +1384,106 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                         .find(|diag| diag.range.start.line as usize == line)
                         .map(|diag| (diag.severity, diag.message.as_str())),
                 };
-                let git_color = match self.base_lines {
-                    None => theme.gutter_background,
-                    Some(base) => match base.get(line) {
-                        None => theme.accent,
-                        Some(base_line) if base_line != line_text => theme.syntax.number,
-                        Some(_) => theme.gutter_background,
-                    },
-                };
-                fill_rect(
-                    renderer,
-                    Rectangle::new(
-                        Point::new(bounds.x, y),
-                        Size::new(metrics.git_width, metrics.line_height),
-                    ),
-                    iced_color(git_color),
-                );
-                if let Some((severity, _)) = diagnostic {
-                    let diameter = metrics.dot_diameter;
-                    fill_rounded(
+                // Gutter (batang git, titik diagnostik, nomor,
+                // penanda lipatan) hanya di baris visual pertama;
+                // baris lanjutan gutter-nya kosong.
+                if is_first_row {
+                    let git_color = match self.base_lines {
+                        None => theme.gutter_background,
+                        Some(base) => match base.get(line) {
+                            None => theme.accent,
+                            Some(base_line) if base_line != line_text => theme.syntax.number,
+                            Some(_) => theme.gutter_background,
+                        },
+                    };
+                    fill_rect(
                         renderer,
                         Rectangle::new(
-                            Point::new(
-                                bounds.x + metrics.dot_center_x - diameter / 2.0,
-                                y + (metrics.line_height - diameter) / 2.0,
-                            ),
-                            Size::new(diameter, diameter),
+                            Point::new(bounds.x, y),
+                            Size::new(metrics.git_width, metrics.line_height),
                         ),
-                        iced_color(severity_color(severity, theme)),
-                        diameter / 2.0,
-                        iced_color(severity_color(severity, theme)),
+                        iced_color(git_color),
                     );
-                }
-                let number_text = if self.relative_numbers && line != primary_line {
-                    line.abs_diff(primary_line).to_string()
-                } else {
-                    (line + 1).to_string()
-                };
-                draw_text(
-                    renderer,
-                    number_text,
-                    Point::new(
-                        bounds.x + metrics.number_right_x,
-                        y + metrics.line_height / 2.0,
-                    ),
-                    metrics.number_right_x,
-                    metrics.number_font,
-                    metrics.line_height,
-                    ui_font(),
-                    iced_color(if is_cursor_line {
-                        theme.line_number_active
+                    if let Some((severity, _)) = diagnostic {
+                        let diameter = metrics.dot_diameter;
+                        fill_rounded(
+                            renderer,
+                            Rectangle::new(
+                                Point::new(
+                                    bounds.x + metrics.dot_center_x - diameter / 2.0,
+                                    y + (metrics.line_height - diameter) / 2.0,
+                                ),
+                                Size::new(diameter, diameter),
+                            ),
+                            iced_color(severity_color(severity, theme)),
+                            diameter / 2.0,
+                            iced_color(severity_color(severity, theme)),
+                        );
+                    }
+                    let number_text = if self.relative_numbers && line != primary_line {
+                        line.abs_diff(primary_line).to_string()
                     } else {
-                        theme.line_number
-                    }),
-                    text::Alignment::Right,
-                    bounds,
-                );
-                let foldable = doc.folds.iter().any(|fold| fold.start_line == line);
-                if foldable {
+                        (line + 1).to_string()
+                    };
                     draw_text(
                         renderer,
-                        if internal.folded.contains(&line) {
-                            "▸".to_owned()
-                        } else {
-                            "▾".to_owned()
-                        },
+                        number_text,
                         Point::new(
-                            bounds.x + metrics.fold_x + metrics.fold_width / 2.0,
+                            bounds.x + metrics.number_right_x,
                             y + metrics.line_height / 2.0,
                         ),
-                        metrics.fold_width,
-                        metrics.small_font,
+                        metrics.number_right_x,
+                        metrics.number_font,
                         metrics.line_height,
                         ui_font(),
-                        iced_color(theme.syntax.comment),
-                        text::Alignment::Center,
+                        iced_color(if is_cursor_line {
+                            theme.line_number_active
+                        } else {
+                            theme.line_number
+                        }),
+                        text::Alignment::Right,
                         bounds,
                     );
+                    let foldable = doc.folds.iter().any(|fold| fold.start_line == line);
+                    if foldable {
+                        draw_text(
+                            renderer,
+                            if internal.folded.contains(&line) {
+                                "▸".to_owned()
+                            } else {
+                                "▾".to_owned()
+                            },
+                            Point::new(
+                                bounds.x + metrics.fold_x + metrics.fold_width / 2.0,
+                                y + metrics.line_height / 2.0,
+                            ),
+                            metrics.fold_width,
+                            metrics.small_font,
+                            metrics.line_height,
+                            ui_font(),
+                            iced_color(theme.syntax.comment),
+                            text::Alignment::Center,
+                            bounds,
+                        );
+                    }
                 }
 
                 let span_start = doc
                     .highlights
-                    .partition_point(|span| span.range.end <= range.start);
+                    .partition_point(|span| span.range.end <= seg_range.start);
                 let span_end = doc
                     .highlights
-                    .partition_point(|span| span.range.start < range.end);
+                    .partition_point(|span| span.range.start < seg_range.end);
                 let line_spans = &doc.highlights[span_start..span_end.max(span_start)];
-                let mut points = vec![range.start, range.end];
+                let mut points = vec![seg_range.start, seg_range.end];
                 for span in line_spans {
-                    points.push(span.range.start.clamp(range.start, range.end));
-                    points.push(span.range.end.clamp(range.start, range.end));
+                    points.push(span.range.start.clamp(seg_range.start, seg_range.end));
+                    points.push(span.range.end.clamp(seg_range.start, seg_range.end));
                 }
                 if let Some(current) = &current_match {
-                    if current.start < range.end && range.start < current.end {
-                        points.push(current.start.clamp(range.start, range.end));
-                        points.push(current.end.clamp(range.start, range.end));
+                    if current.start < seg_range.end && seg_range.start < current.end {
+                        points.push(current.start.clamp(seg_range.start, seg_range.end));
+                        points.push(current.end.clamp(seg_range.start, seg_range.end));
                     }
                 }
                 points.sort_unstable();
@@ -1332,7 +1491,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 // Span highlight yang membelah karakter multi-byte
                 // tidak boleh membuat slice teks panik.
                 points.retain(|point| doc.text.is_char_boundary(*point));
-                let mut column = 0_usize;
+                let mut column = visual.start_column;
                 for window in points.windows(2) {
                     let (start, end) = (window[0], window[1]);
                     if start >= end {
@@ -1369,9 +1528,10 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                             Color::rgb(0xFF, 0xFF, 0xFF)
                         });
                     }
+                    let display_column = visual.hanging_columns + column - visual.start_column;
                     let x = bounds.x
                         + metrics.text_x
-                        + (column as f32 - internal.h_offset as f32) * metrics.char_width;
+                        + (display_column as f32 - h_offset as f32) * metrics.char_width;
                     let width = (next_column - column) as f32 * metrics.char_width;
                     if x + width >= text_clip.x && x <= code_right {
                         draw_text(
@@ -1400,12 +1560,17 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     }
                     column = next_column;
                 }
+                let end_display = visual.hanging_columns + column - visual.start_column;
                 let line_end_x = bounds.x
                     + metrics.text_x
-                    + (column as f32 - internal.h_offset as f32) * metrics.char_width;
+                    + (end_display as f32 - h_offset as f32) * metrics.char_width;
                 let mut chip_x = line_end_x;
                 let raised = blend(theme.current_line, theme.foreground, 0.07);
-                if internal.folded.contains(&line) && chip_x >= text_clip.x && chip_x < code_right {
+                if is_last_row
+                    && internal.folded.contains(&line)
+                    && chip_x >= text_clip.x
+                    && chip_x < code_right
+                {
                     chip_x += metrics.dp(6.0);
                     let chip_width = metrics.dp(10.0) + metrics.small_font * 0.6;
                     let chip_height = metrics.dp(16.0);
@@ -1434,8 +1599,8 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     );
                     chip_x += chip_width;
                 }
-                if let Some((severity, diag_message)) =
-                    diagnostic.filter(|_| chip_x >= text_clip.x && chip_x < code_right)
+                if let Some((severity, diag_message)) = diagnostic
+                    .filter(|_| is_last_row && chip_x >= text_clip.x && chip_x < code_right)
                 {
                     let message = truncate_chars(diag_message, 28);
                     let chip_width = metrics.dp(12.0)
@@ -1476,15 +1641,15 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
 
             for selection in selections {
                 let head = selection.head.min(doc.text.len());
-                let line = doc.line_of(head);
-                let Some(row) = rows.iter().position(|row_line| *row_line == line) else {
+                let Some(row) = self.screen_row_of_offset(&map, bounds, &metrics, head) else {
                     continue;
                 };
-                let range = doc.line_range(line);
-                let column = visual_column(doc.line_text(line), head.min(range.end) - range.start);
+                let Some((_, column)) = map.display_position(&doc.text, head) else {
+                    continue;
+                };
                 let x = bounds.x
                     + metrics.text_x
-                    + (column as f32 - internal.h_offset as f32) * metrics.char_width;
+                    + (column as f32 - h_offset as f32) * metrics.char_width;
                 if x < text_clip.x || x > code_right {
                     continue;
                 }
@@ -1501,8 +1666,11 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 if selection.head == self.state.selection().head {
                     if let Some(preedit) = &internal.preedit {
                         if !preedit.is_empty() {
-                            let width =
-                                visual_column(preedit, preedit.len()) as f32 * metrics.char_width;
+                            // Preedit mengikuti baris visual kursor
+                            // dan dipotong di tepi area kode.
+                            let width = (visual_column(preedit, preedit.len()) as f32
+                                * metrics.char_width)
+                                .min((code_right - x).max(0.0));
                             fill_rect(
                                 renderer,
                                 Rectangle::new(Point::new(x, y), Size::new(width, cursor_height)),
@@ -1533,18 +1701,72 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 }
             }
 
+            // Kepala scope menempel di atas viewport, menutupi
+            // baris-baris teratas yang sudah tergulir keluar.
+            let sticky = self.sticky_headers_for(&doc, &map);
+            for (index, header) in sticky.iter().enumerate() {
+                let y = bounds.y + metrics.pad_top + index as f32 * metrics.line_height;
+                fill_rect(
+                    renderer,
+                    Rectangle::new(
+                        Point::new(bounds.x, y),
+                        Size::new((code_right - bounds.x).max(0.0), metrics.line_height),
+                    ),
+                    iced_color(theme.current_line),
+                );
+                fill_rect(
+                    renderer,
+                    Rectangle::new(
+                        Point::new(bounds.x, y + metrics.line_height - 1.0),
+                        Size::new((code_right - bounds.x).max(0.0), 1.0),
+                    ),
+                    iced_color(theme.border),
+                );
+                draw_text(
+                    renderer,
+                    (header.start_line + 1).to_string(),
+                    Point::new(
+                        bounds.x + metrics.number_right_x,
+                        y + metrics.line_height / 2.0,
+                    ),
+                    metrics.number_right_x,
+                    metrics.number_font,
+                    metrics.line_height,
+                    ui_font(),
+                    iced_color(theme.line_number),
+                    text::Alignment::Right,
+                    bounds,
+                );
+                draw_text(
+                    renderer,
+                    header.label.clone(),
+                    Point::new(
+                        bounds.x + metrics.text_x + header.depth as f32 * metrics.char_width * 2.0,
+                        y + metrics.line_height / 2.0,
+                    ),
+                    (code_right - bounds.x - metrics.text_x).max(0.0),
+                    metrics.font_size,
+                    metrics.line_height,
+                    mono_font(false, false),
+                    iced_color(theme.foreground),
+                    text::Alignment::Left,
+                    text_clip,
+                );
+            }
+
             if metrics.scrollbar_width > 0.0 {
                 let track_x = code_right + metrics.dp(1.0);
                 let track_height = bounds.height;
+                let (scroll_unit, total_units) = self.scroll_units(&map, &doc);
                 let visible = rows.len().max(1) as f32;
-                let ratio = (visible / total_lines.max(1) as f32).clamp(0.15, 1.0);
+                let ratio = (visible / total_units.max(1) as f32).clamp(0.15, 1.0);
                 let thumb_height = (track_height * ratio)
                     .max(metrics.dp(28.0))
                     .min(track_height.max(0.0));
-                let position = if total_lines <= 1 {
+                let position = if total_units <= 1 {
                     0.0
                 } else {
-                    (self.scroll_line.min(total_lines - 1) as f32 / (total_lines - 1) as f32)
+                    (scroll_unit.min(total_units - 1) as f32 / (total_units - 1) as f32)
                         .clamp(0.0, 1.0)
                 };
                 // Sebanding dengan jarak tempuh thumb, sama seperti
@@ -1580,39 +1802,79 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     ),
                     iced_color(theme.border),
                 );
-                // Skala ke seluruh dokumen: dokumen panjang tetap
-                // terwakili penuh dalam maks 60 batang, bukan hanya
-                // 60 baris pertama.
-                let capacity = minimap_capacity(total_lines, bounds.height, &metrics);
-                let visible_count = metrics.rows_for_height(bounds.height);
+                // Tekstur asli: segmen berwarna per token highlight,
+                // diskalakan ke seluruh dokumen dalam maks 60 baris
+                // minimap. Baris minimap yang mewakili banyak baris
+                // dokumen menggambar contoh baris-barisnya bertumpuk
+                // (paling banyak 8 per baris minimap).
+                let capacity = minimap_capacity(total_lines, bounds.height, &metrics).max(1);
+                let first_visible_line = map
+                    .row(self.start_row(&map))
+                    .map_or(0, |row| row.buffer_line);
+                let last_visible_line = rows
+                    .last()
+                    .and_then(|row| map.row(*row))
+                    .map_or(first_visible_line, |row| row.buffer_line);
+                let texture = &doc.minimap;
+                let inner_width = (metrics.minimap_width - metrics.dp(12.0)).max(1.0);
+                let scale = inner_width / texture.max_column().max(40) as f32;
+                let mut drawn_segments = 0_usize;
                 for row in 0..capacity {
-                    let index = (row * total_lines).checked_div(capacity).unwrap_or(0);
-                    let len = doc.line_text(index).chars().count();
-                    let bar_width = (len as f32 * 0.8).clamp(2.0, 36.0) * metrics.dp;
+                    let line_start = row * total_lines / capacity;
+                    let line_end = ((row + 1) * total_lines / capacity)
+                        .max(line_start + 1)
+                        .min(total_lines.max(1));
                     let bar_y = bounds.y + metrics.dp(6.0) + row as f32 * metrics.dp(6.0);
                     if bar_y > bounds.y + bounds.height {
                         break;
                     }
-                    // Redup seperti lama: kursor aksen, terlihat
-                    // foreground separuh, lain komentar sepertiga.
-                    let (color, alpha) = if index == primary_line {
-                        (theme.accent, 0.9)
-                    } else if index >= self.scroll_line && index < self.scroll_line + visible_count
-                    {
-                        (theme.foreground, 0.28)
-                    } else {
-                        (theme.syntax.comment, 0.35)
-                    };
-                    fill_rounded(
-                        renderer,
-                        Rectangle::new(
-                            Point::new(minimap_x + metrics.dp(6.0), bar_y),
-                            Size::new(bar_width, metrics.dp(3.0)),
-                        ),
-                        with_alpha(iced_color(color), alpha),
-                        metrics.dp(2.0),
-                        with_alpha(iced_color(color), alpha),
-                    );
+                    if line_start <= last_visible_line && first_visible_line < line_end {
+                        fill_rect(
+                            renderer,
+                            Rectangle::new(
+                                Point::new(minimap_x + 1.0, bar_y - metrics.dp(1.5)),
+                                Size::new(metrics.minimap_width - 1.0, metrics.dp(6.0)),
+                            ),
+                            with_alpha(iced_color(theme.accent), 0.10),
+                        );
+                    }
+                    let represented = line_end.saturating_sub(line_start).max(1);
+                    let stride = represented.div_ceil(8).max(1);
+                    let mut line = line_start;
+                    while line < line_end && drawn_segments < 6000 {
+                        let alpha = if line == primary_line {
+                            0.95
+                        } else if line >= first_visible_line && line <= last_visible_line {
+                            0.85
+                        } else {
+                            0.55
+                        };
+                        for segment in texture.line_segments(line) {
+                            let x =
+                                minimap_x + metrics.dp(6.0) + segment.start_column as f32 * scale;
+                            let width = ((segment.end_column - segment.start_column) as f32
+                                * scale)
+                                .max(metrics.dp(1.0));
+                            if x >= minimap_x + metrics.minimap_width - metrics.dp(2.0) {
+                                continue;
+                            }
+                            fill_rect(
+                                renderer,
+                                Rectangle::new(
+                                    Point::new(x, bar_y),
+                                    Size::new(
+                                        width.min(
+                                            minimap_x + metrics.minimap_width - metrics.dp(2.0) - x,
+                                        ),
+                                        metrics.dp(3.0),
+                                    ),
+                                ),
+                                with_alpha(iced_color(segment.color), alpha),
+                            );
+                            drawn_segments += 1;
+                        }
+                        line += stride;
+                    }
                 }
             }
 
@@ -1662,26 +1924,26 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     let metrics = self.metrics();
                     let doc = self.document(internal.cache.as_ref());
                     let head = self.state.selection().head.min(doc.text.len());
-                    let line = doc.line_of(head);
-                    let cursor_rect = match self.row_of_line(&doc, internal, bounds, line) {
-                        Some(row) => {
-                            let range = doc.line_range(line);
-                            let column = visual_column(
-                                doc.line_text(line),
-                                head.min(range.end) - range.start,
-                            );
-                            Rectangle::new(
-                                Point::new(
-                                    bounds.x
-                                        + metrics.text_x
-                                        + (column as f32 - internal.h_offset as f32)
-                                            * metrics.char_width,
-                                    bounds.y + metrics.pad_top + row as f32 * metrics.line_height,
-                                ),
-                                Size::new(metrics.char_width, metrics.line_height),
-                            )
-                        }
-                        None => bounds,
+                    let map = self.visual_map(&doc, internal, bounds, &metrics);
+                    let h_offset = if self.wrap_enabled() {
+                        0
+                    } else {
+                        internal.h_offset
+                    };
+                    let cursor_rect = match (
+                        self.screen_row_of_offset(&map, bounds, &metrics, head),
+                        map.display_position(&doc.text, head),
+                    ) {
+                        (Some(row), Some((_, column))) => Rectangle::new(
+                            Point::new(
+                                bounds.x
+                                    + metrics.text_x
+                                    + (column as f32 - h_offset as f32) * metrics.char_width,
+                                bounds.y + metrics.pad_top + row as f32 * metrics.line_height,
+                            ),
+                            Size::new(metrics.char_width, metrics.line_height),
+                        ),
+                        _ => bounds,
                     };
                     shell.request_input_method(&InputMethod::Enabled {
                         cursor: cursor_rect,
@@ -1722,10 +1984,10 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     // melewati akhir dokumen.
                     let index = row * total / capacity;
                     let target = index.saturating_sub(5).min(total.saturating_sub(1));
-                    if target != self.scroll_line {
-                        shell.publish(CodeEditorEvent::Scroll(
-                            target as f32 - self.scroll_line as f32,
-                        ));
+                    let map = self.visual_map(&doc, internal, bounds, &metrics);
+                    let delta = self.scroll_delta_to_line(&map, &doc, target);
+                    if delta != 0.0 {
+                        shell.publish(CodeEditorEvent::Scroll(delta));
                     }
                     shell.capture_event();
                     shell.request_redraw();
@@ -1739,17 +2001,38 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     internal.focused = true;
                     internal.scrollbar_dragging = true;
                     let doc = self.document(internal.cache.as_ref());
-                    let target = scrollbar_target(bounds, doc.line_count(), point.y);
-                    if target != self.scroll_line {
-                        shell.publish(CodeEditorEvent::Scroll(
-                            target as f32 - self.scroll_line as f32,
-                        ));
+                    let map = self.visual_map(&doc, internal, bounds, &metrics);
+                    let (current, total_units) = self.scroll_units(&map, &doc);
+                    let target = scrollbar_target(bounds, total_units, point.y);
+                    if target != current {
+                        shell.publish(CodeEditorEvent::Scroll(target as f32 - current as f32));
                     }
                     shell.capture_event();
                     shell.request_redraw();
                     return;
                 }
                 let doc = self.document(internal.cache.as_ref());
+                // Klik kepala scope menempel menggulir kembali ke
+                // baris kepalanya, bukan memilih teks di bawahnya.
+                {
+                    let map = self.visual_map(&doc, internal, bounds, &metrics);
+                    let sticky = self.sticky_headers_for(&doc, &map);
+                    let rel_y = point.y - bounds.y - metrics.pad_top;
+                    if rel_y >= 0.0 {
+                        let index = (rel_y / metrics.line_height).floor() as usize;
+                        if let Some(header) = sticky.get(index) {
+                            internal.focused = true;
+                            internal.goal_column = None;
+                            let delta = self.scroll_delta_to_line(&map, &doc, header.start_line);
+                            if delta != 0.0 {
+                                shell.publish(CodeEditorEvent::Scroll(delta));
+                            }
+                            shell.capture_event();
+                            shell.request_redraw();
+                            return;
+                        }
+                    }
+                }
                 let (line, offset) = self.offset_at(&doc, internal, bounds, point);
                 let fold_range = doc
                     .folds
@@ -1760,20 +2043,26 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 let line_bounds = line_selection_bounds(&doc, offset);
                 // Klik di area kosong bawah baris terakhir tidak
                 // boleh melipat baris terakhir yang dijepit offset_at.
-                let drawn_rows = visible_rows(
-                    &doc,
-                    self.scroll_line,
-                    metrics.rows_for_height(bounds.height),
-                    &internal.folded,
-                )
-                .len();
+                let map = self.visual_map(&doc, internal, bounds, &metrics);
+                let drawn = self.visible_visual_rows(&map, bounds, &metrics);
+                let drawn_rows = drawn.len();
                 let rel_y = point.y - bounds.y - metrics.pad_top;
+                let clicked_row = if rel_y >= 0.0 {
+                    (rel_y / metrics.line_height).floor() as usize
+                } else {
+                    usize::MAX
+                };
+                let on_first_visual_row = drawn
+                    .get(clicked_row)
+                    .and_then(|row| map.row(*row))
+                    .is_some_and(|visual| !visual.is_continuation());
                 let on_drawn_row = rel_y >= 0.0 && rel_y < drawn_rows as f32 * metrics.line_height;
                 let fold_line_end = doc.line_range(line).end;
                 let cursor_line = doc.line_of(self.state.selection().head.min(doc.text.len()));
                 drop(doc);
                 if fold_range.is_some()
                     && on_drawn_row
+                    && on_first_visual_row
                     && rel_x >= metrics.fold_x
                     && rel_x < metrics.fold_x + metrics.fold_width
                 {
@@ -1796,6 +2085,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     return;
                 }
                 internal.focused = true;
+                internal.goal_column = None;
                 let now = Instant::now();
                 let click_count = match internal.last_click {
                     Some((last_time, last_point, count))
@@ -1831,7 +2121,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                         });
                     }
                     _ => {
-                        if internal.modifiers.shift() {
+                        if internal.modifiers.shift() && !self.wrap_enabled() {
                             let anchor = self.state.selection().anchor;
                             shell.publish(CodeEditorEvent::SetSelection(Selection::new(
                                 anchor, offset,
@@ -1855,12 +2145,13 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 if internal.scrollbar_dragging {
+                    let metrics = self.metrics();
                     let doc = self.document(internal.cache.as_ref());
-                    let target = scrollbar_target(bounds, doc.line_count(), position.y);
-                    if target != self.scroll_line {
-                        shell.publish(CodeEditorEvent::Scroll(
-                            target as f32 - self.scroll_line as f32,
-                        ));
+                    let map = self.visual_map(&doc, internal, bounds, &metrics);
+                    let (current, total_units) = self.scroll_units(&map, &doc);
+                    let target = scrollbar_target(bounds, total_units, position.y);
+                    if target != current {
+                        shell.publish(CodeEditorEvent::Scroll(target as f32 - current as f32));
                     }
                     shell.capture_event();
                     shell.request_redraw();
@@ -1955,6 +2246,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 if internal.focused {
                     self.handle_key(
                         internal,
+                        bounds,
                         key,
                         modified_key,
                         *physical_key,
@@ -2012,13 +2304,8 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
         if rel_x >= metrics.fold_x && rel_x < metrics.fold_x + metrics.fold_width {
             let doc = self.document(internal.cache.as_ref());
             let (line, _) = self.offset_at(&doc, internal, bounds, point);
-            let drawn_rows = visible_rows(
-                &doc,
-                self.scroll_line,
-                metrics.rows_for_height(bounds.height),
-                &internal.folded,
-            )
-            .len();
+            let map = self.visual_map(&doc, internal, bounds, &metrics);
+            let drawn_rows = self.visible_visual_rows(&map, bounds, &metrics).len();
             let rel_y = point.y - bounds.y - metrics.pad_top;
             if rel_y >= 0.0
                 && rel_y < drawn_rows as f32 * metrics.line_height
@@ -2095,6 +2382,7 @@ impl CodeEditor<'_> {
     fn handle_key(
         &self,
         internal: &mut Internal,
+        bounds: Rectangle,
         key: &Key,
         _modified_key: &Key,
         physical_key: key::Physical,
@@ -2122,6 +2410,66 @@ impl CodeEditor<'_> {
                 shell.capture_event();
                 shell.request_redraw();
                 return;
+            }
+        }
+
+        // Dengan soft-wrap, navigasi vertikal mengikuti baris
+        // visual selebar widget ini (termasuk EditorWidth, yang
+        // lebarnya hanya widget yang tahu). Satu kursor digerakkan
+        // langsung; multi-kursor diteruskan sebagai Action agar
+        // EditorState menggerakkan semuanya sekaligus menurut
+        // konfigurasi wrap-nya.
+        let vertical_delta = match key.as_ref() {
+            Key::Named(key::Named::ArrowUp) => Some(-1_isize),
+            Key::Named(key::Named::ArrowDown) => Some(1),
+            Key::Named(key::Named::PageUp) => Some(-12),
+            Key::Named(key::Named::PageDown) => Some(12),
+            _ => None,
+        };
+        if vertical_delta.is_none() {
+            internal.goal_column = None;
+        }
+        if self.wrap_enabled() && !command && !modifiers.alt() {
+            if let Some(delta) = vertical_delta {
+                if self.state.cursor_count() == 1 {
+                    let metrics = self.metrics();
+                    let doc = self.document(internal.cache.as_ref());
+                    let map = self.visual_map(&doc, internal, bounds, &metrics);
+                    let selection = self.state.selection();
+                    let (target, goal) =
+                        map.move_vertical(&doc.text, selection.head, delta, internal.goal_column);
+                    internal.goal_column = Some(goal);
+                    let next = if shift {
+                        selection.extend_to(target)
+                    } else {
+                        Selection::cursor(target)
+                    };
+                    shell.publish(CodeEditorEvent::SetSelection(next));
+                    shell.capture_event();
+                    shell.request_redraw();
+                    return;
+                }
+            }
+            if matches!(key.as_ref(), Key::Named(key::Named::End)) && self.state.cursor_count() == 1
+            {
+                let metrics = self.metrics();
+                let doc = self.document(internal.cache.as_ref());
+                let map = self.visual_map(&doc, internal, bounds, &metrics);
+                let selection = self.state.selection();
+                if let Some(visual) = map
+                    .row_for_offset(selection.head)
+                    .and_then(|row| map.row(row))
+                {
+                    let next = if shift {
+                        selection.extend_to(visual.range.end)
+                    } else {
+                        Selection::cursor(visual.range.end)
+                    };
+                    shell.publish(CodeEditorEvent::SetSelection(next));
+                    shell.capture_event();
+                    shell.request_redraw();
+                    return;
+                }
             }
         }
 
@@ -2213,7 +2561,7 @@ impl CodeEditor<'_> {
                 return;
             }
             Key::Named(key::Named::Home) => {
-                self.smart_home(internal, shift, shell);
+                self.smart_home(internal, bounds, shift, shell);
                 return;
             }
             Key::Named(key::Named::Tab) => {
@@ -2330,11 +2678,34 @@ impl CodeEditor<'_> {
     fn smart_home(
         &self,
         internal: &Internal,
+        bounds: Rectangle,
         extend: bool,
         shell: &mut Shell<'_, CodeEditorEvent>,
     ) {
         let doc = self.document(internal.cache.as_ref());
         let selection = self.state.selection();
+        // Dengan soft-wrap, Home pertama berhenti di awal baris
+        // visual; Home berikutnya memakai smart-home baris buffer.
+        if self.wrap_enabled() {
+            let metrics = self.metrics();
+            let map = self.visual_map(&doc, internal, bounds, &metrics);
+            if let Some(visual) = map
+                .row_for_offset(selection.head)
+                .and_then(|row| map.row(row))
+            {
+                if visual.is_continuation() && selection.head != visual.range.start {
+                    let next = if extend {
+                        selection.extend_to(visual.range.start)
+                    } else {
+                        Selection::cursor(visual.range.start)
+                    };
+                    shell.publish(CodeEditorEvent::SetSelection(next));
+                    shell.capture_event();
+                    shell.request_redraw();
+                    return;
+                }
+            }
+        }
         let line = doc.line_of(selection.head.min(doc.text.len()));
         let range = doc.line_range(line);
         let line_text = doc.line_text(line);
@@ -2459,7 +2830,8 @@ impl CodeEditor<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{byte_at_visual, char_cells, visual_column};
+    use super::{char_cells, visual_column};
+    use crate::wrap::byte_at_visual;
 
     #[test]
     fn sel_karakter_lebar_dan_biasa() {
