@@ -1,4 +1,4 @@
-//! Showcase native iced Nyawit: katalog 68 komponen + panel editor kode
+//! Showcase native iced Nyawit: katalog 76 komponen + panel editor kode
 //! dalam satu jendela, tema Hutan Malam/Siang.
 //!
 //! Susunan dan data awal mengikuti showcase GPUI sebelum migrasi
@@ -46,9 +46,13 @@ use nyawit_components::editor_advanced::{
     GitMarker, Gutter, HoverPopup, InlineDiagnostics, Minimap, Severity,
 };
 use nyawit_components::examples::{code_example_for, COMPONENT_EXAMPLES};
+use nyawit_components::extra::{
+    Accessible, ButtonGroup, ColorPicker, FabMenu, FocusOrder, MenuAction, NumberInput,
+    RangeSlider, Select, SelectOption, SideSheet, SplitButton, VirtualWindow,
+};
 use nyawit_components::general::{
-    Accordion, AccordionItem, Breadcrumb, Image, MarkdownPreview, Pagination, ProgressBar,
-    RadioGroup, SegmentedControl, Slider, Spinner, Splitter, Thumbnail,
+    Accordion, AccordionItem, Breadcrumb, Image, Key as ComponentKey, MarkdownPreview, Pagination,
+    ProgressBar, RadioGroup, SegmentedControl, Slider, Spinner, Splitter, Thumbnail,
 };
 use nyawit_components::git_graph::{GitGraphCommit, GitGraphLabel, GitLogGraph};
 use nyawit_components::material3::{
@@ -158,6 +162,19 @@ const GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "Tambahan, Aksesibilitas & Virtualisasi",
+        &[
+            "Select",
+            "NumberInput",
+            "ColorPicker",
+            "RangeSlider",
+            "SplitButton",
+            "ButtonGroup",
+            "FabMenu",
+            "SideSheet",
+        ],
+    ),
+    (
         "Editor",
         &[
             "Gutter",
@@ -173,7 +190,7 @@ const GROUPS: &[(&str, &[&str])] = &[
 
 const SAMPLE_MAIN: &str = "// Nyawit Editor — ketik di sini!\nuse std::collections::HashMap;\n\n#[derive(Debug)]\nstruct Hutan {\n    nama: String,\n    pohon: u32,\n    sehat: bool,\n}\n\nimpl Hutan {\n    fn tanam(&mut self, jumlah: u32) {\n        self.pohon += jumlah;\n        println!(\"{}: {} pohon\", self.nama, self.pohon);\n    }\n}\n\nfn main() {\n    let mut hutan = Hutan {\n        nama: \"Rimba Nyawit\".to_string(),\n        pohon: 1_250,\n        sehat: true,\n    };\n    hutan.tanam(75);\n    let status = if hutan.sehat { \"hijau\" } else { \"kritis\" };\n    println!(\"status hutan: {status}\");\n}\n";
 const SAMPLE_THEME: &str = "use nyawit_editor_theme::{Color, Theme};\n\npub fn pilih_tema(gelap: bool) -> Theme {\n    if gelap {\n        Theme::hutan_malam()\n    } else {\n        Theme::hutan_siang()\n    }\n}\n\npub fn aksen(theme: &Theme) -> Color {\n    theme.accent\n}\n";
-const SAMPLE_README: &str = "# nyawit-editor-components\n\nKatalog **68 komponen** UI dan editor kode clean-room.\n\n- Tema Hutan Malam (gelap) & Hutan Siang (terang)\n- Registry bahasa: Rust, Kotlin, TypeScript, Python, YAML, TOML, JSON\n- Multi-kursor, find/replace regex, folding, LSP dasar\n\n```rust\nfn main() {\n    println!(\"hutan tetap berdiri\");\n}\n```\n";
+const SAMPLE_README: &str = "# nyawit-editor-components\n\nKatalog **76 komponen** UI dan editor kode clean-room.\n\n- Tema Hutan Malam (gelap) & Hutan Siang (terang)\n- Registry bahasa: Rust, Kotlin, TypeScript, Python, YAML, TOML, JSON\n- Multi-kursor, find/replace regex, folding, LSP dasar\n\n```rust\nfn main() {\n    println!(\"hutan tetap berdiri\");\n}\n```\n";
 const SAMPLE_KOTLIN: &str = "// Kotlin — bahasa adalah data terdaftar\ndata class Pohon(val nama: String, val umur: Int = 3)\n\nfun tanam(pohon: Pohon): String {\n    return \"Menanam ${pohon.nama} umur ${pohon.umur}\"\n}\n\nfun main() {\n    val hutan = listOf(Pohon(\"rimba\"), Pohon(\"sawit\", 5))\n    hutan.forEach { println(tanam(it)) }\n}\n";
 const SAMPLE_TYPESCRIPT: &str = "// TypeScript — registry yang sama\ninterface Pohon {\n  nama: string;\n  umur: number;\n}\n\nconst tanam = (pohon: Pohon): string =>\n  `Menanam ${pohon.nama} umur ${pohon.umur}`;\n\nconst hutan: Pohon[] = [{ nama: \"rimba\", umur: 3 }];\nconsole.log(hutan.map(tanam));\n";
 const SAMPLE_PYTHON: &str = "# Python — folding indentasi\nfrom dataclasses import dataclass\n\n\n@dataclass\nclass Pohon:\n    nama: str\n    umur: int = 3\n\n    def tanam(self) -> str:\n        return f\"Menanam {self.nama} umur {self.umur}\"\n\n\nif __name__ == \"__main__\":\n    print(Pohon(\"rimba\").tanam())\n";
@@ -451,6 +468,17 @@ struct App {
     extended_fab: ExtendedFab,
     m3_card: Card,
     m3_progress: ProgressIndicator,
+    extra_select: Select,
+    extra_number: NumberInput,
+    extra_color: ColorPicker,
+    extra_range: RangeSlider,
+    extra_split: SplitButton,
+    extra_group: ButtonGroup,
+    extra_fab: FabMenu,
+    extra_sheet: SideSheet,
+    extra_focus: FocusOrder,
+    virtual_list: List,
+    virtual_offset: f32,
     custom_scale: f32,
     custom_density: f32,
     custom_font_scale: f32,
@@ -522,7 +550,7 @@ impl App {
                     ..ListItem::new("nyawit-editor-core")
                 },
                 ListItem {
-                    detail: Some("68 komponen".into()),
+                    detail: Some("76 komponen".into()),
                     selected: true,
                     ..ListItem::new("nyawit-components")
                 },
@@ -611,7 +639,7 @@ impl App {
         let mut thread = AgentThread::new("thread-1", "Review Komponen");
         thread.add_message(AgentMessage::new(
             AgentRole::Assistant,
-            "✓ 68 komponen lulus & siap dipakai.",
+            "✓ 76 komponen lulus & siap dipakai.",
         ));
         agent_panel.add_thread(thread);
         agent_panel.prompt.placeholder = "Tanya agen…".into();
@@ -873,7 +901,7 @@ impl App {
             context_menu,
             popover,
             modal,
-            notification: Notification::new("Build berhasil", "68 komponen ter-render iced."),
+            notification: Notification::new("Build berhasil", "76 komponen ter-render iced."),
             notification_visible: true,
             banner,
             callout,
@@ -1017,6 +1045,69 @@ impl App {
                 card
             },
             m3_progress: ProgressIndicator::linear(0.65),
+            extra_select: {
+                let mut select = Select::new(
+                    "Tema",
+                    vec![
+                        SelectOption::new("Hutan Malam"),
+                        SelectOption::new("Hutan Siang"),
+                        SelectOption::new("Rimba (segera)").disabled(),
+                    ],
+                );
+                select.select(0);
+                select.focused = true;
+                select
+            },
+            extra_number: NumberInput::new("Jumlah pohon", 250.0, 0.0, 10_000.0).with_step(25.0),
+            extra_color: ColorPicker::new("Warna aksen", Color::rgb(0x2E, 0x7D, 0x32)),
+            extra_range: RangeSlider::new("Rentang harga", 20.0, 80.0, 0.0, 100.0).with_step(5.0),
+            extra_split: SplitButton::new(
+                "Simpan",
+                vec![
+                    MenuAction::new("Simpan sebagai…"),
+                    MenuAction::new("Ekspor PDF"),
+                ],
+            ),
+            extra_group: ButtonGroup::new(
+                "Rata teks",
+                vec![
+                    MenuAction::new("Kiri"),
+                    MenuAction::new("Tengah"),
+                    MenuAction::new("Kanan"),
+                ],
+            ),
+            extra_fab: FabMenu::new(
+                "Buat baru",
+                vec![
+                    MenuAction::with_icon("file", "Berkas"),
+                    MenuAction::with_icon("folder", "Folder"),
+                ],
+            ),
+            extra_sheet: SideSheet::new(
+                "Detail berkas",
+                "lib.rs — katalog komponen Nyawit. Escape menutup panel ini.",
+            ),
+            extra_focus: {
+                let mut order = FocusOrder::new([
+                    "Select",
+                    "NumberInput",
+                    "ColorPicker",
+                    "RangeSlider",
+                    "SplitButton",
+                    "ButtonGroup",
+                    "FabMenu",
+                    "SideSheet",
+                ]);
+                order.focus("Select");
+                order
+            },
+            virtual_list: List {
+                items: (0..5_000)
+                    .map(|index| ListItem::new(format!("baris-{index:04}.rs")))
+                    .collect(),
+                highlighted: Some(0),
+            },
+            virtual_offset: 0.0,
             custom_scale: 1.25,
             custom_density: 1.0,
             custom_font_scale: 1.0,
@@ -1279,6 +1370,53 @@ impl App {
         }
     }
 
+    /// Sinkronkan cincin fokus komponen tambahan dengan urutan Tab.
+    fn sync_extra_focus(&mut self) {
+        let focused = self.extra_focus.focused_id().map(str::to_owned);
+        let is = |name: &str| focused.as_deref() == Some(name);
+        self.extra_select.focused = is("Select");
+        self.extra_number.focused = is("NumberInput");
+        self.extra_color.focused = is("ColorPicker");
+        self.extra_range.focused = is("RangeSlider");
+        self.extra_split.focused = is("SplitButton");
+        self.extra_group.focused = is("ButtonGroup");
+        self.extra_fab.focused = is("FabMenu");
+        self.extra_sheet.focused = is("SideSheet");
+        if let Some(name) = focused {
+            self.status = format!("Fokus: {name} (Tab/Shift+Tab berpindah)");
+        }
+    }
+
+    /// Teruskan tombol navigasi ke komponen tambahan yang fokus.
+    /// `true` bila tombol ditangani komponen itu.
+    fn handle_extra_key(&mut self, key: ComponentKey) -> bool {
+        let handled = match self.extra_focus.focused_id() {
+            Some("Select") => self.extra_select.handle_key(key),
+            Some("NumberInput") => self.extra_number.handle_key(key),
+            Some("ColorPicker") => self.extra_color.handle_key(key),
+            Some("RangeSlider") => self.extra_range.handle_key(key),
+            Some("SplitButton") => self.extra_split.handle_key(key),
+            Some("ButtonGroup") => self.extra_group.handle_key(key),
+            Some("FabMenu") => self.extra_fab.handle_key(key),
+            Some("SideSheet") => self.extra_sheet.handle_key(key),
+            _ => false,
+        };
+        if handled {
+            self.status = match self.extra_focus.focused_id() {
+                Some("Select") => self.extra_select.accessible_label(),
+                Some("NumberInput") => self.extra_number.accessible_label(),
+                Some("ColorPicker") => self.extra_color.accessible_label(),
+                Some("RangeSlider") => self.extra_range.accessible_label(),
+                Some("SplitButton") => self.extra_split.accessible_label(),
+                Some("ButtonGroup") => self.extra_group.accessible_label(),
+                Some("FabMenu") => self.extra_fab.accessible_label(),
+                Some("SideSheet") => self.extra_sheet.accessible_label(),
+                _ => self.status.clone(),
+            };
+        }
+        handled
+    }
+
     /// Pintasan yang sengaja diteruskan widget editor ke aplikasi.
     fn handle_app_key(&mut self, event: iced::keyboard::Event) {
         let iced::keyboard::Event::KeyPressed {
@@ -1292,6 +1430,52 @@ impl App {
         };
         let command = modifiers.control() || modifiers.logo();
         if !command {
+            // Navigasi komponen tambahan: Tab/Shift+Tab urutan fokus,
+            // panah/Enter/Escape ke komponen yang fokus. Editor tetap
+            // menerima tombolnya sendiri lewat widget-nya; di sini
+            // hanya tombol navigasi yang diteruskan.
+            let named = match key.as_ref() {
+                iced::keyboard::Key::Named(named) => Some(*named),
+                _ => None,
+            };
+            if let Some(named) = named {
+                use iced::keyboard::key::Named;
+                let component_key = match named {
+                    Named::Tab if modifiers.shift() => Some(ComponentKey::BackTab),
+                    Named::Tab => Some(ComponentKey::Tab),
+                    Named::ArrowDown => Some(ComponentKey::Down),
+                    Named::ArrowUp => Some(ComponentKey::Up),
+                    Named::ArrowLeft => Some(ComponentKey::Left),
+                    Named::ArrowRight => Some(ComponentKey::Right),
+                    Named::Home => Some(ComponentKey::Home),
+                    Named::End => Some(ComponentKey::End),
+                    Named::PageUp => Some(ComponentKey::PageUp),
+                    Named::PageDown => Some(ComponentKey::PageDown),
+                    Named::Enter => Some(ComponentKey::Enter),
+                    Named::Space => Some(ComponentKey::Space),
+                    Named::Escape => Some(ComponentKey::Escape),
+                    _ => None,
+                };
+                if let Some(component_key) = component_key {
+                    if matches!(component_key, ComponentKey::Tab | ComponentKey::BackTab) {
+                        // RangeSlider memakai Tab untuk berpindah ibu
+                        // jari sebelum fokus pindah komponen.
+                        if self.extra_focus.is_focused("RangeSlider")
+                            && self.extra_range.handle_key(component_key)
+                        {
+                            self.status = self.extra_range.accessible_label();
+                            return;
+                        }
+                        self.extra_focus.handle_key(component_key);
+                        self.sync_extra_focus();
+                        return;
+                    }
+                    if self.handle_extra_key(component_key) && component_key == ComponentKey::Escape
+                    {
+                        return;
+                    }
+                }
+            }
             if matches!(
                 key.as_ref(),
                 iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
@@ -1340,6 +1524,43 @@ impl App {
     /// Aksi tombol kecil pratinjau/toolbar, perilaku lama.
     fn act(&mut self, action: &'static str) {
         match action {
+            "sheet-open" => {
+                self.extra_sheet.show();
+                self.status = self.extra_sheet.accessible_label();
+            }
+            "virtual-down" => {
+                self.virtual_offset += 10.0 * List::ROW_HEIGHT;
+                let window = VirtualWindow::new(
+                    self.virtual_list.items.len(),
+                    List::ROW_HEIGHT,
+                    224.0,
+                    self.virtual_offset,
+                    2,
+                );
+                self.virtual_offset = window.scroll_offset;
+                self.status = format!(
+                    "VirtualList: menggambar baris {}–{} dari {}",
+                    window.start + 1,
+                    window.end,
+                    window.total
+                );
+            }
+            "virtual-up" => {
+                self.virtual_offset = (self.virtual_offset - 10.0 * List::ROW_HEIGHT).max(0.0);
+                let window = VirtualWindow::new(
+                    self.virtual_list.items.len(),
+                    List::ROW_HEIGHT,
+                    224.0,
+                    self.virtual_offset,
+                    2,
+                );
+                self.status = format!(
+                    "VirtualList: menggambar baris {}–{} dari {}",
+                    window.start + 1,
+                    window.end,
+                    window.total
+                );
+            }
             "modal-keep" => {}
             "modal-dismiss" => {
                 self.modal_open = false;
@@ -2003,7 +2224,7 @@ impl App {
                     if let Some(thread) = self.agent_panel.active_thread_mut() {
                         thread.add_message(AgentMessage::new(
                             AgentRole::Assistant,
-                            format!("Menerima \"{prompt}\" — 68 komponen aktif."),
+                            format!("Menerima \"{prompt}\" — 76 komponen aktif."),
                         ));
                     }
                     self.status = format!("Agen membalas: {prompt}");
@@ -2214,6 +2435,120 @@ impl App {
                 }
                 self.status = format!("Carousel: {title}");
             }
+            ("Select", ComponentEvent::Toggled(_, open)) => {
+                if open {
+                    self.extra_select.open_menu();
+                } else {
+                    self.extra_select.close_menu();
+                }
+                self.status = self.extra_select.accessible_label();
+            }
+            ("Select", ComponentEvent::Selected(_, index)) => {
+                self.extra_select.select(index);
+                self.status = self.extra_select.accessible_label();
+            }
+            ("NumberInput", ComponentEvent::TextChanged(_, value)) => {
+                self.extra_number.set_text(value);
+            }
+            ("NumberInput", ComponentEvent::Submitted(_, _)) => {
+                self.extra_number.commit_text();
+                self.status = self.extra_number.accessible_label();
+            }
+            ("NumberInput", ComponentEvent::ValueChanged(_, value)) => {
+                self.extra_number.set_value(f64::from(value));
+                self.status = self.extra_number.accessible_label();
+            }
+            ("ColorPicker", ComponentEvent::Toggled(_, open)) => {
+                self.extra_color.open = open;
+                self.status = self.extra_color.accessible_label();
+            }
+            ("ColorPicker", ComponentEvent::Selected(_, index)) => {
+                self.extra_color.select_swatch(index);
+                self.status = self.extra_color.accessible_label();
+            }
+            ("ColorPicker", ComponentEvent::TextChanged(_, value)) => {
+                self.extra_color.set_hex_text(value);
+            }
+            ("ColorPicker", ComponentEvent::Submitted(_, _)) => {
+                self.extra_color.commit_hex();
+                self.status = self.extra_color.accessible_label();
+            }
+            ("ColorPicker", ComponentEvent::ValueChanged(id, value)) => {
+                let mut hsv = self.extra_color.hsv();
+                if id.ends_with(":hue") {
+                    hsv.hue = value;
+                } else if id.ends_with(":saturation") {
+                    hsv.saturation = value;
+                } else if id.ends_with(":value") {
+                    hsv.value = value;
+                }
+                self.extra_color.set_hsv(hsv);
+                self.status = self.extra_color.accessible_label();
+            }
+            ("RangeSlider", ComponentEvent::ValueChanged(id, value)) => {
+                if id.ends_with(":low") {
+                    self.extra_range.set_low(value);
+                } else {
+                    self.extra_range.set_high(value);
+                }
+                self.status = self.extra_range.accessible_label();
+            }
+            ("SplitButton", ComponentEvent::Pressed(label)) => {
+                self.status = format!("SplitButton: {label}");
+            }
+            ("SplitButton", ComponentEvent::Toggled(_, open)) => {
+                if open {
+                    self.extra_split.open_menu();
+                } else {
+                    self.extra_split.close_menu();
+                }
+                self.status = self.extra_split.accessible_label();
+            }
+            ("SplitButton", ComponentEvent::Selected(_, index)) => {
+                self.extra_split.select_action(index);
+                self.status = format!(
+                    "SplitButton aksi: {}",
+                    self.extra_split
+                        .actions
+                        .get(index)
+                        .map(|action| action.label.as_str())
+                        .unwrap_or_default()
+                );
+            }
+            ("ButtonGroup", ComponentEvent::Selected(_, index)) => {
+                self.extra_group.select(index);
+                self.status = self.extra_group.accessible_label();
+            }
+            ("FabMenu", ComponentEvent::Toggled(_, open)) => {
+                self.extra_fab.open = open;
+                if open {
+                    self.extra_fab.highlighted = Some(0);
+                }
+                self.status = self.extra_fab.accessible_label();
+            }
+            ("FabMenu", ComponentEvent::Selected(_, index)) => {
+                self.extra_fab.select_action(index);
+                self.status = format!(
+                    "FabMenu aksi: {}",
+                    self.extra_fab
+                        .actions
+                        .get(index)
+                        .map(|action| action.label.as_str())
+                        .unwrap_or_default()
+                );
+            }
+            ("SideSheet", ComponentEvent::Dismissed(_)) => {
+                self.extra_sheet.dismiss();
+                self.status = "SideSheet ditutup (tombol Buka lagi di kartunya)".into();
+            }
+            ("VirtualList", ComponentEvent::Selected(_, index)) => {
+                self.virtual_list.select(index);
+                self.status = format!(
+                    "VirtualList: baris {} dari {} (hanya jendela terlihat yang digambar)",
+                    index + 1,
+                    self.virtual_list.items.len()
+                );
+            }
             (_, event) => {
                 self.status = format!("{name}: {event:?}");
             }
@@ -2398,6 +2733,27 @@ fn preview<'a>(name: &'static str, app: &'a App, theme: &Theme, pal: Pal) -> Ele
             row8(vec![
                 small_btn("↑ Sebelumnya", pal, false, Message::Act("list-prev")),
                 small_btn("↓ Berikutnya", pal, false, Message::Act("list-next")),
+            ]),
+            txt(
+                format!(
+                    "Virtualisasi: {} baris, hanya jendela terlihat yang digambar",
+                    app.virtual_list.items.len()
+                ),
+                12.0,
+                pal.muted,
+            ),
+            container(
+                scrollable(map(
+                    "VirtualList",
+                    app.virtual_list.view_window(theme, app.virtual_offset, 224.0),
+                ))
+                .height(224.0),
+            )
+            .height(224.0)
+            .into(),
+            row8(vec![
+                small_btn("↑ Gulir virtual", pal, false, Message::Act("virtual-up")),
+                small_btn("↓ Gulir virtual", pal, false, Message::Act("virtual-down")),
             ]),
         ]),
         "TreeView" => map("TreeView", app.tree.view(theme)),
@@ -2753,6 +3109,47 @@ fn preview<'a>(name: &'static str, app: &'a App, theme: &Theme, pal: Pal) -> Ele
                 ),
             ]),
         ]),
+        "Select" => col(vec![
+            map("Select", app.extra_select.view(theme)),
+            txt(app.extra_select.accessible_label(), 11.5, pal.faint),
+        ]),
+        "NumberInput" => col(vec![
+            map("NumberInput", app.extra_number.view(theme)),
+            txt(app.extra_number.accessible_label(), 11.5, pal.faint),
+        ]),
+        "ColorPicker" => col(vec![
+            map("ColorPicker", app.extra_color.view(theme)),
+            txt(app.extra_color.accessible_label(), 11.5, pal.faint),
+        ]),
+        "RangeSlider" => col(vec![
+            map("RangeSlider", app.extra_range.view(theme)),
+            txt(app.extra_range.accessible_label(), 11.5, pal.faint),
+        ]),
+        "SplitButton" => col(vec![
+            map("SplitButton", app.extra_split.view(theme)),
+            txt(app.extra_split.accessible_label(), 11.5, pal.faint),
+        ]),
+        "ButtonGroup" => col(vec![
+            map("ButtonGroup", app.extra_group.view(theme)),
+            txt(app.extra_group.accessible_label(), 11.5, pal.faint),
+        ]),
+        "FabMenu" => col(vec![
+            map("FabMenu", app.extra_fab.view(theme)),
+            txt(app.extra_fab.accessible_label(), 11.5, pal.faint),
+        ]),
+        "SideSheet" => {
+            if app.extra_sheet.open {
+                col(vec![
+                    map("SideSheet", app.extra_sheet.view(theme)),
+                    txt(app.extra_sheet.accessible_label(), 11.5, pal.faint),
+                ])
+            } else {
+                row8(vec![
+                    txt("SideSheet tertutup", 12.5, pal.muted),
+                    small_btn("Buka lagi", pal, false, Message::Act("sheet-open")),
+                ])
+            }
+        }
         "Gutter" => row(vec![
             map("Gutter", app.gutter.view(theme)),
             column(vec![
@@ -3573,7 +3970,7 @@ fn view(app: &App) -> Element<'_, Message> {
     .into();
 
     let mut sections: Vec<Element<'_, Message>> = vec![
-        bold("Katalog 68 Komponen", 22.0, pal.fg),
+        bold("Katalog 76 Komponen", 22.0, pal.fg),
         txt(
             "Bentuk iced sungguhan, tema Hutan — klik komponen untuk coba, klik </> untuk lihat contoh kode Rust.",
             13.0,
@@ -3653,7 +4050,7 @@ fn view(app: &App) -> Element<'_, Message> {
 }
 
 fn print_help() {
-    println!("Nyawit Showcase — katalog 68 komponen iced + editor");
+    println!("Nyawit Showcase — katalog 76 komponen iced + editor");
     println!();
     println!("Pemakaian:");
     println!("  nyawit-showcase                 buka jendela showcase");
@@ -3694,7 +4091,7 @@ fn main() -> iced::Result {
     }
 
     iced::application(App::new, App::update, view)
-        .title("Nyawit Showcase — 68 Komponen iced")
+        .title("Nyawit Showcase — 76 Komponen iced")
         .window(window::Settings {
             size: WindowSize::new(1320.0, 860.0),
             min_size: Some(WindowSize::new(900.0, 560.0)),
