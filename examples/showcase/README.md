@@ -1,6 +1,6 @@
 # Showcase Sampel (`nyawit-showcase`)
 
-Aplikasi contoh native iced yang menampilkan seluruh **68 komponen Nyawit** (interaktif) bersama **CodeEditor** bertema **Hutan Malam / Hutan Siang**.
+Aplikasi contoh native iced yang menampilkan seluruh **76 komponen Nyawit** (interaktif) bersama **CodeEditor** bertema **Hutan Malam / Hutan Siang**.
 
 ## Menjalankan Showcase
 
@@ -16,13 +16,13 @@ Di dalam jendela showcase:
 ## Melihat Contoh Kode lewat Terminal
 
 ```sh
-# Daftar semua 68 komponen
+# Daftar semua 76 komponen
 cargo run -p nyawit-showcase -- --list
 
 # Cetak contoh kode Rust untuk komponen tertentu
 cargo run -p nyawit-showcase -- --contoh Button
 cargo run -p nyawit-showcase -- --contoh CodeEditor
 
-# Jalankan seluruh 68 contoh terverifikasi sekaligus
+# Jalankan seluruh 76 contoh terverifikasi sekaligus
 cargo run -p nyawit-editor-demo --bin docs_examples
 ```

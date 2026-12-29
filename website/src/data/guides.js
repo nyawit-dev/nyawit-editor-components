@@ -25,7 +25,7 @@ export const WORKSPACE_CRATES = [
   },
   {
     name: 'nyawit-components',
-    role: 'Model state & perilaku untuk 68 komponen antarmuka iced native',
+    role: 'Model state & perilaku untuk 76 komponen antarmuka iced native',
     deps: 'theme',
   },
   {
@@ -59,8 +59,8 @@ export const EDITOR_SHORTCUTS = [
 ]
 
 export const CARGO_INSTALL_TOML = `[dependencies]
-nyawit-components = "0.2"
-nyawit-editor = "0.2"
+nyawit-components = "0.3"
+nyawit-editor = "0.3"
 
 # Opsional: backend tree-sitter (Rust + JSON; tree-sitter-all untuk semua grammar)
 # nyawit-editor = { version = "0.2", features = ["tree-sitter"] }`
@@ -102,7 +102,7 @@ assert_eq!(
     Some(Action::SelectAll)
 );`
 
-export const SAMPLE_COMMANDS = `# 1. Showcase iced native: 68 komponen interaktif + tombol </> contoh kode
+export const SAMPLE_COMMANDS = `# 1. Showcase iced native: 76 komponen interaktif + tombol </> contoh kode
 cargo run -p nyawit-showcase
 
 # 2. Cetak daftar & contoh kode komponen langsung di terminal

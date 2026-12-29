@@ -18,7 +18,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 rust-version = "1.90"
@@ -30,11 +30,11 @@ keywords = ["editor", "ui", "components", "iced", "syntax-highlight"]
 categories = ["gui", "text-editors"]
 
 [workspace.dependencies]
-nyawit-editor-core = { path = "crates/nyawit-editor-core", version = "0.3.0" }
-nyawit-editor-theme = { path = "crates/nyawit-editor-theme", version = "0.3.0" }
-nyawit-editor-highlight = { path = "crates/nyawit-editor-highlight", version = "0.3.0" }
-nyawit-editor = { path = "crates/nyawit-editor", version = "0.3.0" }
-nyawit-components = { path = "crates/nyawit-components", version = "0.3.0" }
+nyawit-editor-core = { path = "crates/nyawit-editor-core", version = "0.4.0" }
+nyawit-editor-theme = { path = "crates/nyawit-editor-theme", version = "0.4.0" }
+nyawit-editor-highlight = { path = "crates/nyawit-editor-highlight", version = "0.4.0" }
+nyawit-editor = { path = "crates/nyawit-editor", version = "0.4.0" }
+nyawit-components = { path = "crates/nyawit-components", version = "0.4.0" }
 iced = { version = "0.14", default-features = false, features = ["advanced", "canvas", "markdown", "svg", "image-without-codecs", "x11", "wayland", "tokio", "wgpu", "tiny-skia", "crisp", "web-colors"] }
 tree-sitter = "0.27"
 tree-sitter-rust = "0.24"

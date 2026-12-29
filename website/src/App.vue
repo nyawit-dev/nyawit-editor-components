@@ -136,7 +136,7 @@ function onSearchInput() {
           :class="{ active: route === 'katalog' || selectedComponent }"
           @click="openCategory('all')"
         >
-          68 Komponen
+          76 Komponen
         </button>
         <button
           type="button"
@@ -277,7 +277,7 @@ function onSearchInput() {
         </div>
 
         <div class="side-group">
-          <div class="side-heading">Katalog (68)</div>
+          <div class="side-heading">Katalog (76)</div>
           <button
             type="button"
             class="side-link"
@@ -285,7 +285,7 @@ function onSearchInput() {
             @click="openCategory('all')"
           >
             <span>Semua Komponen</span>
-            <span class="side-count">68</span>
+            <span class="side-count">76</span>
           </button>
           <button
             v-for="cat in CATEGORIES"
@@ -332,10 +332,10 @@ function onSearchInput() {
           @navigate="(dest) => navigate(dest)"
         />
 
-        <!-- KATALOG 68 KOMPONEN -->
+        <!-- KATALOG 76 KOMPONEN -->
         <div v-else-if="route === 'katalog'">
           <div>
-            <h1 class="page-title">Katalog 68 Komponen Nyawit</h1>
+            <h1 class="page-title">Katalog 76 Komponen Nyawit</h1>
             <p class="page-lead">
               Klik <strong>&lt;/&gt; Contoh Kode</strong> untuk melihat kode Rust langsung, atau klik
               gambar/<strong>Detail &amp; API</strong> untuk dokumentasi penuh tiap komponen.
@@ -349,7 +349,7 @@ function onSearchInput() {
               :class="{ active: categoryFilter === 'all' }"
               @click="categoryFilter = 'all'"
             >
-              Semua (68)
+              Semua (76)
             </button>
             <button
               v-for="cat in CATEGORIES"
@@ -382,7 +382,7 @@ function onSearchInput() {
           <section class="hero">
             <div>
               <span class="brand-badge">Rust 1.90+ · iced Native · GPL-3.0-or-later</span>
-              <h1>68 Komponen UI &amp; Editor Kode Rust <span class="grad">Bertema Hutan</span></h1>
+              <h1>76 Komponen UI &amp; Editor Kode Rust <span class="grad">Bertema Hutan</span></h1>
               <p>
                 Library komponen antarmuka iced native dan mesin editor kode clean-room dengan
                 <em>Rope</em>, seleksi presisi, undo/redo transaksi, syntax highlighting, kustomisasi
@@ -391,7 +391,7 @@ function onSearchInput() {
               </p>
               <div class="hero-actions">
                 <button type="button" class="btn-primary" @click="openCategory('all')">
-                  Jelajahi 68 Komponen →
+                  Jelajahi 76 Komponen →
                 </button>
                 <button type="button" class="btn-secondary" @click="navigate('memulai')">
                   Panduan Memulai
@@ -403,13 +403,13 @@ function onSearchInput() {
             </div>
 
             <div class="hero-preview">
-              <img :src="`${base}previews/katalog.png`" alt="Showcase iced 68 Komponen Nyawit" />
+              <img :src="`${base}previews/katalog.png`" alt="Showcase iced 76 Komponen Nyawit" />
             </div>
           </section>
 
           <section class="stats-row">
             <div class="stat-card">
-              <div class="stat-value">68</div>
+              <div class="stat-value">76</div>
               <div class="stat-label">Komponen UI Teruji &amp; Terdokumentasi</div>
             </div>
             <div class="stat-card">
@@ -418,7 +418,7 @@ function onSearchInput() {
             </div>
             <div class="stat-card">
               <div class="stat-value">169</div>
-              <div class="stat-label">Unit Test Lulus + 68 Contoh Compiler</div>
+              <div class="stat-label">Unit Test Lulus + 76 Contoh Compiler</div>
             </div>
             <div class="stat-card">
               <div class="stat-value">iced</div>
@@ -439,7 +439,7 @@ function onSearchInput() {
             <div class="comp-card-head" style="margin-bottom: 14px">
               <h2 style="margin: 0">Kelompok Komponen</h2>
               <button type="button" class="mini-btn" @click="openCategory('all')">
-                Lihat Semua 68 Komponen →
+                Lihat Semua 76 Komponen →
               </button>
             </div>
             <div class="swatch-grid">

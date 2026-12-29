@@ -19,11 +19,11 @@ Atau tulis di `Cargo.toml`:
 
 ```toml
 [dependencies]
-nyawit-components = "0.2" # 0.3.0 iced native belum diterbitkan
-nyawit-editor = "0.2"
+nyawit-components = "0.3" # versi workspace saat ini 0.4.0, belum diterbitkan
+nyawit-editor = "0.3"
 
 # Opsional: aktifkan parser tree-sitter (Rust + JSON; `tree-sitter-all` untuk semua grammar)
-# nyawit-editor = { version = "0.2", features = ["tree-sitter"] }
+# nyawit-editor = { version = "0.3", features = ["tree-sitter"] }
 ```
 
 ## Contoh Pertama
@@ -54,7 +54,7 @@ Semua komponen di `nyawit-components` berbentuk struct data + metode state. Seti
 ## Menjalankan Proyek Sampel
 
 ```sh
-# 1. Showcase iced native: 68 komponen interaktif + CodeEditor + tombol </> contoh kode
+# 1. Showcase iced native: 76 komponen interaktif + CodeEditor + tombol </> contoh kode
 cargo run -p nyawit-showcase
 
 # 2. Cetak contoh kode komponen tertentu langsung dari showcase CLI
@@ -65,6 +65,6 @@ cargo run -p nyawit-showcase -- --contoh CodeEditor
 cargo run -p nyawit-editor-demo
 cargo run -p nyawit-editor-demo -- --smoke
 
-# 4. Jalankan seluruh 68 contoh dokumentasi (diverifikasi compiler)
+# 4. Jalankan seluruh 76 contoh dokumentasi (diverifikasi compiler)
 cargo run -p nyawit-editor-demo --bin docs_examples
 ```

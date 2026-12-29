@@ -53,7 +53,7 @@ async function copyHex(hex) {
       <h3>Instalasi via Cargo.toml</h3>
       <CodeBlock :code="CARGO_INSTALL_TOML" lang="toml" label="Cargo.toml" />
       <p class="muted">
-        Versi <code>0.2</code> tersedia resmi di crates.io, termasuk 18 komponen Material
+        Versi <code>0.3</code> tersedia resmi di crates.io (workspace 0.4.0 dalam persiapan), termasuk 18 komponen Material
         Design 3, kustomisasi per-komponen dinamis, serta scale visual &amp; density.
       </p>
 
@@ -147,7 +147,7 @@ async function copyHex(hex) {
     <section class="doc-section">
       <h2>Kustomisasi Per-Komponen Dinamis (ala Material 3)</h2>
       <p class="muted">
-        Setiap komponen dari 68 katalog bisa disesuaikan per-instance tanpa mengubah tema global,
+        Setiap komponen dari 76 katalog bisa disesuaikan per-instance tanpa mengubah tema global,
         seperti parameter <code>colors</code>/<code>shape</code>/<code>contentPadding</code>/<code>elevation</code>
         pada komponen Material 3 di Compose. Bungkus komponen dengan <code>.styled()</code>, lalu
         rantai builder-nya. Tanpa override, hasil <code>resolve</code> persis perilaku bawaan

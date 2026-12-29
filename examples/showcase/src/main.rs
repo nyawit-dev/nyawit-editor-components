@@ -198,7 +198,7 @@ const SAMPLE_README: &str = "# nyawit-editor-components\n\nKatalog **76 komponen
 const SAMPLE_KOTLIN: &str = "// Kotlin — bahasa adalah data terdaftar\ndata class Pohon(val nama: String, val umur: Int = 3)\n\nfun tanam(pohon: Pohon): String {\n    return \"Menanam ${pohon.nama} umur ${pohon.umur}\"\n}\n\nfun main() {\n    val hutan = listOf(Pohon(\"rimba\"), Pohon(\"sawit\", 5))\n    hutan.forEach { println(tanam(it)) }\n}\n";
 const SAMPLE_TYPESCRIPT: &str = "// TypeScript — registry yang sama\ninterface Pohon {\n  nama: string;\n  umur: number;\n}\n\nconst tanam = (pohon: Pohon): string =>\n  `Menanam ${pohon.nama} umur ${pohon.umur}`;\n\nconst hutan: Pohon[] = [{ nama: \"rimba\", umur: 3 }];\nconsole.log(hutan.map(tanam));\n";
 const SAMPLE_PYTHON: &str = "# Python — folding indentasi\nfrom dataclasses import dataclass\n\n\n@dataclass\nclass Pohon:\n    nama: str\n    umur: int = 3\n\n    def tanam(self) -> str:\n        return f\"Menanam {self.nama} umur {self.umur}\"\n\n\nif __name__ == \"__main__\":\n    print(Pohon(\"rimba\").tanam())\n";
-const SAMPLE_TOML: &str = "# TOML — kunci dan tabel\n[paket]\nnama = \"nyawit-editor\"\nversi = \"0.3.0\"\n\n[dependensi]\nregex = \"1\"\nserde_json = \"1\"\n\n[fitur]\ntree-sitter-all = true\n";
+const SAMPLE_TOML: &str = "# TOML — kunci dan tabel\n[paket]\nnama = \"nyawit-editor\"\nversi = \"0.4.0\"\n\n[dependensi]\nregex = \"1\"\nserde_json = \"1\"\n\n[fitur]\ntree-sitter-all = true\n";
 #[derive(Debug, Clone)]
 enum Message {
     /// Tombol `</>`: buka contoh kode di panel editor (tab contoh.rs).

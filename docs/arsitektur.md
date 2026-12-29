@@ -15,7 +15,7 @@
 | `nyawit-editor-theme` | `Color` (kontras WCAG), `TokenKind`, preset `Theme::hutan_malam()` & `Theme::hutan_siang()` | — |
 | `nyawit-editor-highlight` | Registry bahasa dan penghasil `Vec<HighlightSpan>` bercapture untuk 9 bahasa bawaan + custom (grammar `tree-sitter` opsional per bahasa + tokenizer fallback + injection) | theme, (opsional `tree-sitter`) |
 | `nyawit-editor` | `EditorState`, `Action`, `Keymap`, `EditorEffect`, widget iced `CodeEditor` | core, theme, highlight, iced |
-| `nyawit-components` | 68 komponen iced native katalog + contoh kode (`examples`) | theme, iced |
+| `nyawit-components` | 76 komponen iced native katalog + contoh kode (`examples`) | theme, iced |
 
 ## Aliran Data Editor
 
@@ -34,6 +34,6 @@ Render iced: baris terlihat + HighlightSpan + selection + Theme + Gutter + Minim
 
 ## Status Proyek
 
-- **Tersedia & Teruji**: seluruh unit test workspace inti (`nyawit-editor-core`, `nyawit-editor-theme`, `nyawit-editor-highlight`, `nyawit-editor`, `nyawit-components`, `nyawit-editor-demo`), unit test & clippy `nyawit-components` + `nyawit-showcase`, serta pemeriksaan compiler seluruh 68 contoh kode (`docs_examples`).
-- **Showcase Interaktif**: jendela native iced `nyawit-showcase` menampilkan 68 komponen hidup dan pemuat contoh kode Rust (`</>`) per komponen di `CodeEditor`.
+- **Tersedia & Teruji**: seluruh unit test workspace inti (`nyawit-editor-core`, `nyawit-editor-theme`, `nyawit-editor-highlight`, `nyawit-editor`, `nyawit-components`, `nyawit-editor-demo`), unit test & clippy `nyawit-components` + `nyawit-showcase`, serta pemeriksaan compiler seluruh 76 contoh kode (`docs_examples`).
+- **Showcase Interaktif**: jendela native iced `nyawit-showcase` menampilkan 76 komponen hidup dan pemuat contoh kode Rust (`</>`) per komponen di `CodeEditor`.
 - **Gambar Dokumentasi**: gambar lama di `docs/previews/*.png` berasal dari showcase sebelum migrasi iced.
