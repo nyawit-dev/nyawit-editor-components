@@ -406,6 +406,87 @@ pub fn line_indent_str(text: &str, offset: usize) -> String {
         .collect()
 }
 
+/// Satu scope untuk sticky scroll: kepala scope/fungsi yang
+/// menempel di atas viewport saat isinya digulir.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StickyScope {
+    /// Baris kepala scope, berbasis nol.
+    pub start_line: usize,
+    /// Baris terakhir isi scope, berbasis nol.
+    pub end_line: usize,
+    /// Kedalaman sarang scope (0 terluar), untuk jorokan tampilan.
+    pub depth: usize,
+    /// Label kepala scope: teks baris kepalanya yang dipangkas.
+    pub label: String,
+}
+
+/// Menurunkan scope sticky dari wilayah lipat dokumen.
+///
+/// Wilayah lipat yang sama yang menentukan folding juga menentukan
+/// scope: kepala wilayah adalah kepala scope-nya. Kedalaman dihitung
+/// dari penyarangan wilayah, label diambil dari teks baris kepala.
+pub fn sticky_scopes(text: &str, folds: &[FoldRange]) -> Vec<StickyScope> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut scopes: Vec<StickyScope> = folds
+        .iter()
+        .map(|fold| {
+            let depth = folds
+                .iter()
+                .filter(|other| {
+                    other.start_line < fold.start_line && fold.end_line <= other.end_line
+                })
+                .count();
+            let label = lines
+                .get(fold.start_line)
+                .map(|line| line.trim())
+                .unwrap_or_default();
+            let label = if label.chars().count() > 80 {
+                let truncated: String = label.chars().take(79).collect();
+                format!("{truncated}…")
+            } else {
+                label.to_owned()
+            };
+            StickyScope {
+                start_line: fold.start_line,
+                end_line: fold.end_line,
+                depth,
+                label,
+            }
+        })
+        .collect();
+    scopes.sort_by_key(|scope| (scope.depth, scope.start_line));
+    scopes
+}
+
+/// Kepala scope yang harus menempel untuk viewport yang dimulai di
+/// baris buffer `scroll_line`.
+///
+/// Scope dipilih bila kepalanya sudah tergulir keluar di atas
+/// (`start_line < scroll_line`) tetapi isinya masih mengisi
+/// viewport (`scroll_line <= end_line`). Kepala yang masih terlihat
+/// sendiri tidak diduplikasi. Hasil terurut terluar ke terdalam;
+/// bila melebihi `max_headers`, yang terdalam dipertahankan karena
+/// itulah konteks terdekat kursor pandang.
+pub fn sticky_headers(
+    scopes: &[StickyScope],
+    scroll_line: usize,
+    max_headers: usize,
+) -> Vec<StickyScope> {
+    if max_headers == 0 || scroll_line == 0 {
+        return Vec::new();
+    }
+    let mut headers: Vec<StickyScope> = scopes
+        .iter()
+        .filter(|scope| scope.start_line < scroll_line && scroll_line <= scope.end_line)
+        .cloned()
+        .collect();
+    headers.sort_by_key(|scope| (scope.depth, scope.start_line));
+    if headers.len() > max_headers {
+        headers.drain(..headers.len() - max_headers);
+    }
+    headers
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -470,5 +551,35 @@ mod tests {
             .any(|guide| guide.line == 2 && guide.level == 1));
         assert!(guides.iter().any(|guide| guide.line == 2 && guide.active));
         assert!(!guides.iter().any(|guide| guide.line == 0));
+    }
+    #[test]
+    fn sticky_scroll_memilih_kepala_scope_yang_benar() {
+        let text = "impl Mesin {\n    fn jalan(&self) {\n        if siap {\n            mulai();\n        }\n    }\n    fn berhenti(&self) {\n        diam();\n    }\n}";
+        let folds = compute_fold_ranges(text, &BracketPair::DEFAULTS, 4, &[]);
+        let scopes = sticky_scopes(text, &folds);
+        // Di awal dokumen belum ada yang menempel.
+        assert!(sticky_headers(&scopes, 0, 4).is_empty());
+        // Kepala impl masih terlihat: tidak diduplikasi.
+        assert!(sticky_headers(&scopes, 1, 4)
+            .iter()
+            .all(|header| header.start_line != 1));
+        // Di dalam if: impl, fn jalan, dan if menempel berurutan.
+        let headers = sticky_headers(&scopes, 3, 4);
+        let labels: Vec<&str> = headers.iter().map(|header| header.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec!["impl Mesin {", "fn jalan(&self) {", "if siap {"]
+        );
+        assert_eq!(headers[2].depth, 2);
+        // Batas jumlah mempertahankan yang terdalam.
+        let capped = sticky_headers(&scopes, 3, 2);
+        assert_eq!(capped.len(), 2);
+        assert_eq!(capped[1].label, "if siap {");
+        // Pindah ke fungsi kedua: kepala lama lepas.
+        let headers = sticky_headers(&scopes, 7, 4);
+        let labels: Vec<&str> = headers.iter().map(|header| header.label.as_str()).collect();
+        assert_eq!(labels, vec!["impl Mesin {", "fn berhenti(&self) {"]);
+        // Sesudah scope terakhir selesai tidak ada yang menempel.
+        assert!(sticky_headers(&scopes, 9, 4).is_empty());
     }
 }
