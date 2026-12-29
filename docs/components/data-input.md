@@ -245,7 +245,7 @@ Parser sekaligus penampil dokumen Markdown ringan yang mengekstrak heading, taut
 use nyawit_components::general::MarkdownPreview;
 
 let mut preview = MarkdownPreview::new(
-    "# Panduan Nyawit\n\nGunakan `EditorState` dengan [tema Hutan](docs/README.md).",
+    "# Panduan Nyawit\n\nGunakan `EditorState` dengan [tema Hutan](../README.md).",
 );
 assert_eq!(preview.headings().len(), 1);
 assert_eq!(preview.links().len(), 1);

@@ -3,7 +3,7 @@
 //! Semua model di sini murni dari teks dan konfigurasi bahasa, jadi
 //! widget iced CodeEditor menggambarnya tanpa logika sendiri.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 use nyawit_editor_highlight::{BracketPair, HighlightSpan, TokenKind};
@@ -56,24 +56,26 @@ fn line_indent(line: &str, tab_size: usize) -> usize {
 fn bracket_fold_ranges(
     text: &str,
     pairs: &[BracketPair],
-    highlights: &[HighlightSpan],
+    excluded: &ExcludedSpans,
 ) -> Vec<FoldRange> {
     let mut ranges = Vec::new();
     let mut stack: Vec<(char, usize)> = Vec::new();
     let mut line = 0_usize;
+    let mut cursor = 0_usize;
     for (offset, ch) in text.char_indices() {
         if ch == '\n' {
             line += 1;
             continue;
         }
-        if in_string_or_comment(highlights, offset) {
+        if excluded.contains_monotonic(offset, &mut cursor) {
             continue;
         }
         if pairs.iter().any(|pair| pair.open == ch) {
             stack.push((ch, line));
         } else if let Some(pair) = pairs.iter().find(|pair| pair.close == ch) {
             if let Some(position) = stack.iter().rposition(|(open, _)| *open == pair.open) {
-                let (_, start_line) = stack.remove(position);
+                let (_, start_line) = stack[position];
+                stack.truncate(position);
                 if line > start_line {
                     ranges.push(FoldRange {
                         start_line,
@@ -131,29 +133,28 @@ pub fn compute_fold_ranges(
     tab_size: usize,
     highlights: &[HighlightSpan],
 ) -> Vec<FoldRange> {
+    let excluded = ExcludedSpans::from_highlights(highlights);
     let lines: Vec<&str> = text.lines().collect();
-    let mut by_start: Vec<FoldRange> = Vec::new();
-    for range in bracket_fold_ranges(text, pairs, highlights)
+    let mut by_start: HashMap<usize, FoldRange> = HashMap::new();
+    for range in bracket_fold_ranges(text, pairs, &excluded)
         .into_iter()
         .chain(indent_fold_ranges(&lines, tab_size))
     {
         if range.end_line <= range.start_line {
             continue;
         }
-        match by_start
-            .iter_mut()
-            .find(|existing| existing.start_line == range.start_line)
-        {
-            Some(existing) => {
+        by_start
+            .entry(range.start_line)
+            .and_modify(|existing| {
                 if range.end_line > existing.end_line {
                     *existing = range;
                 }
-            }
-            None => by_start.push(range),
-        }
+            })
+            .or_insert(range);
     }
-    by_start.sort_by_key(|range| (range.start_line, range.end_line));
-    by_start
+    let mut result: Vec<FoldRange> = by_start.into_values().collect();
+    result.sort_by_key(|range| (range.start_line, range.end_line));
+    result
 }
 
 /// Keadaan lipatan dokumen: wilayah yang tersedia dan yang sedang
@@ -265,12 +266,53 @@ impl FoldState {
     }
 }
 
-fn in_string_or_comment(highlights: &[HighlightSpan], offset: usize) -> bool {
-    highlights.iter().any(|span| {
-        matches!(span.kind, TokenKind::String | TokenKind::Comment)
-            && span.range.start <= offset
-            && offset < span.range.end
-    })
+/// Indeks terurut dan tergabung atas rentang string & komentar agar
+/// pengecekan berjalan O(log H) (atau O(1) amortisasi saat maju).
+struct ExcludedSpans {
+    ranges: Vec<Range<usize>>,
+}
+
+impl ExcludedSpans {
+    fn from_highlights(highlights: &[HighlightSpan]) -> Self {
+        let mut ranges: Vec<Range<usize>> = highlights
+            .iter()
+            .filter(|span| {
+                matches!(span.kind, TokenKind::String | TokenKind::Comment)
+                    && span.range.start < span.range.end
+            })
+            .map(|span| span.range.clone())
+            .collect();
+        ranges.sort_unstable_by_key(|range| (range.start, range.end));
+        let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            if let Some(last) = merged.last_mut() {
+                if range.start <= last.end {
+                    last.end = last.end.max(range.end);
+                    continue;
+                }
+            }
+            merged.push(range);
+        }
+        Self { ranges: merged }
+    }
+
+    fn contains(&self, offset: usize) -> bool {
+        let idx = self.ranges.partition_point(|range| range.end <= offset);
+        self.ranges
+            .get(idx)
+            .is_some_and(|range| range.start <= offset && offset < range.end)
+    }
+
+    fn contains_monotonic(&self, offset: usize, cursor: &mut usize) -> bool {
+        while let Some(range) = self.ranges.get(*cursor) {
+            if range.end <= offset {
+                *cursor += 1;
+            } else {
+                return range.start <= offset;
+            }
+        }
+        false
+    }
 }
 
 /// Mencari pasangan bracket untuk bracket di dekat `offset`.
@@ -285,20 +327,21 @@ pub fn matching_bracket(
     pairs: &[BracketPair],
     highlights: &[HighlightSpan],
 ) -> Option<(Range<usize>, Range<usize>)> {
+    let excluded = ExcludedSpans::from_highlights(highlights);
     let candidates = [offset, offset.saturating_sub(1)];
     for candidate in candidates {
         if candidate >= text.len() || !text.is_char_boundary(candidate) {
             continue;
         }
         let ch = text[candidate..].chars().next()?;
-        if in_string_or_comment(highlights, candidate) {
+        if excluded.contains(candidate) {
             continue;
         }
         if let Some(pair) = pairs.iter().find(|pair| pair.open == ch) {
             let mut depth = 0_usize;
             for (index, next) in text[candidate..].char_indices() {
                 let at = candidate + index;
-                if in_string_or_comment(highlights, at) {
+                if excluded.contains(at) {
                     continue;
                 }
                 if next == pair.open {
@@ -318,7 +361,7 @@ pub fn matching_bracket(
         if let Some(pair) = pairs.iter().find(|pair| pair.close == ch) {
             let mut depth = 0_usize;
             for (index, previous) in text[..candidate + ch.len_utf8()].char_indices().rev() {
-                if in_string_or_comment(highlights, index) {
+                if excluded.contains(index) {
                     continue;
                 }
                 if previous == pair.close {
@@ -350,10 +393,12 @@ pub fn enclosing_bracket_pairs(
     pairs: &[BracketPair],
     highlights: &[HighlightSpan],
 ) -> Vec<(Range<usize>, Range<usize>)> {
+    let excluded = ExcludedSpans::from_highlights(highlights);
     let mut stack: Vec<(char, usize)> = Vec::new();
     let mut enclosing: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+    let mut cursor = 0_usize;
     for (index, ch) in text.char_indices() {
-        if in_string_or_comment(highlights, index) {
+        if excluded.contains_monotonic(index, &mut cursor) {
             continue;
         }
         if pairs.iter().any(|pair| pair.open == ch) {
@@ -416,11 +461,27 @@ pub fn indent_guides(
     let active_level = active_line
         .and_then(|line| levels.get(line).copied().flatten())
         .unwrap_or(0);
+    let mut prev_non_empty = vec![None; levels.len()];
+    let mut last: Option<usize> = None;
+    for (index, &level) in levels.iter().enumerate() {
+        if level.is_some() {
+            last = level;
+        }
+        prev_non_empty[index] = last;
+    }
+    let mut next_non_empty = vec![None; levels.len()];
+    let mut next: Option<usize> = None;
+    for (index, &level) in levels.iter().enumerate().rev() {
+        if level.is_some() {
+            next = level;
+        }
+        next_non_empty[index] = next;
+    }
     let mut guides = Vec::new();
     for (line, level) in levels.iter().enumerate() {
         let resolved = level
-            .or_else(|| levels[..line].iter().rev().find_map(|previous| *previous))
-            .or_else(|| levels[line..].iter().find_map(|next| *next))
+            .or(prev_non_empty[line])
+            .or(next_non_empty[line])
             .unwrap_or(0);
         for guide_level in 0..resolved {
             guides.push(IndentGuide {
@@ -435,10 +496,13 @@ pub fn indent_guides(
 }
 
 /// Indentasi baris yang memuat `offset`, sebagai string awalan.
+/// Offset di tengah karakter UTF-8 dijepit aman ke bawah.
 pub fn line_indent_str(text: &str, offset: usize) -> String {
-    let start = text[..offset.min(text.len())]
-        .rfind('\n')
-        .map_or(0, |index| index + 1);
+    let mut end = offset.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let start = text[..end].rfind('\n').map_or(0, |index| index + 1);
     text[start..]
         .chars()
         .take_while(|ch| *ch == ' ' || *ch == '\t')
@@ -689,5 +753,43 @@ mod tests {
         assert_eq!(labels, vec!["impl Mesin {", "fn berhenti(&self) {"]);
         // Sesudah scope terakhir selesai tidak ada yang menempel.
         assert!(sticky_headers(&scopes, 9, 4).is_empty());
+    }
+
+    #[test]
+    fn unclosed_inner_bracket_truncated_on_outer_close() {
+        let text = "fn outer() {\n    call(\n        x\n}\nfn after() {\n    )\n}\n";
+        let ranges = bracket_fold_ranges(
+            text,
+            &BracketPair::DEFAULTS,
+            &ExcludedSpans::from_highlights(&[]),
+        );
+        // Pasangan `(` yang tidak ditutup di dalam `outer` dibuang saat `}` menutup `outer`,
+        // sehingga `)` di dalam `after` tidak boleh berpasangan dengan `(` dari `outer`.
+        assert!(ranges
+            .iter()
+            .any(|range| range.start_line == 0 && range.end_line == 2));
+        assert!(!ranges
+            .iter()
+            .any(|range| range.start_line == 1 && range.end_line == 4));
+    }
+
+    #[test]
+    fn line_indent_str_non_char_boundary_safe() {
+        let text = "  🌴 = 1;\n    é = 2;";
+        // Offset 4 berada di tengah emoji 🌴 (byte 2..6).
+        assert_eq!(line_indent_str(text, 4), "  ");
+        // Offset di tengah 'é' pada baris kedua.
+        let e_mid = text.find('é').unwrap() + 1;
+        assert_eq!(line_indent_str(text, e_mid), "    ");
+    }
+
+    #[test]
+    fn indent_guides_blank_lines_inherit_nearest() {
+        let text = "fn a() {\n\n    if x {\n\n        y();\n    }\n}\n";
+        let guides = indent_guides(text, 4, 4, Some(4));
+        // Baris kosong 3 mewarisi tingkat baris non-kosong sebelumnya (1 -> level 0).
+        assert!(guides
+            .iter()
+            .any(|guide| guide.line == 3 && guide.level == 0));
     }
 }

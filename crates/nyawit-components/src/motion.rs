@@ -649,10 +649,15 @@ struct IndeterminateProgram {
     period: Duration,
 }
 
+/// Interval minimal antar-frame indikator tak tentu (~60 FPS) agar
+/// tidak memaksa redraw pada monitor 120/144+ Hz.
+const INDETERMINATE_FRAME_INTERVAL: Duration = Duration::from_millis(16);
+
 #[derive(Default)]
 struct IndeterminateState {
     start: Option<Instant>,
     now: Option<Instant>,
+    last_frame: Option<Instant>,
     was_active: bool,
 }
 
@@ -693,6 +698,7 @@ impl canvas::Program<ComponentEvent> for IndeterminateProgram {
             // dari sudut awal, dan jangan minta frame apa pun.
             state.was_active = false;
             state.start = None;
+            state.last_frame = None;
             return None;
         }
         match event {
@@ -702,7 +708,18 @@ impl canvas::Program<ComponentEvent> for IndeterminateProgram {
                 }
                 state.was_active = true;
                 state.now = Some(*now);
-                Some(canvas::Action::request_redraw())
+                let next_at = match state.last_frame {
+                    Some(last)
+                        if now.saturating_duration_since(last) < INDETERMINATE_FRAME_INTERVAL =>
+                    {
+                        last + INDETERMINATE_FRAME_INTERVAL
+                    }
+                    _ => {
+                        state.last_frame = Some(*now);
+                        *now + INDETERMINATE_FRAME_INTERVAL
+                    }
+                };
+                Some(canvas::Action::request_redraw_at(next_at))
             }
             _ if state.start.is_none() => {
                 // Peristiwa pertama apa pun menyalakan siklus bila
@@ -710,8 +727,11 @@ impl canvas::Program<ComponentEvent> for IndeterminateProgram {
                 let now = Instant::now();
                 state.start = Some(now);
                 state.now = Some(now);
+                state.last_frame = Some(now);
                 state.was_active = true;
-                Some(canvas::Action::request_redraw())
+                Some(canvas::Action::request_redraw_at(
+                    now + INDETERMINATE_FRAME_INTERVAL,
+                ))
             }
             _ => None,
         }

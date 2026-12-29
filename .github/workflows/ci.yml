@@ -34,13 +34,30 @@ jobs:
         run: cargo check -p nyawit-showcase --all-targets
       - name: Clippy (showcase iced)
         run: cargo clippy -p nyawit-showcase --all-targets -- -D warnings
+      - name: Test (showcase iced)
+        run: cargo test -p nyawit-showcase
       - name: Test (tree-sitter backend)
         run: cargo test -p nyawit-editor-highlight --features tree-sitter
       - name: Test (tree-sitter semua grammar)
         run: cargo test -p nyawit-editor-highlight --features tree-sitter-all
+      - name: Clippy (demo)
+        run: cargo clippy -p nyawit-editor-demo --all-targets -- -D warnings
       - name: Contoh dokumentasi terverifikasi compiler
         run: cargo run -p nyawit-editor-demo --bin docs_examples
       - name: Test (demo)
         run: cargo test -p nyawit-editor-demo
       - name: Smoke (demo headless)
         run: cargo run -p nyawit-editor-demo --bin nyawit-editor-demo -- --smoke
+      - name: Dokumentasi rustdoc
+        run: cargo doc --no-deps
+
+  website:
+    name: Build dokumentasi website
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Install dependencies
+        run: bun install --cwd website
+      - name: Build website
+        run: bun run --cwd website build

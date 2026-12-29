@@ -36,4 +36,4 @@ Render iced: baris terlihat + HighlightSpan + selection + Theme + Gutter + Minim
 
 - **Tersedia & Teruji**: seluruh unit test workspace inti (`nyawit-editor-core`, `nyawit-editor-theme`, `nyawit-editor-highlight`, `nyawit-editor`, `nyawit-components`, `nyawit-editor-demo`), unit test & clippy `nyawit-components` + `nyawit-showcase`, serta pemeriksaan compiler seluruh 76 contoh kode (`docs_examples`).
 - **Showcase Interaktif**: jendela native iced `nyawit-showcase` menampilkan 76 komponen hidup dan pemuat contoh kode Rust (`</>`) per komponen di `CodeEditor`.
-- **Gambar Dokumentasi**: gambar lama di `docs/previews/*.png` berasal dari showcase sebelum migrasi iced.
+- **Gambar Dokumentasi**: gambar komponen lama di `docs/previews/*.png` berasal dari showcase sebelum migrasi iced, sedangkan pratinjau Material Design 3 adalah mockup bertema Hutan (bukan tangkapan layar). Untuk tampilan iced asli seluruh 76 komponen (termasuk 8 komponen `extra`), jalankan `cargo run -p nyawit-showcase`.

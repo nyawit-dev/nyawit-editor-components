@@ -2280,9 +2280,10 @@ fn styled_text<'a>(
     bold: bool,
     italic: bool,
     monospace: bool,
+    theme: &Theme,
 ) -> Element<'a, ComponentEvent> {
     let mut font = if monospace {
-        Font::MONOSPACE
+        crate::fonts::mono_font(theme)
     } else {
         Font::DEFAULT
     };
@@ -2448,6 +2449,7 @@ impl ProgressBar {
                     true,
                     false,
                     false,
+                    theme,
                 ));
             }
             if self.show_percent {
@@ -2574,6 +2576,7 @@ impl Slider {
                     true,
                     false,
                     false,
+                    theme,
                 ));
             }
             if self.show_value {
@@ -2668,7 +2671,8 @@ impl RadioGroup {
                     theme.foreground,
                     true,
                     false,
-                    false
+                    false,
+                    theme,
                 ),
                 options,
             ]
@@ -2781,7 +2785,15 @@ impl Breadcrumb {
             let message =
                 (!item.disabled).then(|| ComponentEvent::Selected("breadcrumb".to_string(), index));
             content = content.push(text_button(
-                styled_text(item.label.clone(), 12.0, color, is_last, false, false),
+                styled_text(
+                    item.label.clone(),
+                    12.0,
+                    color,
+                    is_last,
+                    false,
+                    false,
+                    theme,
+                ),
                 theme,
                 color,
                 message,
@@ -2988,38 +3000,76 @@ impl Accordion {
 }
 
 impl Splitter {
-    /// Gambar pembagi lama (mendatar): panel tinggi 64 radius 8
-    /// berbingkai; kiri aksen lembut selebar rasio berisi persen 11.5px
-    /// di tengah, pegangan 12px "⋮" redup (klik melaporkan
-    /// `Pressed("splitter:reset")`), kanan `raised` "Panel kanan"
-    /// redup 11.5px. Susunan tegak tetap slider tipis yang melaporkan
+    /// Gambar pembagi dua panel (mendatar maupun tegak) yang
+    /// mencerminkan `self.ratio` nyata beserta tombol −/reset/+ dan
+    /// slider interaktif. Tombol reset melaporkan
+    /// `Pressed("splitter:reset")`; perubahan rasio melaporkan
     /// `ValueChanged("splitter", rasio)`.
     pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
         let (min, max) = self.bounds();
         let ratio = clamp_finite(self.ratio, min, max);
+        let step = if self.step.is_finite() && self.step > 0.0 {
+            self.step
+        } else {
+            0.05
+        };
+        let first_portion = ((ratio * 1000.0).round() as u16).max(1);
+        let second_portion = (((1.0 - ratio) * 1000.0).round() as u16).max(1);
+        let percent_label = format!("{}%", (ratio * 100.0).round() as i32);
+        let dec_ratio = clamp_finite(ratio - step, min, max);
+        let inc_ratio = clamp_finite(ratio + step, min, max);
+        let step_btn = |glyph: &str, event: ComponentEvent| {
+            let theme_btn = theme.clone();
+            button(themed_text(glyph.to_string(), 11.5, theme.foreground))
+                .padding([2.0, 7.0])
+                .on_press_maybe((!self.disabled).then_some(event))
+                .style(move |_iced_theme, status| button::Style {
+                    background: Some(Background::Color(iced_color(match status {
+                        button::Status::Hovered | button::Status::Pressed => hover(&theme_btn),
+                        _ => raised(&theme_btn),
+                    }))),
+                    text_color: iced_color(theme_btn.foreground),
+                    border: Border {
+                        color: iced_color(theme_btn.border),
+                        width: 1.0,
+                        radius: 5.0.into(),
+                    },
+                    shadow: Shadow::default(),
+                    snap: false,
+                })
+        };
+        let controls = row![
+            step_btn(
+                "−",
+                ComponentEvent::ValueChanged("splitter".to_string(), dec_ratio)
+            ),
+            step_btn("↺", ComponentEvent::Pressed("splitter:reset".to_string())),
+            step_btn(
+                "+",
+                ComponentEvent::ValueChanged("splitter".to_string(), inc_ratio)
+            ),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
         if self.orientation == Orientation::Horizontal {
-            let left_portion = ((ratio * 1000.0).round() as u16).max(1);
-            let right_portion = (((1.0 - ratio) * 1000.0).round() as u16).max(1);
             let theme_left = theme.clone();
             let theme_right = theme.clone();
             let theme_handle = theme.clone();
             let panel = row![
-                container(themed_text(
-                    format!("{}%", (ratio * 100.0).round() as i32),
-                    11.5,
-                    theme.foreground,
-                ),)
-                .width(Length::FillPortion(left_portion))
-                .height(Length::Fill)
-                .center_y(Length::Fill)
-                .style(move |_iced_theme| container::Style {
-                    text_color: Some(iced_color(theme_left.foreground)),
-                    background: Some(Background::Color(iced_color(accent_bg(&theme_left)))),
-                    border: Border::default(),
-                    shadow: Shadow::default(),
-                    snap: false,
-                }),
-                button(themed_text("⋮", 12.0, muted(theme)),)
+                container(themed_text(percent_label, 11.5, theme.foreground))
+                    .width(Length::FillPortion(first_portion))
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .style(move |_iced_theme| container::Style {
+                        text_color: Some(iced_color(theme_left.foreground)),
+                        background: Some(Background::Color(iced_color(accent_bg(&theme_left)))),
+                        border: Border::default(),
+                        shadow: Shadow::default(),
+                        snap: false,
+                    }),
+                button(themed_text("⋮", 12.0, muted(theme)))
                     .padding(0)
                     .width(12.0)
                     .height(Length::Fill)
@@ -3029,8 +3079,9 @@ impl Splitter {
                     )
                     .style(move |_iced_theme, status| button::Style {
                         background: Some(Background::Color(iced_color(match status {
-                            button::Status::Hovered | button::Status::Pressed =>
-                                hover(&theme_handle),
+                            button::Status::Hovered | button::Status::Pressed => {
+                                hover(&theme_handle)
+                            }
                             _ => theme_handle.current_line,
                         }))),
                         text_color: iced_color(muted(&theme_handle)),
@@ -3038,9 +3089,10 @@ impl Splitter {
                         shadow: Shadow::default(),
                         snap: false,
                     }),
-                container(themed_text("Panel kanan", 11.5, muted(theme)),)
-                    .width(Length::FillPortion(right_portion))
+                container(themed_text("Panel kanan", 11.5, muted(theme)))
+                    .width(Length::FillPortion(second_portion))
                     .height(Length::Fill)
+                    .center_x(Length::Fill)
                     .center_y(Length::Fill)
                     .style(move |_iced_theme| container::Style {
                         text_color: Some(iced_color(theme_right.foreground)),
@@ -3051,54 +3103,173 @@ impl Splitter {
                     }),
             ]
             .height(64.0);
-            let theme = theme.clone();
-            return container(panel)
+            let theme_box = theme.clone();
+            let frame =
+                container(panel)
+                    .width(Length::Fill)
+                    .height(64.0)
+                    .style(move |_iced_theme| container::Style {
+                        text_color: Some(iced_color(theme_box.foreground)),
+                        background: Some(Background::Color(iced_color(theme_box.current_line))),
+                        border: Border {
+                            color: iced_color(theme_box.border),
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        shadow: Shadow::default(),
+                        snap: false,
+                    });
+            let slider_row: Element<'_, ComponentEvent> = if self.disabled {
+                controls.into()
+            } else {
+                let theme_slider = theme.clone();
+                row![
+                    slider(min..=max, ratio, move |value| {
+                        ComponentEvent::ValueChanged(
+                            "splitter".to_string(),
+                            clamp_finite(value, min, max),
+                        )
+                    })
+                    .step(step)
+                    .width(Length::Fill)
+                    .style(move |_iced_theme, _status| slider_style(
+                        &theme_slider,
+                        theme_slider.accent,
+                        true
+                    )),
+                    controls,
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into()
+            };
+            return column![frame, slider_row]
+                .spacing(6)
                 .width(Length::Fill)
-                .height(64.0)
-                .style(move |_iced_theme| container::Style {
-                    text_color: Some(iced_color(theme.foreground)),
-                    background: Some(Background::Color(iced_color(theme.current_line))),
-                    border: Border {
-                        color: iced_color(theme.border),
-                        width: 1.0,
-                        radius: 8.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: false,
-                })
                 .into();
         }
-        let step = if self.step.is_finite() && self.step > 0.0 {
-            self.step
+
+        let theme_top = theme.clone();
+        let theme_bottom = theme.clone();
+        let theme_handle = theme.clone();
+        let vertical_panels = column![
+            container(themed_text(percent_label, 11.5, theme.foreground))
+                .width(Length::Fill)
+                .height(Length::FillPortion(first_portion))
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(move |_iced_theme| container::Style {
+                    text_color: Some(iced_color(theme_top.foreground)),
+                    background: Some(Background::Color(iced_color(accent_bg(&theme_top)))),
+                    border: Border::default(),
+                    shadow: Shadow::default(),
+                    snap: false,
+                }),
+            button(themed_text("⋯", 12.0, muted(theme)))
+                .padding(0)
+                .width(Length::Fill)
+                .height(12.0)
+                .on_press_maybe(
+                    (!self.disabled).then(|| ComponentEvent::Pressed("splitter:reset".to_string())),
+                )
+                .style(move |_iced_theme, status| button::Style {
+                    background: Some(Background::Color(iced_color(match status {
+                        button::Status::Hovered | button::Status::Pressed => hover(&theme_handle),
+                        _ => theme_handle.current_line,
+                    }))),
+                    text_color: iced_color(muted(&theme_handle)),
+                    border: Border::default(),
+                    shadow: Shadow::default(),
+                    snap: false,
+                }),
+            container(themed_text("Panel bawah", 11.5, muted(theme)))
+                .width(Length::Fill)
+                .height(Length::FillPortion(second_portion))
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(move |_iced_theme| container::Style {
+                    text_color: Some(iced_color(theme_bottom.foreground)),
+                    background: Some(Background::Color(iced_color(raised(&theme_bottom)))),
+                    border: Border::default(),
+                    shadow: Shadow::default(),
+                    snap: false,
+                }),
+        ]
+        .width(Length::Fill)
+        .height(120.0);
+        let theme_box = theme.clone();
+        let frame = container(vertical_panels)
+            .width(Length::Fill)
+            .height(120.0)
+            .style(move |_iced_theme| container::Style {
+                text_color: Some(iced_color(theme_box.foreground)),
+                background: Some(Background::Color(iced_color(theme_box.current_line))),
+                border: Border {
+                    color: iced_color(theme_box.border),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                shadow: Shadow::default(),
+                snap: false,
+            });
+        let slider_el: Element<'_, ComponentEvent> = if self.disabled {
+            Space::new().width(0.0).height(0.0).into()
         } else {
-            0.05
+            let theme_slider = theme.clone();
+            vertical_slider(min..=max, min + max - ratio, move |value| {
+                ComponentEvent::ValueChanged(
+                    "splitter".to_string(),
+                    clamp_finite(min + max - value, min, max),
+                )
+            })
+            .step(step)
+            .width(18.0)
+            // Tinggi tetap: Fill di dalam kolom yang bisa digulir membuat
+            // slider tegak meledak setinggi seluruh isi.
+            .height(120.0)
+            .style(move |_iced_theme, _status| {
+                slider_style(&theme_slider, theme_slider.accent, true)
+            })
+            .into()
         };
-        let theme = theme.clone();
-        vertical_slider(min..=max, min + max - ratio, move |value| {
-            ComponentEvent::ValueChanged(
-                "splitter".to_string(),
-                clamp_finite(min + max - value, min, max),
-            )
-        })
-        .step(step)
-        .width(18.0)
-        // Tinggi tetap: Fill di dalam kolom yang bisa digulir membuat
-        // slider tegak meledak setinggi seluruh isi.
-        .height(120.0)
-        .style(move |_iced_theme, _status| slider_style(&theme, theme.accent, true))
+        column![
+            row![frame, slider_el].spacing(8).align_y(Alignment::Center),
+            controls,
+        ]
+        .spacing(6)
+        .width(Length::Fill)
         .into()
     }
 }
 
 /// Jalur berkas lokal dari `src` gambar, bila memang berkas lokal yang
-/// ada. URL jarak jauh dan berkas yang tidak ada menghasilkan `None`.
+/// ada. Hasil pemeriksaan `is_file()` di-cache secara ringan (dibatasi
+/// 1024 entri) agar `view()` tidak melakukan I/O sinkron setiap frame.
 fn local_image_path(src: &str) -> Option<std::path::PathBuf> {
+    use std::collections::HashMap;
+    use std::sync::{OnceLock, RwLock};
+
+    static CACHE: OnceLock<RwLock<HashMap<std::path::PathBuf, bool>>> = OnceLock::new();
+
     let path = src.strip_prefix("file://").unwrap_or(src);
     if path.contains("://") || path.is_empty() {
         return None;
     }
-    let path = std::path::Path::new(path);
-    path.is_file().then(|| path.to_path_buf())
+    let path_buf = std::path::PathBuf::from(path);
+    let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Ok(read) = cache.read() {
+        if let Some(&exists) = read.get(&path_buf) {
+            return exists.then_some(path_buf);
+        }
+    }
+    let exists = path_buf.is_file();
+    if let Ok(mut write) = cache.write() {
+        if write.len() >= 1024 {
+            write.clear();
+        }
+        write.insert(path_buf.clone(), exists);
+    }
+    exists.then_some(path_buf)
 }
 
 fn content_fit(fit: ImageFit) -> ContentFit {
@@ -3139,6 +3310,7 @@ fn image_placeholder<'a>(
             true,
             false,
             false,
+            theme,
         ),
     ]
     .spacing(4)
@@ -3150,12 +3322,19 @@ fn image_placeholder<'a>(
         }
     }
     let theme = theme.clone();
+    let context = render_context();
     container(content)
         .width(width)
         .height(height)
         .center_x(width)
         .center_y(height)
-        .style(move |_iced_theme| surface_style(&theme, 8.0))
+        .style(move |_iced_theme| {
+            let mut style = surface_style(&theme, 8.0);
+            if let Some(context) = context {
+                style.text_color = Some(iced_color(context.apply_to_color(theme.foreground)));
+            }
+            style
+        })
         .into()
 }
 
@@ -3295,7 +3474,7 @@ fn markdown_spans(
         .iter()
         .map(|md_span| {
             let mut font = if md_span.code {
-                Font::MONOSPACE
+                crate::fonts::mono_font(theme)
             } else {
                 Font::DEFAULT
             };
@@ -3384,6 +3563,7 @@ impl MarkdownPreview {
                         false,
                         false,
                         true,
+                        theme,
                     ))
                     .padding([7.0, 10.0])
                     .width(Length::Fill)

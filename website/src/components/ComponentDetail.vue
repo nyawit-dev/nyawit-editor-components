@@ -50,9 +50,15 @@ const siblings = computed(() =>
       <h3>Pratinjau iced Asli</h3>
       <div class="preview-frame large" style="margin-bottom: 20px">
         <img
+          v-if="!component.noPreview"
           :src="`${base}previews/${component.slug}.png`"
           :alt="`Pratinjau ${component.name}`"
         />
+        <span v-else class="mono" style="font-size: 13px; color: var(--muted); padding: 36px 16px; text-align: center">
+          Belum ada gambar statis untuk {{ component.name }} — jalankan
+          <code style="color: var(--accent)">cargo run -p nyawit-showcase</code>
+          untuk melihat tampilan iced live.
+        </span>
       </div>
 
       <h3>Contoh Kode Rust (Terverifikasi Compiler)</h3>

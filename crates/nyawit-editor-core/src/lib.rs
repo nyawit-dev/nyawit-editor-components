@@ -13,6 +13,9 @@ use std::ops::Range;
 
 const MAX_CHUNK_BYTES: usize = 1024;
 
+/// Batas default jumlah transaksi yang disimpan di tumpukan undo [`History`].
+pub const DEFAULT_MAX_HISTORY: usize = 1024;
+
 /// Kesalahan edit yang bisa terjadi pada buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditError {
@@ -146,24 +149,47 @@ impl Rope {
         text
     }
 
-    /// Mengambil teks pada range byte.
-    pub fn slice(&self, range: Range<usize>) -> Result<String, EditError> {
-        self.validate_range(&range)?;
-        let mut out = String::with_capacity(range.end - range.start);
+    /// Mengambil byte pada offset tertentu tanpa menggabungkan seluruh rope.
+    pub fn byte_at(&self, offset: usize) -> Option<u8> {
+        if offset >= self.len_bytes {
+            return None;
+        }
+        let (index, inner) = self.locate(offset);
+        self.chunks.get(index)?.as_bytes().get(inner).copied()
+    }
+
+    /// Mengambil teks pada range byte tanpa validasi ulang bila caller
+    /// sudah menjamin range berada pada batas karakter UTF-8.
+    ///
+    /// Range di luar panjang rope dijepit dan range terbalik menghasilkan
+    /// string kosong. Untuk validasi penuh gunakan [`Self::slice`].
+    pub fn slice_string(&self, range: Range<usize>) -> String {
+        let start_target = range.start.min(self.len_bytes);
+        let end_target = range.end.min(self.len_bytes);
+        if start_target >= end_target {
+            return String::new();
+        }
+        let mut out = String::with_capacity(end_target - start_target);
         let mut offset = 0;
         for chunk in &self.chunks {
             let chunk_end = offset + chunk.len();
-            if chunk_end > range.start && offset < range.end {
-                let start = range.start.saturating_sub(offset);
-                let end = (range.end - offset).min(chunk.len());
+            if chunk_end > start_target && offset < end_target {
+                let start = start_target.saturating_sub(offset);
+                let end = (end_target - offset).min(chunk.len());
                 out.push_str(&chunk[start..end]);
             }
             offset = chunk_end;
-            if offset >= range.end {
+            if offset >= end_target {
                 break;
             }
         }
-        Ok(out)
+        out
+    }
+
+    /// Mengambil teks pada range byte.
+    pub fn slice(&self, range: Range<usize>) -> Result<String, EditError> {
+        self.validate_range(&range)?;
+        Ok(self.slice_string(range))
     }
 
     /// Menyisipkan teks pada offset byte.
@@ -193,10 +219,30 @@ impl Rope {
 
     /// Menghapus teks pada range byte dan mengembalikan teks yang terhapus.
     pub fn delete(&mut self, range: Range<usize>) -> Result<String, EditError> {
-        let deleted = self.slice(range.clone())?;
+        self.validate_range(&range)?;
         if range.is_empty() {
-            return Ok(deleted);
+            return Ok(String::new());
         }
+        let deleted = self.delete_raw(range);
+        self.normalize_all();
+        Ok(deleted)
+    }
+
+    fn insert_raw(&mut self, offset: usize, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if self.chunks.is_empty() {
+            *self = Self::from_text(text);
+            return;
+        }
+        let (index, inner) = self.locate(offset);
+        self.chunks[index].insert_str(inner, text);
+        self.len_bytes += text.len();
+    }
+
+    fn delete_raw(&mut self, range: Range<usize>) -> String {
+        let mut deleted = String::with_capacity(range.end - range.start);
         let mut offset = 0;
         let mut kept = Vec::with_capacity(self.chunks.len());
         for chunk in self.chunks.drain(..) {
@@ -204,12 +250,15 @@ impl Rope {
             if chunk_end <= range.start || offset >= range.end {
                 kept.push(chunk);
             } else {
-                let mut piece = String::new();
+                let rel_start = range.start.saturating_sub(offset);
+                let rel_end = (range.end - offset).min(chunk.len());
+                deleted.push_str(&chunk[rel_start..rel_end]);
+                let mut piece = String::with_capacity(rel_start + (chunk.len() - rel_end));
                 if offset < range.start {
-                    piece.push_str(&chunk[..range.start - offset]);
+                    piece.push_str(&chunk[..rel_start]);
                 }
                 if chunk_end > range.end {
-                    piece.push_str(&chunk[range.end - offset..]);
+                    piece.push_str(&chunk[rel_end..]);
                 }
                 if !piece.is_empty() {
                     kept.push(piece);
@@ -219,8 +268,40 @@ impl Rope {
         }
         self.chunks = kept;
         self.len_bytes -= range.end - range.start;
-        self.normalize_all();
-        Ok(deleted)
+        deleted
+    }
+
+    fn next_char_boundary(&self, offset: usize) -> usize {
+        let mut next = offset.saturating_add(1).min(self.len_bytes);
+        if next >= self.len_bytes {
+            return self.len_bytes;
+        }
+        let (index, mut inner) = self.locate(next);
+        let chunk = &self.chunks[index];
+        while inner < chunk.len() && !chunk.is_char_boundary(inner) {
+            inner += 1;
+            next += 1;
+        }
+        next
+    }
+
+    fn snap_char_boundary(&self, offset: usize) -> usize {
+        let mut snapped = offset.min(self.len_bytes);
+        if snapped == 0 || snapped == self.len_bytes {
+            return snapped;
+        }
+        let (index, mut inner) = self.locate(snapped);
+        let chunk = &self.chunks[index];
+        while inner > 0 && !chunk.is_char_boundary(inner) {
+            inner -= 1;
+            snapped -= 1;
+        }
+        snapped
+    }
+
+    fn prev_char_boundary(&self, offset: usize) -> usize {
+        let prev = offset.min(self.len_bytes).saturating_sub(1);
+        self.snap_char_boundary(prev)
     }
 
     fn validate_range(&self, range: &Range<usize>) -> Result<(), EditError> {
@@ -342,6 +423,24 @@ impl LineIndex {
         }
     }
 
+    /// Membangun indeks langsung dari potongan rope tanpa menggabungkannya.
+    fn from_rope(rope: &Rope) -> Self {
+        let mut starts = vec![0];
+        let mut offset = 0;
+        for chunk in rope.chunks() {
+            for (rel, byte) in chunk.bytes().enumerate() {
+                if byte == b'\n' {
+                    starts.push(offset + rel + 1);
+                }
+            }
+            offset += chunk.len();
+        }
+        Self {
+            starts,
+            len_bytes: rope.len_bytes(),
+        }
+    }
+
     /// Jumlah baris. Teks kosong dihitung satu baris.
     pub fn line_count(&self) -> usize {
         self.starts.len()
@@ -352,15 +451,29 @@ impl LineIndex {
         self.starts.get(line).copied()
     }
 
+    /// Range byte baris termasuk karakter newline penutupnya bila ada.
+    pub fn line_range_with_ending(&self, line: usize) -> Option<Range<usize>> {
+        let start = self.line_start(line)?;
+        let end = self.starts.get(line + 1).copied().unwrap_or(self.len_bytes);
+        Some(start..end)
+    }
+
     /// Range byte baris tanpa karakter newline penutupnya.
     pub fn line_range(&self, line: usize, text: &str) -> Option<Range<usize>> {
+        self.line_range_with_byte_at(line, |offset| text.as_bytes().get(offset).copied())
+    }
+
+    fn line_range_with_byte_at(
+        &self,
+        line: usize,
+        byte_at: impl FnOnce(usize) -> Option<u8>,
+    ) -> Option<Range<usize>> {
         let start = self.line_start(line)?;
-        let raw_end = self
-            .starts
-            .get(line + 1)
-            .map_or(self.len_bytes, |next| next.saturating_sub(1));
-        let mut end = raw_end;
-        if end > start && text.as_bytes().get(end - 1) == Some(&b'\r') {
+        let Some(&next) = self.starts.get(line + 1) else {
+            return Some(start..self.len_bytes);
+        };
+        let mut end = next.saturating_sub(1);
+        if end > start && byte_at(end - 1) == Some(b'\r') {
             end -= 1;
         }
         Some(start..end)
@@ -380,7 +493,7 @@ impl LineIndex {
     pub fn position_to_byte(&self, position: Position, text: &str) -> usize {
         let line = position.line.min(self.starts.len().saturating_sub(1));
         let range = self.line_range(line, text).unwrap_or(0..0);
-        let mut offset = (range.start + position.column).min(range.end);
+        let mut offset = range.start.saturating_add(position.column).min(range.end);
         while offset > range.start && !text.is_char_boundary(offset) {
             offset -= 1;
         }
@@ -584,7 +697,7 @@ impl SelectionSet {
                 if range.start <= last_range.end {
                     let start = last_range.start.min(range.start);
                     let end = last_range.end.max(range.end);
-                    *last = if selection.is_reversed() {
+                    *last = if last.is_reversed() || selection.is_reversed() {
                         Selection::new(end, start)
                     } else {
                         Selection::new(start, end)
@@ -675,15 +788,38 @@ impl Transaction {
     /// Transaksi kebalikannya, dalam koordinat teks sesudah transaksi
     /// ini: awal tiap edit digeser selisih panjang edit sebelumnya.
     pub fn inverse(&self) -> Self {
-        let mut shift: isize = 0;
+        let mut added: usize = 0;
+        let mut removed: usize = 0;
         let edits = self
             .edits
             .iter()
             .map(|edit| {
-                let start = (edit.range.start as isize + shift).max(0) as usize;
-                shift += edit.inserted.len() as isize - edit.deleted.len() as isize;
+                let start = if added >= removed {
+                    edit.range.start.saturating_add(added - removed)
+                } else {
+                    edit.range.start.saturating_sub(removed - added)
+                };
+                let inserted = edit.inserted.len();
+                let deleted = edit.deleted.len();
+                if inserted >= deleted {
+                    let delta = inserted - deleted;
+                    if delta >= removed {
+                        added = added.saturating_add(delta - removed);
+                        removed = 0;
+                    } else {
+                        removed -= delta;
+                    }
+                } else {
+                    let delta = deleted - inserted;
+                    if delta >= added {
+                        removed = removed.saturating_add(delta - added);
+                        added = 0;
+                    } else {
+                        added -= delta;
+                    }
+                }
                 AppliedEdit {
-                    range: start..start + edit.inserted.len(),
+                    range: start..start.saturating_add(inserted),
                     inserted: edit.deleted.clone(),
                     deleted: edit.inserted.clone(),
                 }
@@ -706,23 +842,57 @@ impl Transaction {
     }
 }
 
-/// Tumpukan undo dan redo.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Tumpukan undo dan redo dengan batas jumlah transaksi agar memori
+/// tidak tumbuh tanpa batas.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct History {
     undo_stack: Vec<Transaction>,
     redo_stack: Vec<Transaction>,
+    max_entries: usize,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            max_entries: DEFAULT_MAX_HISTORY,
+        }
+    }
 }
 
 impl History {
-    /// Membuat riwayat kosong.
+    /// Membuat riwayat kosong dengan batas [`DEFAULT_MAX_HISTORY`].
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Membuat riwayat kosong dengan batas jumlah transaksi tertentu.
+    pub fn with_max_entries(max_entries: usize) -> Self {
+        Self {
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            max_entries,
+        }
+    }
+
+    /// Batas maksimum transaksi pada tumpukan undo.
+    pub fn max_entries(&self) -> usize {
+        self.max_entries
     }
 
     /// Mencatat transaksi baru dan membuang cabang redo.
     pub fn push(&mut self, transaction: Transaction) {
         if transaction.is_noop() {
             return;
+        }
+        if self.max_entries == 0 {
+            self.redo_stack.clear();
+            return;
+        }
+        if self.undo_stack.len() >= self.max_entries {
+            let excess = self.undo_stack.len() + 1 - self.max_entries;
+            self.undo_stack.drain(0..excess);
         }
         self.undo_stack.push(transaction);
         self.redo_stack.clear();
@@ -817,15 +987,19 @@ impl Buffer {
 
     /// Teks satu baris tanpa newline penutup.
     pub fn line_text(&self, line: usize) -> Option<String> {
-        let text = self.text();
-        let range = self.line_index.line_range(line, &text)?;
-        Some(text[range].to_owned())
+        let range = self.line_range(line)?;
+        Some(self.rope.slice_string(range))
     }
 
     /// Range byte satu baris tanpa newline penutup.
     pub fn line_range(&self, line: usize) -> Option<Range<usize>> {
-        let text = self.text();
-        self.line_index.line_range(line, &text)
+        self.line_index
+            .line_range_with_byte_at(line, |offset| self.rope.byte_at(offset))
+    }
+
+    /// Range byte satu baris termasuk newline penutupnya bila ada.
+    pub fn line_range_with_ending(&self, line: usize) -> Option<Range<usize>> {
+        self.line_index.line_range_with_ending(line)
     }
 
     /// Teks pada range byte.
@@ -840,39 +1014,28 @@ impl Buffer {
 
     /// Offset byte untuk posisi, dijepit ke dalam teks.
     pub fn position_to_byte(&self, position: Position) -> usize {
-        let text = self.text();
-        self.line_index.position_to_byte(position, &text)
+        let line = position
+            .line
+            .min(self.line_index.line_count().saturating_sub(1));
+        let range = self.line_range(line).unwrap_or(0..0);
+        let offset = range.start.saturating_add(position.column).min(range.end);
+        self.rope.snap_char_boundary(offset).max(range.start)
     }
 
     /// Batas karakter berikutnya sesudah offset.
     pub fn next_char_boundary(&self, offset: usize) -> usize {
-        let text = self.text();
-        let mut next = (offset + 1).min(text.len());
-        while next < text.len() && !text.is_char_boundary(next) {
-            next += 1;
-        }
-        next
+        self.rope.next_char_boundary(offset)
     }
 
     /// Jepit offset ke batas karakter terdekat di bawahnya; offset
     /// yang sudah di batas karakter dipertahankan.
     pub fn snap_char_boundary(&self, offset: usize) -> usize {
-        let text = self.text();
-        let mut snapped = offset.min(text.len());
-        while snapped > 0 && !text.is_char_boundary(snapped) {
-            snapped -= 1;
-        }
-        snapped
+        self.rope.snap_char_boundary(offset)
     }
 
     /// Batas karakter sebelumnya sebelum offset.
     pub fn prev_char_boundary(&self, offset: usize) -> usize {
-        let text = self.text();
-        let mut prev = offset.min(text.len()).saturating_sub(1);
-        while prev > 0 && !text.is_char_boundary(prev) {
-            prev -= 1;
-        }
-        prev
+        self.rope.prev_char_boundary(offset)
     }
 
     /// Menerapkan beberapa edit sebagai satu langkah undo.
@@ -1018,39 +1181,44 @@ impl Buffer {
         selection_before: Option<Selection>,
         selection_after: Option<Selection>,
     ) -> Result<Transaction, EditError> {
-        let mut previous_end: Option<usize> = None;
+        let mut previous: Option<(usize, usize)> = None;
         for edit in edits {
             self.rope.validate_range(&edit.range)?;
-            if let Some(end) = previous_end {
-                if edit.range.start < end {
-                    return Err(if edit.range.start < end && edit.range.end > end {
-                        EditError::OverlappingEdits
-                    } else {
-                        EditError::UnsortedEdits
-                    });
+            if let Some((prev_start, prev_end)) = previous {
+                if edit.range.start < prev_start {
+                    return Err(EditError::UnsortedEdits);
+                }
+                if edit.range.start < prev_end {
+                    return Err(EditError::OverlappingEdits);
                 }
             }
-            previous_end = Some(edit.range.end);
+            previous = Some((edit.range.start, edit.range.end));
         }
         let mut applied = Vec::with_capacity(edits.len());
-        for edit in edits {
+        let mut changed = false;
+        for edit in edits.iter().rev() {
+            let deleted = if edit.range.is_empty() {
+                String::new()
+            } else {
+                self.rope.delete_raw(edit.range.clone())
+            };
+            if !edit.inserted.is_empty() {
+                self.rope.insert_raw(edit.range.start, &edit.inserted);
+            }
+            if !deleted.is_empty() || !edit.inserted.is_empty() {
+                changed = true;
+            }
             applied.push(AppliedEdit {
                 range: edit.range.clone(),
                 inserted: edit.inserted.clone(),
-                deleted: self.rope.slice(edit.range.clone())?,
+                deleted,
             });
         }
-        let changed = applied
-            .iter()
-            .any(|edit| !edit.inserted.is_empty() || !edit.deleted.is_empty());
-        for edit in edits.iter().rev() {
-            self.rope.delete(edit.range.clone())?;
-            self.rope.insert(edit.range.start, &edit.inserted)?;
-        }
+        applied.reverse();
         if changed {
+            self.rope.normalize_all();
             self.version += 1;
-            let text = self.rope.to_text();
-            self.line_index = LineIndex::from_text(&text);
+            self.line_index = LineIndex::from_rope(&self.rope);
         }
         Ok(Transaction {
             edits: applied,
@@ -1269,5 +1437,228 @@ mod tests {
         assert_eq!(buffer.prev_char_boundary(5), 1);
         assert_eq!(buffer.next_char_boundary(6), 6);
         assert_eq!(buffer.prev_char_boundary(0), 0);
+    }
+
+    #[test]
+    fn char_boundaries_handle_overflow_oob_and_mid_utf8() {
+        let buffer = Buffer::from_text("a🌴é");
+        let len = buffer.len_bytes();
+        assert_eq!(len, 7);
+        assert_eq!(buffer.next_char_boundary(usize::MAX), len);
+        assert_eq!(buffer.next_char_boundary(len + 10), len);
+        assert_eq!(buffer.prev_char_boundary(usize::MAX), 5);
+        assert_eq!(buffer.prev_char_boundary(len + 10), 5);
+        assert_eq!(buffer.snap_char_boundary(usize::MAX), len);
+        assert_eq!(buffer.snap_char_boundary(len + 10), len);
+        assert_eq!(buffer.next_char_boundary(2), 5);
+        assert_eq!(buffer.next_char_boundary(3), 5);
+        assert_eq!(buffer.next_char_boundary(4), 5);
+        assert_eq!(buffer.prev_char_boundary(2), 1);
+        assert_eq!(buffer.prev_char_boundary(4), 1);
+        assert_eq!(buffer.prev_char_boundary(6), 5);
+        assert_eq!(buffer.snap_char_boundary(2), 1);
+        assert_eq!(buffer.snap_char_boundary(4), 1);
+        assert_eq!(buffer.snap_char_boundary(6), 5);
+
+        let empty = Buffer::new();
+        assert_eq!(empty.next_char_boundary(usize::MAX), 0);
+        assert_eq!(empty.prev_char_boundary(usize::MAX), 0);
+        assert_eq!(empty.snap_char_boundary(usize::MAX), 0);
+    }
+
+    #[test]
+    fn crlf_and_trailing_cr_at_eof() {
+        let buffer = Buffer::from_text("satu\r\ndua\r");
+        assert_eq!(buffer.line_count(), 2);
+        assert_eq!(buffer.line_range(0), Some(0..4));
+        assert_eq!(buffer.line_text(0).as_deref(), Some("satu"));
+        assert_eq!(buffer.line_range_with_ending(0), Some(0..6));
+        assert_eq!(buffer.line_range(1), Some(6..10));
+        assert_eq!(buffer.line_text(1).as_deref(), Some("dua\r"));
+        assert_eq!(buffer.line_range_with_ending(1), Some(6..10));
+        assert_eq!(buffer.line_range_with_ending(2), None);
+
+        let trailing_cr = Buffer::from_text("abc\r");
+        assert_eq!(trailing_cr.line_range(0), Some(0..4));
+        assert_eq!(trailing_cr.line_text(0).as_deref(), Some("abc\r"));
+        assert_eq!(trailing_cr.line_range_with_ending(0), Some(0..4));
+
+        let crlf_eof = Buffer::from_text("abc\r\n");
+        assert_eq!(crlf_eof.line_count(), 2);
+        assert_eq!(crlf_eof.line_range(0), Some(0..3));
+        assert_eq!(crlf_eof.line_range_with_ending(0), Some(0..5));
+        assert_eq!(crlf_eof.line_range(1), Some(5..5));
+        assert_eq!(crlf_eof.line_range_with_ending(1), Some(5..5));
+    }
+
+    #[test]
+    fn edit_error_classification_nested_identical_and_unsorted() {
+        let mut buffer = Buffer::from_text("abcdef");
+        assert_eq!(
+            buffer.apply_transaction(
+                vec![Edit::replace(0..5, "x"), Edit::replace(2..3, "y")],
+                None,
+                None,
+            ),
+            Err(EditError::OverlappingEdits)
+        );
+        assert_eq!(
+            buffer.apply_transaction(
+                vec![Edit::replace(0..5, "x"), Edit::replace(1..5, "y")],
+                None,
+                None,
+            ),
+            Err(EditError::OverlappingEdits)
+        );
+        assert_eq!(
+            buffer.apply_transaction(
+                vec![Edit::replace(0..2, "x"), Edit::replace(0..2, "y")],
+                None,
+                None,
+            ),
+            Err(EditError::OverlappingEdits)
+        );
+        assert_eq!(
+            buffer.apply_transaction(
+                vec![Edit::replace(4..6, "x"), Edit::replace(0..2, "y")],
+                None,
+                None,
+            ),
+            Err(EditError::UnsortedEdits)
+        );
+        assert_eq!(
+            buffer.apply_transaction(
+                vec![Edit::replace(4..6, "x"), Edit::replace(2..4, "y")],
+                None,
+                None,
+            ),
+            Err(EditError::UnsortedEdits)
+        );
+        assert_eq!(buffer.text(), "abcdef");
+    }
+
+    #[test]
+    fn rope_delete_across_chunks_and_empty_range() {
+        let text = "0123456789abcdef".repeat(300);
+        let mut rope = Rope::from_text(&text);
+        assert!(rope.chunk_count() > 3);
+        assert_eq!(rope.byte_at(0), Some(b'0'));
+        assert_eq!(rope.byte_at(rope.len_bytes()), None);
+        assert_eq!(rope.slice_string(10..16), "abcdef");
+        assert_eq!(rope.delete(100..100).unwrap(), "");
+        assert_eq!(rope.to_text(), text);
+
+        let start = 500;
+        let end = 3500;
+        let deleted = rope.delete(start..end).unwrap();
+        assert_eq!(deleted, &text[start..end]);
+        assert_eq!(
+            rope.to_text(),
+            format!("{}{}", &text[..start], &text[end..])
+        );
+    }
+
+    #[test]
+    fn selection_set_normalize_preserves_reversed_direction() {
+        let nested =
+            SelectionSet::from_selections(vec![Selection::new(10, 0), Selection::new(2, 5)]);
+        assert_eq!(nested.selections(), &[Selection::new(10, 0)]);
+
+        let cursor_inside =
+            SelectionSet::from_selections(vec![Selection::new(10, 0), Selection::cursor(3)]);
+        assert_eq!(cursor_inside.selections(), &[Selection::new(10, 0)]);
+
+        let overlap_forward =
+            SelectionSet::from_selections(vec![Selection::new(10, 0), Selection::new(5, 14)]);
+        assert_eq!(overlap_forward.selections(), &[Selection::new(14, 0)]);
+
+        let overlap_reversed =
+            SelectionSet::from_selections(vec![Selection::new(0, 5), Selection::new(12, 3)]);
+        assert_eq!(overlap_reversed.selections(), &[Selection::new(12, 0)]);
+    }
+
+    #[test]
+    fn transaction_inverse_multi_edit_different_lengths() {
+        let original = "aa bbbb c ddddd e";
+        let mut buffer = Buffer::from_text(original);
+        let tx = buffer
+            .apply_transaction(
+                vec![
+                    Edit::replace(0..2, "12345"),
+                    Edit::replace(3..7, "x"),
+                    Edit::replace(8..9, "yyy"),
+                    Edit::replace(10..15, ""),
+                ],
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(buffer.text(), "12345 x yyy  e");
+        let inv = tx.inverse();
+        assert_eq!(inv.edits.len(), 4);
+        assert_eq!(inv.edits[0].range, 0..5);
+        assert_eq!(inv.edits[1].range, 6..7);
+        assert_eq!(inv.edits[2].range, 8..11);
+        assert_eq!(inv.edits[3].range, 12..12);
+        buffer.undo().unwrap();
+        assert_eq!(buffer.text(), original);
+        buffer.redo().unwrap();
+        assert_eq!(buffer.text(), "12345 x yyy  e");
+
+        let mut shrink_first = Buffer::from_text("abcdef");
+        shrink_first
+            .apply_transaction(
+                vec![Edit::replace(0..4, "X"), Edit::replace(5..6, "ZZ")],
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(shrink_first.text(), "XeZZ");
+        shrink_first.undo().unwrap();
+        assert_eq!(shrink_first.text(), "abcdef");
+    }
+
+    #[test]
+    fn history_respects_max_entries() {
+        let mut history = History::with_max_entries(2);
+        assert_eq!(history.max_entries(), 2);
+        let make_tx = |s: &str| Transaction {
+            edits: vec![AppliedEdit {
+                range: 0..0,
+                inserted: s.to_owned(),
+                deleted: String::new(),
+            }],
+            selection_before: None,
+            selection_after: None,
+            selections_before: Vec::new(),
+            selections_after: Vec::new(),
+        };
+        history.push(make_tx("1"));
+        history.push(make_tx("2"));
+        history.push(make_tx("3"));
+        assert_eq!(history.undo_depth(), 2);
+
+        let mut unbounded_default = History::new();
+        assert_eq!(unbounded_default.max_entries(), DEFAULT_MAX_HISTORY);
+        for _ in 0..DEFAULT_MAX_HISTORY + 10 {
+            unbounded_default.push(make_tx("a"));
+        }
+        assert_eq!(unbounded_default.undo_depth(), DEFAULT_MAX_HISTORY);
+
+        let mut zero_cap = History::with_max_entries(0);
+        zero_cap.push(make_tx("a"));
+        assert_eq!(zero_cap.undo_depth(), 0);
+    }
+
+    #[test]
+    fn buffer_position_to_byte_handles_column_overflow_and_multichunk() {
+        let text = format!("{}\nbar 🌴 baz", "a".repeat(2500));
+        let buffer = Buffer::from_text(&text);
+        assert_eq!(buffer.line_text(1).as_deref(), Some("bar 🌴 baz"));
+        assert_eq!(
+            buffer.position_to_byte(Position::new(1, usize::MAX)),
+            buffer.len_bytes()
+        );
+        assert_eq!(buffer.position_to_byte(Position::new(1, 5)), 2501 + 4);
     }
 }

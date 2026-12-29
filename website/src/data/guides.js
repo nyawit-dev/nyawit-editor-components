@@ -1,6 +1,6 @@
 export const REPO_URL = 'https://github.com/nyawit-dev/nyawit-editor-components'
 export const RELEASE_URL = `${REPO_URL}/releases`
-export const RELEASE_TAG = 'v0.2.0'
+export const RELEASE_TAG = 'v0.4.0'
 
 export const WORKSPACE_CRATES = [
   {
@@ -20,18 +20,13 @@ export const WORKSPACE_CRATES = [
   },
   {
     name: 'nyawit-editor',
-    role: 'Facade EditorState multi-kursor, find/replace regex, folding, bracket, klien LSP dasar, Action & Keymap',
-    deps: 'core, theme, highlight, regex, serde_json',
+    role: 'Facade EditorState multi-kursor, find/replace regex, folding, bracket, klien LSP dasar, Action, Keymap, & widget iced CodeEditor',
+    deps: 'core, theme, highlight, regex, serde_json, iced',
   },
   {
     name: 'nyawit-components',
-    role: 'Model state & perilaku untuk 76 komponen antarmuka iced native',
-    deps: 'theme',
-  },
-  {
-    name: 'nyawit-components',
-    role: 'Renderer iced 0.14 native (showcase iced, CodeEditor, component_examples)',
-    deps: 'editor, components, iced',
+    role: 'Model state, perilaku, & renderer iced 0.14 native untuk 76 komponen antarmuka',
+    deps: 'theme, iced',
   },
 ]
 
@@ -59,11 +54,11 @@ export const EDITOR_SHORTCUTS = [
 ]
 
 export const CARGO_INSTALL_TOML = `[dependencies]
-nyawit-components = "0.3"
+nyawit-components = "0.3" # versi workspace saat ini 0.4.0, belum diterbitkan
 nyawit-editor = "0.3"
 
 # Opsional: backend tree-sitter (Rust + JSON; tree-sitter-all untuk semua grammar)
-# nyawit-editor = { version = "0.2", features = ["tree-sitter"] }`
+# nyawit-editor = { version = "0.3", features = ["tree-sitter"] }`
 
 export const FIRST_EXAMPLE_CODE = `use nyawit_components::{Button, Size, Tone};
 use nyawit_editor::{Action, EditorState, Language, Theme};
@@ -113,7 +108,7 @@ cargo run -p nyawit-showcase -- --contoh Button
 cargo run -p nyawit-editor-demo
 cargo run -p nyawit-editor-demo -- --smoke
 
-# 4. Jalankan seluruh 67 contoh dokumentasi terverifikasi compiler
+# 4. Jalankan seluruh 76 contoh komponen dokumentasi terverifikasi compiler
 cargo run -p nyawit-editor-demo --bin docs_examples`
 
 export const CUSTOM_STYLE_CODE = `use nyawit_components::style::{ComponentState, Padding, StyleExt};

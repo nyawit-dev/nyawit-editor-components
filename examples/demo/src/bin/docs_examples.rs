@@ -10,6 +10,10 @@ use nyawit_components::editor_advanced::{
     CompletionItem, CompletionKind, CompletionPopup, Diagnostic, FindReplaceBar, FoldMarker,
     GitMarker, Gutter, HoverPopup, InlineDiagnostics, Minimap, Severity,
 };
+use nyawit_components::extra::{
+    ButtonGroup, ColorPicker, FabMenu, MenuAction, NumberInput, RangeSlider, Select, SelectOption,
+    SideSheet, SplitButton,
+};
 use nyawit_components::general::{
     Accordion, Breadcrumb, BreadcrumbItem, Key, MarkdownPreview, Pagination, ProgressBar,
     RadioGroup, SegmentedControl, Slider, Spinner, Splitter, Thumbnail,
@@ -107,8 +111,7 @@ fn main() {
     contoh_cari_ganti_regex();
     contoh_folding_bracket();
 
-    println!("Semua 68 contoh komponen di dokumentasi terverifikasi!");
-    // Material Design 3 (komponen baru)
+    // Material Design 3
     contoh_m3_badge();
     contoh_m3_fab();
     contoh_m3_extendedfab();
@@ -128,10 +131,22 @@ fn main() {
     contoh_m3_carousel();
     contoh_m3_progressindicator();
 
+    // Tambahan (extra)
+    contoh_select();
+    contoh_number_input();
+    contoh_color_picker();
+    contoh_range_slider();
+    contoh_split_button();
+    contoh_button_group();
+    contoh_fab_menu();
+    contoh_side_sheet();
+
     // Kustomisasi per-komponen & scale
     contoh_kustomisasi_per_komponen();
     contoh_scale_visual();
     contoh_density_font_scale();
+
+    println!("Semua 76 contoh komponen dan 8 contoh panduan di dokumentasi terverifikasi!");
 }
 
 // --- Dasar ---
@@ -1272,4 +1287,114 @@ fn contoh_folding_bracket() {
     ketik.apply(Action::InsertChar('('));
     assert_eq!(ketik.text(), "()");
     assert_eq!(ketik.selection(), Selection::cursor(1));
+}
+
+// --- Tambahan (extra) ---
+
+fn contoh_select() {
+    let mut tema = Select::new(
+        "Tema",
+        vec![
+            SelectOption::new("Hutan Malam"),
+            SelectOption::new("Hutan Siang"),
+        ],
+    );
+    assert!(tema.handle_key(Key::Down));
+    assert!(tema.handle_key(Key::Down));
+    assert!(tema.handle_key(Key::Enter));
+    assert_eq!(tema.display_text(), "Hutan Siang");
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = tema.view(&theme);
+}
+
+fn contoh_number_input() {
+    let mut jumlah = NumberInput::new("Jumlah pohon", 10.0, 0.0, 1_000.0).with_step(5.0);
+    jumlah.set_text("1.250,5");
+    assert!(jumlah.commit_text());
+    assert_eq!(jumlah.value, 1_000.0);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = jumlah.view(&theme);
+}
+
+fn contoh_color_picker() {
+    let mut aksen = ColorPicker::new("Warna aksen", Color::rgb(0x2E, 0x7D, 0x32));
+    aksen.set_hex_text("#FFCA28");
+    assert!(aksen.commit_hex());
+    assert_eq!(aksen.color, Color::rgb(0xFF, 0xCA, 0x28));
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = aksen.view(&theme);
+}
+
+fn contoh_range_slider() {
+    let mut harga = RangeSlider::new("Harga", 20.0, 80.0, 0.0, 100.0).with_step(5.0);
+    assert!(harga.handle_key(Key::Right));
+    assert!(harga.handle_key(Key::Tab));
+    assert!(harga.handle_key(Key::Left));
+    assert_eq!((harga.low, harga.high), (25.0, 75.0));
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = harga.view(&theme);
+}
+
+fn contoh_split_button() {
+    let mut simpan = SplitButton::new(
+        "Simpan",
+        vec![
+            MenuAction::new("Simpan sebagai…"),
+            MenuAction::new("Ekspor"),
+        ],
+    );
+    assert!(simpan.handle_key(Key::Down));
+    assert!(simpan.open);
+    assert!(simpan.handle_key(Key::Escape));
+    assert!(!simpan.open);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = simpan.view(&theme);
+}
+
+fn contoh_button_group() {
+    let mut rata = ButtonGroup::new(
+        "Rata teks",
+        vec![
+            MenuAction::new("Kiri"),
+            MenuAction::new("Tengah"),
+            MenuAction::new("Kanan"),
+        ],
+    );
+    assert!(rata.handle_key(Key::Right));
+    assert!(rata.handle_key(Key::Enter));
+    assert_eq!(rata.selected, Some(1));
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = rata.view(&theme);
+}
+
+fn contoh_fab_menu() {
+    let mut buat = FabMenu::new(
+        "Buat baru",
+        vec![MenuAction::new("Berkas"), MenuAction::new("Folder")],
+    );
+    assert!(buat.handle_key(Key::Enter));
+    assert!(buat.open);
+    assert!(buat.handle_key(Key::Escape));
+    assert!(!buat.open);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = buat.view(&theme);
+}
+
+fn contoh_side_sheet() {
+    let mut detail = SideSheet::new("Detail berkas", "lib.rs — 2.776 baris");
+    assert!(detail.open);
+    assert!(detail.handle_key(Key::Escape));
+    assert!(!detail.open);
+    detail.show();
+    assert!(detail.open);
+    // Tampilan iced native:
+    let theme = Theme::hutan_malam();
+    let _element = detail.view(&theme);
 }

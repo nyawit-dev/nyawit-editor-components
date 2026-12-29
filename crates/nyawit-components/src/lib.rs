@@ -1197,7 +1197,11 @@ impl Menu {
     }
 }
 
-/// Nama katalog untuk [`Menu`] yang dibuka dari tombol.
+/// Nama katalog untuk [`Menu`] aksi sementara yang dibuka dari tombol.
+///
+/// Berbeda dari [`crate::extra::DropDown`] (alias [`crate::extra::Select`])
+/// yang merupakan kontrol input pilihan nilai (dropdown terpadu dengan
+/// pemicu dan nilai terpilih).
 pub type Dropdown = Menu;
 
 /// Nama katalog untuk [`Menu`] yang dibuka dari klik kanan.
@@ -2175,6 +2179,7 @@ impl TabBar {
                     7.0,
                 )
                 .padding(0)
+                // Identitas "TabBar" dipertahankan demi kompatibilitas pemanggil.
                 .on_press(ComponentEvent::Selected("TabBar".to_string(), index))
                 .into(),
             );
@@ -2187,6 +2192,8 @@ impl TabBar {
                         7.0,
                     )
                     .padding([0, 2])
+                    // Peringatan: event Dismissed membawa judul tab; bila ada
+                    // judul duplikat, aplikasi sebaiknya membedakan lewat state.
                     .on_press(ComponentEvent::Dismissed(tab.title.clone()))
                     .into(),
                 );
@@ -2285,6 +2292,7 @@ impl List {
         if window.top_spacer() > 0.0 {
             children.push(crate::extra::spacer(window.top_spacer()));
         }
+        let mut rows: Vec<Element<'_, ComponentEvent>> = Vec::with_capacity(window.len());
         for index in window.range() {
             let Some(item) = self.items.get(index) else {
                 continue;
@@ -2306,7 +2314,7 @@ impl List {
                 themed_text(if item.selected { "●" } else { "▣" }, 11.0, theme.accent),
                 text(item.label.clone())
                     .size(context_font_size(12.0))
-                    .font(iced::Font::MONOSPACE)
+                    .font(crate::fonts::mono_font(theme))
                     .color(iced_color(context_text_color(fg)))
                     .into(),
             ];
@@ -2314,7 +2322,7 @@ impl List {
                 row_children.push(iced::widget::Space::new().width(Length::Fill).into());
                 row_children.push(themed_text(detail.clone(), 10.5, faint(theme)));
             }
-            children.push(
+            rows.push(
                 button(row(row_children).spacing(8).align_y(Alignment::Center))
                     .padding([6, 10])
                     .width(Length::Fill)
@@ -2326,6 +2334,9 @@ impl List {
                     )
                     .into(),
             );
+        }
+        if !rows.is_empty() {
+            children.push(column(rows).spacing(8).width(Length::Fill).into());
         }
         if window.bottom_spacer() > 0.0 {
             children.push(crate::extra::spacer(window.bottom_spacer()));
@@ -2432,6 +2443,7 @@ impl TreeNode {
         if window.top_spacer() > 0.0 {
             children.push(crate::extra::spacer(window.top_spacer()));
         }
+        let mut rows: Vec<Element<'_, ComponentEvent>> = Vec::with_capacity(window.len());
         for (_index, depth, node, path) in self.visible_window(window.start, window.end) {
             let is_dir = !node.children.is_empty();
             let prefix = if is_dir {
@@ -2453,16 +2465,16 @@ impl TreeNode {
             } else {
                 muted(theme)
             };
-            children.push(
+            rows.push(
                 button(
                     row(vec![
                         iced::widget::Space::new()
                             .width((depth as f32) * 16.0)
                             .into(),
                         text(format!("{prefix}{}", node.label))
-                            .size(12)
-                            .font(iced::Font::MONOSPACE)
-                            .color(iced_color(fg))
+                            .size(context_font_size(12.0))
+                            .font(crate::fonts::mono_font(theme))
+                            .color(iced_color(context_text_color(fg)))
                             .into(),
                     ])
                     .align_y(Alignment::Center),
@@ -2480,6 +2492,9 @@ impl TreeNode {
                 .on_press(event)
                 .into(),
             );
+        }
+        if !rows.is_empty() {
+            children.push(column(rows).spacing(8).width(Length::Fill).into());
         }
         if window.bottom_spacer() > 0.0 {
             children.push(crate::extra::spacer(window.bottom_spacer()));
@@ -2517,13 +2532,35 @@ struct ScrollbarProgram {
 }
 
 impl ScrollbarProgram {
+    fn safe_ratio(&self) -> f32 {
+        if self.viewport_ratio.is_finite() {
+            self.viewport_ratio.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
+    fn safe_position(&self) -> f32 {
+        if self.position.is_finite() {
+            self.position.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
     fn value_at(&self, bounds: iced::Rectangle, point: Point) -> f32 {
+        if !point.x.is_finite() || !point.y.is_finite() {
+            return 0.0;
+        }
         let (along, length) = if self.horizontal {
             (point.x, bounds.width)
         } else {
             (point.y, bounds.height)
         };
-        let thumb = (length * self.viewport_ratio.clamp(0.0, 1.0)).max(14.0);
+        if !along.is_finite() || !length.is_finite() || length <= 0.0 {
+            return 0.0;
+        }
+        let thumb = (length * self.safe_ratio()).max(14.0);
         let travel = (length - thumb).max(1.0);
         ((along - thumb / 2.0) / travel).clamp(0.0, 1.0)
     }
@@ -2586,8 +2623,13 @@ impl canvas::Program<ComponentEvent> for ScrollbarProgram {
         } else {
             bounds.height
         };
-        let thumb_len = (length * self.viewport_ratio.clamp(0.0, 1.0)).max(14.0);
-        let offset = (length - thumb_len).max(0.0) * self.position.clamp(0.0, 1.0);
+        let length = if length.is_finite() && length > 0.0 {
+            length
+        } else {
+            0.0
+        };
+        let thumb_len = (length * self.safe_ratio()).max(14.0).min(length.max(14.0));
+        let offset = (length - thumb_len).max(0.0) * self.safe_position();
         let (track_size, thumb_pos, thumb_size) = if self.horizontal {
             (
                 IcedSize::new(bounds.width, 10.0),
@@ -3010,6 +3052,11 @@ impl DataTable {
     }
 
     /// Seperti [`DataTable::view`]; baris terpilih aksen lembut.
+    ///
+    /// Catatan kompatibilitas: event baris `Pressed(sel_pertama)` dan
+    /// event kepala `Selected("DataTable", kolom)` dipertahankan agar
+    /// pemanggil lama tetap bekerja. Bila nilai kolom pertama duplikat,
+    /// aplikasi sebaiknya mengidentifikasi baris dari sumber data.
     pub fn view_selected(
         &self,
         theme: &Theme,
@@ -3041,21 +3088,33 @@ impl DataTable {
             );
         }
         let theme_header = theme.clone();
+        let theme_rule = theme.clone();
         children.push(
-            container(row(header_cells))
-                .width(Length::Fill)
-                .style(move |_| container::Style {
-                    text_color: Some(iced_color(theme_header.foreground)),
-                    background: Some(Background::Color(iced_color(raised(&theme_header)))),
-                    border: Border {
-                        color: iced_color(theme_header.border),
-                        width: 1.0,
-                        radius: 0.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: false,
-                })
-                .into(),
+            column(vec![
+                container(row(header_cells))
+                    .width(Length::Fill)
+                    .style(move |_| container::Style {
+                        text_color: Some(iced_color(theme_header.foreground)),
+                        background: Some(Background::Color(iced_color(raised(&theme_header)))),
+                        border: Border::default(),
+                        shadow: Shadow::default(),
+                        snap: false,
+                    })
+                    .into(),
+                container(iced::widget::Space::new().width(Length::Fill).height(1.0))
+                    .width(Length::Fill)
+                    .height(1.0)
+                    .style(move |_| container::Style {
+                        text_color: None,
+                        background: Some(Background::Color(iced_color(theme_rule.border))),
+                        border: Border::default(),
+                        shadow: Shadow::default(),
+                        snap: false,
+                    })
+                    .into(),
+            ])
+            .width(Length::Fill)
+            .into(),
         );
         for (row_index, cells) in self.rows.iter().enumerate() {
             let bg = if selected_row == Some(row_index) {
@@ -3131,21 +3190,33 @@ impl DataTable {
             );
         }
         let theme_header = theme.clone();
+        let theme_rule = theme.clone();
         children.push(
-            container(row(header_cells))
-                .width(Length::Fill)
-                .style(move |_| container::Style {
-                    text_color: Some(iced_color(theme_header.foreground)),
-                    background: Some(Background::Color(iced_color(raised(&theme_header)))),
-                    border: Border {
-                        color: iced_color(theme_header.border),
-                        width: 1.0,
-                        radius: 0.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: false,
-                })
-                .into(),
+            column(vec![
+                container(row(header_cells))
+                    .width(Length::Fill)
+                    .style(move |_| container::Style {
+                        text_color: Some(iced_color(theme_header.foreground)),
+                        background: Some(Background::Color(iced_color(raised(&theme_header)))),
+                        border: Border::default(),
+                        shadow: Shadow::default(),
+                        snap: false,
+                    })
+                    .into(),
+                container(iced::widget::Space::new().width(Length::Fill).height(1.0))
+                    .width(Length::Fill)
+                    .height(1.0)
+                    .style(move |_| container::Style {
+                        text_color: None,
+                        background: Some(Background::Color(iced_color(theme_rule.border))),
+                        border: Border::default(),
+                        shadow: Shadow::default(),
+                        snap: false,
+                    })
+                    .into(),
+            ])
+            .width(Length::Fill)
+            .into(),
         );
         if window.top_spacer() > 0.0 {
             children.push(crate::extra::spacer(window.top_spacer()));
@@ -3584,5 +3655,36 @@ mod tests {
     #[test]
     fn catalog_complete() {
         assert_eq!(CATALOG.len(), 76);
+    }
+
+    #[test]
+    fn tree_view_virtual_and_scrollbar_nan_safe() {
+        let theme = Theme::hutan_malam();
+        let mut root = TreeNode::new("root");
+        root.expanded = true;
+        root.children.push(TreeNode::new("main.rs"));
+        let window = crate::extra::VirtualWindow::all(root.visible_count(), TreeNode::ROW_HEIGHT);
+        let mut override_style = StyleOverride {
+            font_size: Some(15.0),
+            ..Default::default()
+        };
+        override_style.colors.enabled.foreground = Some(Color::rgb(0x11, 0xEE, 0x44));
+        let context = RenderStyleContext::from_override(&override_style, &theme, Some(12.0));
+        with_render_context(context, || {
+            let _ = root.view_virtual(&theme, window);
+        });
+
+        let bar = ScrollbarProgram {
+            position: f32::NAN,
+            viewport_ratio: f32::INFINITY,
+            horizontal: false,
+            track: iced::Color::BLACK,
+            thumb: iced::Color::WHITE,
+        };
+        assert_eq!(bar.safe_position(), 0.0);
+        assert_eq!(bar.safe_ratio(), 0.0);
+        let bounds = iced::Rectangle::new(Point::ORIGIN, IcedSize::new(10.0, 100.0));
+        assert_eq!(bar.value_at(bounds, Point::new(f32::NAN, 50.0)), 0.0);
+        assert!((0.0..=1.0).contains(&bar.value_at(bounds, Point::new(0.0, 50.0))));
     }
 }

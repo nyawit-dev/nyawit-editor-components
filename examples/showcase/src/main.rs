@@ -215,9 +215,84 @@ enum Message {
     /// Pintasan aplikasi yang diteruskan editor (Ctrl+F/H/S/Space,
     /// Ctrl+=/-, Escape) — hanya event yang tidak ditangkap widget.
     Key(iced::keyboard::Event),
-    /// Tinggi jendela berubah; dipakai memperkirakan tinggi panel
-    /// editor untuk menjaga kursor tetap terlihat.
-    WindowResized(f32),
+    /// Ukuran jendela berubah; dipakai menyesuaikan lebar panel
+    /// editor, truncation status header, dan tinggi viewport editor
+    /// untuk menjaga kursor tetap terlihat.
+    WindowResized(f32, f32),
+}
+
+/// Target fokus keyboard tingkat aplikasi untuk mencegah listener
+/// global membajak tombol navigasi saat editor, input teks, atau
+/// modal sedang aktif.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyboardTarget {
+    /// Fokus berada di `CodeEditor` panel kanan.
+    Editor,
+    /// Fokus berada di kolom input teks katalog (`TextField`,
+    /// `FindReplaceBar`, `AgentPanel`, `SearchBar`, `SearchView`,
+    /// atau sub-input `NumberInput`/`ColorPicker`).
+    TextInput,
+    /// Fokus berada di kontrol komponen tambahan (`extra_focus`).
+    ExtraControls,
+}
+
+fn can_forward_key_to_extra(
+    target: KeyboardTarget,
+    modal_open: bool,
+    editor_find_open: bool,
+    editor_completion_open: bool,
+    signature_open: bool,
+    code_action_open: bool,
+) -> bool {
+    !modal_open
+        && !editor_find_open
+        && !editor_completion_open
+        && !signature_open
+        && !code_action_open
+        && target == KeyboardTarget::ExtraControls
+}
+
+fn editor_panel_width(window_width: f32) -> f32 {
+    (window_width * 0.40).clamp(320.0, 520.0)
+}
+
+fn header_status_max_width(window_width: f32) -> f32 {
+    (window_width - 520.0).clamp(140.0, 460.0)
+}
+
+fn truncate_status(status: &str, max_chars: usize) -> String {
+    if status.chars().count() <= max_chars {
+        return status.to_owned();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let prefix: String = status.chars().take(keep).collect();
+    format!("{}…", prefix.trim_end())
+}
+
+/// Daftar bagian katalog untuk `--list`, menyertakan `ExtendedFab`
+/// dan `SearchView` yang berbagi kartu dengan `Fab` dan `SearchBar`.
+fn list_sections() -> Vec<(&'static str, Vec<&'static str>)> {
+    let mut sections = Vec::with_capacity(GROUPS.len());
+    for (title, names) in GROUPS {
+        let mut items = Vec::with_capacity(names.len() + 2);
+        for &name in *names {
+            items.push(name);
+            match name {
+                "Fab" => items.push("ExtendedFab"),
+                "SearchBar" => items.push("SearchView"),
+                _ => {}
+            }
+        }
+        sections.push((*title, items));
+    }
+    sections
+}
+
+fn resolve_example_cli(name: Option<&str>) -> Result<&'static str, String> {
+    let Some(name) = name else {
+        return Err("--contoh butuh nama komponen".into());
+    };
+    code_example_for(name).ok_or_else(|| format!("komponen {name} tidak dikenal"))
 }
 
 /// Palet showcase, pemetaan sama seperti `Pal::from_theme` versi GPUI.
@@ -463,6 +538,7 @@ struct App {
     editor_show_minimap: bool,
     editor_soft_wrap: bool,
     editor_scroll_line: usize,
+    editor_window_width: f32,
     editor_window_height: f32,
     editor_base_lines: Vec<String>,
     nav_bar: NavigationBar,
@@ -490,6 +566,7 @@ struct App {
     extra_fab: FabMenu,
     extra_sheet: SideSheet,
     extra_focus: FocusOrder,
+    keyboard_target: KeyboardTarget,
     virtual_list: List,
     virtual_offset: f32,
     custom_scale: f32,
@@ -1075,6 +1152,7 @@ impl App {
             editor_show_minimap: true,
             editor_soft_wrap: false,
             editor_scroll_line: 0,
+            editor_window_width: 1320.0,
             editor_window_height: 860.0,
             editor_base_lines: SAMPLE_MAIN.lines().map(str::to_owned).collect(),
             nav_bar: NavigationBar::new(vec![
@@ -1217,6 +1295,7 @@ impl App {
                 order.focus("Select");
                 order
             },
+            keyboard_target: KeyboardTarget::Editor,
             virtual_list: List {
                 items: (0..5_000)
                     .map(|index| ListItem::new(format!("baris-{index:04}.rs")))
@@ -1229,6 +1308,9 @@ impl App {
             custom_font_scale: 1.0,
         };
         app.sync_diagnostics();
+        let initial_status = app.status.clone();
+        app.sync_extra_focus();
+        app.status = initial_status;
         if let Some(name) = page {
             app.open_component_code(name);
         }
@@ -1360,6 +1442,7 @@ impl App {
     /// Perilaku lama tombol `</>`: contoh kode masuk tab `contoh.rs`.
     fn open_component_code(&mut self, name: &'static str) {
         let Some(snippet) = code_example_for(name) else {
+            self.status = format!("Contoh kode untuk {name} belum tersedia");
             return;
         };
         self.save_active_tab_doc();
@@ -1389,6 +1472,7 @@ impl App {
         }
         self.load_active_tab_doc();
         self.active_code_component = Some(name);
+        self.keyboard_target = KeyboardTarget::Editor;
         self.status = format!("Contoh kode: {name} → contoh.rs");
     }
 
@@ -1437,79 +1521,82 @@ impl App {
             Message::OpenCode(name) => self.open_component_code(name),
             Message::ToggleTheme => self.toggle_theme(),
             Message::Component(name, event) => self.apply_component(name, event),
-            Message::EditorEvent(event) => match event {
-                CodeEditorEvent::Action(action) => {
-                    self.editor.apply(action);
-                    self.editor_inlay_hints = demo_inlay_hints(&self.editor.text());
-                    if let Some(tab) = self.tab_bar.tabs.get_mut(self.tab_bar.active) {
-                        tab.dirty = true;
-                    }
-                    self.ensure_cursor_visible();
-                    self.status = "Editor: ketik, Ctrl+F/C/V/X/Z/S, Ctrl+/".into();
-                }
-                CodeEditorEvent::SetSelection(selection) => {
-                    self.editor.set_selection(selection);
-                    self.ensure_cursor_visible();
-                }
-                CodeEditorEvent::Scroll(delta) => {
-                    self.editor_scroll_line = nyawit_editor::apply_scroll_delta(
-                        self.editor_scroll_line,
-                        delta,
-                        self.editor.buffer().line_count(),
-                    );
-                }
-                CodeEditorEvent::CompletionKey(key) => match key {
-                    CompletionKey::Previous => {
-                        self.completion.select_previous();
-                    }
-                    CompletionKey::Next => {
-                        self.completion.select_next();
-                    }
-                    CompletionKey::Accept => {
-                        if let Some(insert) = self.completion.accept_insert_text() {
-                            self.editor.apply(Action::Insert(insert.clone()));
-                            self.mark_dirty();
-                            self.ensure_cursor_visible();
-                            self.status = format!("Disisipkan ke editor: {insert}");
+            Message::EditorEvent(event) => {
+                self.keyboard_target = KeyboardTarget::Editor;
+                match event {
+                    CodeEditorEvent::Action(action) => {
+                        self.editor.apply(action);
+                        self.editor_inlay_hints = demo_inlay_hints(&self.editor.text());
+                        if let Some(tab) = self.tab_bar.tabs.get_mut(self.tab_bar.active) {
+                            tab.dirty = true;
                         }
-                        self.editor_completion_open = false;
-                        self.completion.open_with("");
+                        self.ensure_cursor_visible();
+                        self.status = "Editor: ketik, Ctrl+F/C/V/X/Z/S, Ctrl+/".into();
                     }
-                    CompletionKey::Dismiss => {
-                        self.editor_completion_open = false;
-                        self.completion.open_with("");
+                    CodeEditorEvent::SetSelection(selection) => {
+                        self.editor.set_selection(selection);
+                        self.ensure_cursor_visible();
                     }
-                },
-                CodeEditorEvent::SignatureHelpRequested { trigger } => {
-                    self.refresh_signature_popup();
-                    self.status = format!(
+                    CodeEditorEvent::Scroll(delta) => {
+                        self.editor_scroll_line = nyawit_editor::apply_scroll_delta(
+                            self.editor_scroll_line,
+                            delta,
+                            self.editor.buffer().line_count(),
+                        );
+                    }
+                    CodeEditorEvent::CompletionKey(key) => match key {
+                        CompletionKey::Previous => {
+                            self.completion.select_previous();
+                        }
+                        CompletionKey::Next => {
+                            self.completion.select_next();
+                        }
+                        CompletionKey::Accept => {
+                            if let Some(insert) = self.completion.accept_insert_text() {
+                                self.editor.apply(Action::Insert(insert.clone()));
+                                self.mark_dirty();
+                                self.ensure_cursor_visible();
+                                self.status = format!("Disisipkan ke editor: {insert}");
+                            }
+                            self.editor_completion_open = false;
+                            self.completion.open_with("");
+                        }
+                        CompletionKey::Dismiss => {
+                            self.editor_completion_open = false;
+                            self.completion.open_with("");
+                        }
+                    },
+                    CodeEditorEvent::SignatureHelpRequested { trigger } => {
+                        self.refresh_signature_popup();
+                        self.status = format!(
                         "Signature help demo terpicu '{trigger}' — koma memajukan parameter, ) / Escape menutup"
                     );
-                }
-                CodeEditorEvent::SignatureHelpRetrigger => {
-                    self.refresh_signature_popup();
-                }
-                CodeEditorEvent::SignatureHelpDismissed => {
-                    self.signature_popup.hide();
-                }
-                CodeEditorEvent::CodeActionRequested => {
-                    self.open_demo_code_actions();
-                }
-                CodeEditorEvent::CodeActionKey(key) => match key {
-                    CompletionKey::Previous => {
-                        self.code_action_menu.select_previous();
                     }
-                    CompletionKey::Next => {
-                        self.code_action_menu.select_next();
+                    CodeEditorEvent::SignatureHelpRetrigger => {
+                        self.refresh_signature_popup();
                     }
-                    CompletionKey::Accept => {
-                        self.accept_demo_code_action();
+                    CodeEditorEvent::SignatureHelpDismissed => {
+                        self.signature_popup.hide();
                     }
-                    CompletionKey::Dismiss => {
-                        self.code_action_menu.close();
+                    CodeEditorEvent::CodeActionRequested => {
+                        self.open_demo_code_actions();
                     }
-                },
-            },
+                    CodeEditorEvent::CodeActionKey(key) => match key {
+                        CompletionKey::Previous => {
+                            self.code_action_menu.select_previous();
+                        }
+                        CompletionKey::Next => {
+                            self.code_action_menu.select_next();
+                        }
+                        CompletionKey::Accept => {
+                            self.accept_demo_code_action();
+                        }
+                        CompletionKey::Dismiss => {
+                            self.code_action_menu.close();
+                        }
+                    },
+                }
+            }
             Message::Act(action) => self.act(action),
             Message::Customize(kind, value) => {
                 match kind {
@@ -1529,15 +1616,15 @@ impl App {
                 self.editor.set_theme(self.effective_theme());
             }
             Message::Key(event) => self.handle_app_key(event),
-            Message::WindowResized(height) => {
+            Message::WindowResized(width, height) => {
+                self.editor_window_width = width;
                 self.editor_window_height = height;
                 self.ensure_cursor_visible();
             }
         }
     }
 
-    /// Sinkronkan cincin fokus komponen tambahan dengan urutan Tab.
-    fn sync_extra_focus(&mut self) {
+    fn set_extra_focus_visuals(&mut self) -> Option<String> {
         let focused = self.extra_focus.focused_id().map(str::to_owned);
         let is = |name: &str| focused.as_deref() == Some(name);
         self.extra_select.focused = is("Select");
@@ -1548,9 +1635,25 @@ impl App {
         self.extra_group.focused = is("ButtonGroup");
         self.extra_fab.focused = is("FabMenu");
         self.extra_sheet.focused = is("SideSheet");
-        if let Some(name) = focused {
+        focused
+    }
+
+    /// Sinkronkan cincin fokus komponen tambahan dengan urutan Tab.
+    fn sync_extra_focus(&mut self) {
+        if let Some(name) = self.set_extra_focus_visuals() {
             self.status = format!("Fokus: {name} (Tab/Shift+Tab berpindah)");
         }
+    }
+
+    fn should_forward_key_to_extra(&self) -> bool {
+        can_forward_key_to_extra(
+            self.keyboard_target,
+            self.modal_open,
+            self.editor_find_open,
+            self.editor_completion_open,
+            self.signature_popup.is_open(),
+            self.code_action_menu.is_open(),
+        )
     }
 
     /// Teruskan tombol navigasi ke komponen tambahan yang fokus.
@@ -1692,45 +1795,48 @@ impl App {
             // panah/Enter/Escape ke komponen yang fokus. Editor tetap
             // menerima tombolnya sendiri lewat widget-nya; di sini
             // hanya tombol navigasi yang diteruskan.
-            let named = match key.as_ref() {
-                iced::keyboard::Key::Named(named) => Some(named),
-                _ => None,
-            };
-            if let Some(named) = named {
-                use iced::keyboard::key::Named;
-                let component_key = match named {
-                    Named::Tab if modifiers.shift() => Some(ComponentKey::BackTab),
-                    Named::Tab => Some(ComponentKey::Tab),
-                    Named::ArrowDown => Some(ComponentKey::Down),
-                    Named::ArrowUp => Some(ComponentKey::Up),
-                    Named::ArrowLeft => Some(ComponentKey::Left),
-                    Named::ArrowRight => Some(ComponentKey::Right),
-                    Named::Home => Some(ComponentKey::Home),
-                    Named::End => Some(ComponentKey::End),
-                    Named::PageUp => Some(ComponentKey::PageUp),
-                    Named::PageDown => Some(ComponentKey::PageDown),
-                    Named::Enter => Some(ComponentKey::Enter),
-                    Named::Space => Some(ComponentKey::Space),
-                    Named::Escape => Some(ComponentKey::Escape),
+            if self.should_forward_key_to_extra() {
+                let named = match key.as_ref() {
+                    iced::keyboard::Key::Named(named) => Some(named),
                     _ => None,
                 };
-                if let Some(component_key) = component_key {
-                    if matches!(component_key, ComponentKey::Tab | ComponentKey::BackTab) {
-                        // RangeSlider memakai Tab untuk berpindah ibu
-                        // jari sebelum fokus pindah komponen.
-                        if self.extra_focus.is_focused("RangeSlider")
-                            && self.extra_range.handle_key(component_key)
-                        {
-                            self.status = self.extra_range.accessible_label();
+                if let Some(named) = named {
+                    use iced::keyboard::key::Named;
+                    let component_key = match named {
+                        Named::Tab if modifiers.shift() => Some(ComponentKey::BackTab),
+                        Named::Tab => Some(ComponentKey::Tab),
+                        Named::ArrowDown => Some(ComponentKey::Down),
+                        Named::ArrowUp => Some(ComponentKey::Up),
+                        Named::ArrowLeft => Some(ComponentKey::Left),
+                        Named::ArrowRight => Some(ComponentKey::Right),
+                        Named::Home => Some(ComponentKey::Home),
+                        Named::End => Some(ComponentKey::End),
+                        Named::PageUp => Some(ComponentKey::PageUp),
+                        Named::PageDown => Some(ComponentKey::PageDown),
+                        Named::Enter => Some(ComponentKey::Enter),
+                        Named::Space => Some(ComponentKey::Space),
+                        Named::Escape => Some(ComponentKey::Escape),
+                        _ => None,
+                    };
+                    if let Some(component_key) = component_key {
+                        if matches!(component_key, ComponentKey::Tab | ComponentKey::BackTab) {
+                            // RangeSlider memakai Tab untuk berpindah ibu
+                            // jari sebelum fokus pindah komponen.
+                            if self.extra_focus.is_focused("RangeSlider")
+                                && self.extra_range.handle_key(component_key)
+                            {
+                                self.status = self.extra_range.accessible_label();
+                                return;
+                            }
+                            self.extra_focus.handle_key(component_key);
+                            self.sync_extra_focus();
                             return;
                         }
-                        self.extra_focus.handle_key(component_key);
-                        self.sync_extra_focus();
-                        return;
-                    }
-                    if self.handle_extra_key(component_key) && component_key == ComponentKey::Escape
-                    {
-                        return;
+                        if self.handle_extra_key(component_key)
+                            && component_key == ComponentKey::Escape
+                        {
+                            return;
+                        }
                     }
                 }
             }
@@ -1747,6 +1853,9 @@ impl App {
                     self.editor_find_open = false;
                 }
             }
+            return;
+        }
+        if self.modal_open {
             return;
         }
         if matches!(
@@ -1784,6 +1893,9 @@ impl App {
         match action {
             "sheet-open" => {
                 self.extra_sheet.show();
+                self.keyboard_target = KeyboardTarget::ExtraControls;
+                self.extra_focus.focus("SideSheet");
+                self.set_extra_focus_visuals();
                 self.status = self.extra_sheet.accessible_label();
             }
             "virtual-down" => {
@@ -2259,6 +2371,29 @@ impl App {
 
     /// Terapkan event komponen ke instance state terkait, perilaku lama.
     fn apply_component(&mut self, name: &'static str, event: ComponentEvent) {
+        match (name, &event) {
+            ("NumberInput" | "ColorPicker", ComponentEvent::TextChanged(_, _)) => {
+                self.keyboard_target = KeyboardTarget::TextInput;
+                self.extra_focus.focus(name);
+                self.set_extra_focus_visuals();
+            }
+            (
+                "Select" | "NumberInput" | "ColorPicker" | "RangeSlider" | "SplitButton"
+                | "ButtonGroup" | "FabMenu" | "SideSheet",
+                _,
+            ) => {
+                self.keyboard_target = KeyboardTarget::ExtraControls;
+                self.extra_focus.focus(name);
+                self.set_extra_focus_visuals();
+            }
+            ("TextField" | "FindReplaceBar" | "AgentPanel" | "SearchBar" | "SearchView", _) => {
+                self.keyboard_target = KeyboardTarget::TextInput;
+            }
+            ("CompletionPopup", _) => {
+                self.keyboard_target = KeyboardTarget::Editor;
+            }
+            _ => {}
+        }
         match (name, event) {
             ("Label", ComponentEvent::Pressed(label)) => {
                 self.status = format!("Label: {label}");
@@ -2832,8 +2967,8 @@ fn subscription(_app: &App) -> Subscription<Message> {
     // perkiraan tinggi editor untuk ensure kursor mengikuti
     // tinggi sebenarnya.
     let keyboard = iced::keyboard::listen().map(Message::Key);
-    let resized =
-        iced::window::resize_events().map(|(_id, size)| Message::WindowResized(size.height));
+    let resized = iced::window::resize_events()
+        .map(|(_id, size)| Message::WindowResized(size.width, size.height));
     Subscription::batch([keyboard, resized])
 }
 
@@ -3546,25 +3681,26 @@ fn code_btn<'a>(name: &'static str, pal: Pal, active: bool) -> Element<'a, Messa
 
 fn card<'a>(name: &'static str, app: &'a App, theme: &Theme, pal: Pal) -> Element<'a, Message> {
     let active = app.active_code_component == Some(name);
+    let mut header_items: Vec<Element<'a, Message>> = vec![container(
+        text(name.to_uppercase())
+            .size(10.5)
+            .font(Font {
+                weight: Weight::Bold,
+                ..Font::DEFAULT
+            })
+            .color(pal.faint),
+    )
+    .width(Length::Fill)
+    .into()];
+    if code_example_for(name).is_some() {
+        header_items.push(code_btn(name, pal, active));
+    }
     container(
         column(vec![
-            row(vec![
-                container(
-                    text(name.to_uppercase())
-                        .size(10.5)
-                        .font(Font {
-                            weight: Weight::Bold,
-                            ..Font::DEFAULT
-                        })
-                        .color(pal.faint),
-                )
-                .width(Length::Fill)
+            row(header_items)
+                .spacing(8.0)
+                .align_y(Vertical::Center)
                 .into(),
-                code_btn(name, pal, active),
-            ])
-            .spacing(8.0)
-            .align_y(Vertical::Center)
-            .into(),
             preview(name, app, theme, pal),
         ])
         .spacing(10.0)
@@ -4212,7 +4348,7 @@ fn editor_panel<'a>(app: &'a App, theme: &Theme, pal: Pal) -> Element<'a, Messag
             .width(Length::Fill)
             .height(Length::Fill),
     )
-    .width(520.0)
+    .width(editor_panel_width(app.editor_window_width))
     .height(Length::Fill)
     .style(move |_| container::Style {
         text_color: Some(pal.fg),
@@ -4233,13 +4369,25 @@ fn view(app: &App) -> Element<'_, Message> {
     let pal = Pal::from_theme(&theme);
     let dark = app.theme.is_dark;
 
+    let status_max_width = header_status_max_width(app.editor_window_width);
+    let status_max_chars = ((status_max_width / 6.8) as usize).clamp(20, 68);
+    let status_text = truncate_status(&app.status, status_max_chars);
+
     let header = container(
         row(vec![
             txt("🌿", 17.0, pal.accent),
             bold("Nyawit Editor Components", 15.0, pal.fg),
             pill("iced native".to_string(), pal.accent, pal.accent_bg),
             space().width(Length::Fill).into(),
-            txt(app.status.clone(), 12.0, pal.muted),
+            container(
+                text(status_text)
+                    .size(12.0)
+                    .color(pal.muted)
+                    .wrapping(iced::widget::text::Wrapping::None),
+            )
+            .max_width(status_max_width)
+            .clip(true)
+            .into(),
             btn(
                 if dark {
                     "☀ Hutan Siang"
@@ -4359,31 +4507,36 @@ fn print_help() {
     println!("  NYAWIT_SHOWCASE_THEME=siang     mulai dengan tema Hutan Siang");
 }
 
-fn main() -> iced::Result {
+fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         print_help();
-        return Ok(());
+        return std::process::ExitCode::SUCCESS;
     }
     if args.iter().any(|a| a == "--list") {
-        for (title, names) in GROUPS {
+        for (title, names) in list_sections() {
             println!("{title}");
-            for name in *names {
-                println!("  {name}");
+            for name in names {
+                if code_example_for(name).is_some() {
+                    println!("  {name}");
+                } else {
+                    println!("  {name} (belum ada contoh)");
+                }
             }
         }
-        return Ok(());
+        return std::process::ExitCode::SUCCESS;
     }
     if let Some(pos) = args.iter().position(|a| a == "--contoh" || a == "--kode") {
-        let Some(name) = args.get(pos + 1) else {
-            eprintln!("--contoh butuh nama komponen");
-            return Ok(());
+        return match resolve_example_cli(args.get(pos + 1).map(String::as_str)) {
+            Ok(code) => {
+                println!("{code}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::ExitCode::FAILURE
+            }
         };
-        match code_example_for(name) {
-            Some(code) => println!("{code}"),
-            None => eprintln!("komponen {name} tidak dikenal"),
-        }
-        return Ok(());
     }
 
     // Daftarkan font terbundel tema (Inter + JetBrains Mono) dan
@@ -4394,7 +4547,8 @@ fn main() -> iced::Result {
     for bytes in nyawit_components::fonts::registration_bytes(&font_theme) {
         app = app.font(bytes);
     }
-    app.default_font(nyawit_components::fonts::ui_font(&font_theme))
+    match app
+        .default_font(nyawit_components::fonts::ui_font(&font_theme))
         .title("Nyawit Showcase — 76 Komponen iced")
         .window(window::Settings {
             size: WindowSize::new(1320.0, 860.0),
@@ -4411,4 +4565,165 @@ fn main() -> iced::Result {
         })
         .subscription(subscription)
         .run()
+    {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("gagal menjalankan showcase: {err}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_component_code_missing_sets_informative_status() {
+        let mut app = App::new();
+        let prev = app.active_code_component;
+        app.open_component_code("EditorChrome");
+        assert_eq!(app.active_code_component, prev);
+        assert!(app.status.contains("EditorChrome"));
+        assert!(app.status.contains("belum tersedia"));
+    }
+
+    #[test]
+    fn open_component_code_known_opens_contoh_tab() {
+        let mut app = App::new();
+        app.keyboard_target = KeyboardTarget::ExtraControls;
+        app.open_component_code("Button");
+        assert_eq!(app.active_code_component, Some("Button"));
+        assert_eq!(
+            app.tab_bar.active_tab().map(|tab| tab.title.as_str()),
+            Some("contoh.rs")
+        );
+        assert_eq!(app.keyboard_target, KeyboardTarget::Editor);
+    }
+
+    #[test]
+    fn list_sections_cover_all_component_examples() {
+        let listed: Vec<&'static str> = list_sections()
+            .into_iter()
+            .flat_map(|(_, names)| names)
+            .collect();
+        assert!(listed.contains(&"ExtendedFab"));
+        assert!(listed.contains(&"SearchView"));
+        for (name, _) in COMPONENT_EXAMPLES {
+            assert!(
+                listed.contains(name),
+                "COMPONENT_EXAMPLES memuat {name} yang belum ada di --list"
+            );
+        }
+    }
+
+    #[test]
+    fn new_app_syncs_extra_focus_visuals() {
+        let mut app = App::new();
+        assert!(app.extra_select.focused);
+        assert!(!app.extra_number.focused);
+        assert!(!app.extra_color.focused);
+        assert!(!app.extra_range.focused);
+        assert!(!app.extra_split.focused);
+        assert!(!app.extra_group.focused);
+        assert!(!app.extra_fab.focused);
+        assert!(!app.extra_sheet.focused);
+        assert_eq!(app.keyboard_target, KeyboardTarget::Editor);
+
+        app.extra_focus.focus("RangeSlider");
+        app.sync_extra_focus();
+        assert!(!app.extra_select.focused);
+        assert!(app.extra_range.focused);
+        assert!(app.status.contains("RangeSlider"));
+    }
+
+    #[test]
+    fn keyboard_guard_blocks_extra_when_input_or_modal_active() {
+        assert!(can_forward_key_to_extra(
+            KeyboardTarget::ExtraControls,
+            false,
+            false,
+            false,
+            false,
+            false
+        ));
+        assert!(!can_forward_key_to_extra(
+            KeyboardTarget::Editor,
+            false,
+            false,
+            false,
+            false,
+            false
+        ));
+        assert!(!can_forward_key_to_extra(
+            KeyboardTarget::TextInput,
+            false,
+            false,
+            false,
+            false,
+            false
+        ));
+        assert!(!can_forward_key_to_extra(
+            KeyboardTarget::ExtraControls,
+            true,
+            false,
+            false,
+            false,
+            false
+        ));
+        assert!(!can_forward_key_to_extra(
+            KeyboardTarget::ExtraControls,
+            false,
+            true,
+            false,
+            false,
+            false
+        ));
+        assert!(!can_forward_key_to_extra(
+            KeyboardTarget::ExtraControls,
+            false,
+            false,
+            true,
+            false,
+            false
+        ));
+        assert!(!can_forward_key_to_extra(
+            KeyboardTarget::ExtraControls,
+            false,
+            false,
+            false,
+            true,
+            false
+        ));
+        assert!(!can_forward_key_to_extra(
+            KeyboardTarget::ExtraControls,
+            false,
+            false,
+            false,
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn cli_example_lookup_reports_errors_for_missing_or_unknown() {
+        assert!(resolve_example_cli(None).is_err());
+        assert!(resolve_example_cli(Some("TidakAda")).is_err());
+        assert!(resolve_example_cli(Some("EditorChrome")).is_err());
+        assert!(resolve_example_cli(Some("Button")).is_ok());
+    }
+
+    #[test]
+    fn responsive_layout_and_status_truncation() {
+        let min_editor = editor_panel_width(900.0);
+        assert!(min_editor <= 360.0);
+        assert!(900.0 - min_editor >= 540.0);
+        assert_eq!(editor_panel_width(1320.0), 520.0);
+        assert_eq!(editor_panel_width(1920.0), 520.0);
+        assert_eq!(truncate_status("Siap", 20), "Siap");
+        assert_eq!(
+            truncate_status("Menu code action demo — ↑/↓ pilih, Enter jalankan", 16),
+            "Menu code actio…"
+        );
+    }
 }

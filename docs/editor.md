@@ -201,7 +201,7 @@ Contoh di atas menjalankan proses eksternal sehingga tidak ikut `docs_examples`;
 | Tab, TabBar, TreeView, Scrollbar | [components/navigasi.md](components/navigasi.md) |
 | DiagnosticIndicator & GitStatusIndicator | [components/diagnostik-git.md](components/diagnostik-git.md) |
 
-## Rendering di Widget iced iced (`nyawit-components`)
+## Rendering di Widget iced (`nyawit-editor`)
 
 Di `showcase iced`, `CodeEditor` membungkus `EditorState` dan memaparkan:
 - Tab contoh multi-bahasa (Rust, Kotlin, TypeScript, Python, TOML, Markdown) dan tombol ganti bahasa yang mengitari semua bahasa bawaan.

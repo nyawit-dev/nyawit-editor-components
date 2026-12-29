@@ -274,3 +274,79 @@ pub fn icon_glyph(name: &str) -> String {
     }
     .to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::style::with_render_context;
+
+    #[test]
+    fn iced_color_converts_rgba_channels() {
+        let color = Color::rgba(0x80, 0x40, 0xFF, 0xFF);
+        let converted = iced_color(color);
+        assert!((converted.r - 128.0 / 255.0).abs() < 1e-4);
+        assert!((converted.g - 64.0 / 255.0).abs() < 1e-4);
+        assert!((converted.b - 1.0).abs() < 1e-4);
+        assert!((converted.a - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn theme_surface_helpers_and_on_accent() {
+        let dark = Theme::hutan_malam();
+        let light = Theme::hutan_siang();
+        assert_eq!(on_accent(&dark), dark.background);
+        assert_eq!(on_accent(&light), Color::rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!(muted(&dark), dark.syntax.comment);
+        assert_eq!(faint(&dark), dark.line_number);
+        assert_ne!(raised(&dark), hover(&dark));
+        assert_eq!(accent_bg(&dark), tone_bg(&dark, dark.accent));
+
+        let surface = surface_style(&dark, 8.0);
+        let bg = background_style(&dark, 4.0);
+        assert_eq!(surface.border.radius, 8.0.into());
+        assert_eq!(bg.border.radius, 4.0.into());
+        assert!(surface.text_color.is_some());
+        assert!(bg.text_color.is_some());
+    }
+
+    #[test]
+    fn icon_glyph_known_and_fallback() {
+        assert_eq!(icon_glyph("search"), "⌕");
+        assert_eq!(icon_glyph("check"), "✓");
+        assert_eq!(icon_glyph("error"), "✕");
+        assert_eq!(icon_glyph("custom-glyph"), "custom-glyph");
+    }
+
+    #[test]
+    fn render_context_overrides_size_and_color() {
+        let base_color = Color::rgb(0x20, 0x20, 0x20);
+        let override_color = Color::rgb(0xEE, 0x11, 0x22);
+        assert_eq!(context_font_size(12.0), 12.0);
+        assert_eq!(context_text_color(base_color), base_color);
+        assert!(render_context().is_none());
+
+        let theme = Theme::hutan_malam();
+        let mut override_style = crate::style::StyleOverride {
+            font_size: Some(18.0),
+            ..Default::default()
+        };
+        override_style.colors.enabled.foreground = Some(override_color);
+        let ctx = RenderStyleContext::from_override(&override_style, &theme, Some(12.0));
+        with_render_context(ctx, || {
+            assert_eq!(context_font_size(12.0), 18.0);
+            assert_eq!(context_text_color(base_color), override_color);
+            assert_eq!(
+                context_text_color_for(render_context(), base_color, ComponentState::Enabled),
+                override_color
+            );
+        });
+        assert!(render_context().is_none());
+    }
+
+    #[test]
+    fn component_event_equality_and_clone() {
+        let ev = ComponentEvent::ValueChanged("slider".to_string(), 0.5);
+        assert_eq!(ev.clone(), ev);
+        assert_ne!(ev, ComponentEvent::Dismissed("slider".to_string()));
+    }
+}

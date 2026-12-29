@@ -117,7 +117,7 @@ Contoh lengkap terverifikasi compiler ada di `examples/demo/src/bin/docs_example
 
 ## Kustomisasi Per-Komponen Dinamis (ala Material 3)
 
-Setiap komponen dari 67 katalog bisa disesuaikan per-instance tanpa mengubah tema global, seperti parameter `colors`/`shape`/`contentPadding`/`elevation` pada komponen Material 3 di Compose. Bungkus komponen dengan `.styled()` (dari `StyleExt`), lalu rantai builder-nya:
+Setiap komponen dari 76 katalog bisa disesuaikan per-instance tanpa mengubah tema global, seperti parameter `colors`/`shape`/`contentPadding`/`elevation` pada komponen Material 3 di Compose. Bungkus komponen dengan `.styled()` (dari `StyleExt`), lalu rantai builder-nya:
 
 ```rust
 use nyawit_components::style::{ComponentState, Padding, StyleExt};

@@ -6,17 +6,20 @@
 
 use std::env;
 use std::fs;
-use std::io::{self, IsTerminal, Read, Write};
+#[cfg(any(unix, test))]
+use std::io::Read;
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use nyawit_editor::{
-    Action, EditorState, FindQuery, KeyCode, KeyEvent, Keymap, Language, Modifiers, Selection,
-};
+use nyawit_editor::{Action, EditorState, FindQuery, Language, Selection};
+#[cfg(any(unix, test))]
+use nyawit_editor::{KeyCode, KeyEvent, Keymap, Modifiers};
 use nyawit_editor_theme::{Color, Theme, TokenKind};
 
 const SAMPLE: &str = "fn jaga_hutan(pohon: u32) -> u32 {\n    let pesan = \"hutan tetap berdiri\";\n    println!(\"{pesan}: {pohon} pohon\");\n    pohon + 1\n}\n\nfn main() {\n    let jumlah = jaga_hutan(42);\n    assert!(jumlah > 42);\n}\n";
 
+#[cfg(any(unix, test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DemoCommand {
     Editor(Action),
@@ -311,6 +314,7 @@ fn run_smoke(editor: &mut EditorState) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(any(unix, test))]
 fn parse_escape_sequence(bytes: &[u8]) -> DemoCommand {
     let keymap = Keymap::default_keymap();
     let resolve = |code: KeyCode, modifiers: Modifiers| {
@@ -377,6 +381,44 @@ impl Drop for RawTerminal {
     }
 }
 
+#[cfg(unix)]
+struct AltScreen {
+    active: bool,
+}
+
+#[cfg(unix)]
+impl AltScreen {
+    fn enter() -> io::Result<Self> {
+        let mut stdout = io::stdout().lock();
+        write!(stdout, "\x1b[?1049h")?;
+        stdout.flush()?;
+        Ok(Self { active: true })
+    }
+
+    fn leave(&mut self) -> io::Result<()> {
+        if self.active {
+            self.active = false;
+            let mut stdout = io::stdout().lock();
+            write!(stdout, "\x1b[?1049l")?;
+            stdout.flush()?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for AltScreen {
+    fn drop(&mut self) {
+        if self.active {
+            self.active = false;
+            let mut stdout = io::stdout().lock();
+            let _ = write!(stdout, "\x1b[?1049l");
+            let _ = stdout.flush();
+        }
+    }
+}
+
+#[cfg(any(unix, test))]
 fn read_command(input: &mut impl Read) -> io::Result<Option<DemoCommand>> {
     let mut first = [0_u8; 1];
     if input.read(&mut first)? == 0 {
@@ -396,7 +438,8 @@ fn read_command(input: &mut impl Read) -> io::Result<Option<DemoCommand>> {
             let mut sequence = Vec::new();
             let mut byte = [0_u8; 1];
             if input.read(&mut byte)? == 0 {
-                return Ok(Some(DemoCommand::Quit));
+                // EOF sesudah ESC: bukan urutan sequence ESC valid, jangan paksa Quit.
+                return Ok(Some(DemoCommand::Ignored));
             }
             sequence.push(byte[0]);
             if byte[0] == b'[' {
@@ -447,26 +490,41 @@ fn read_command(input: &mut impl Read) -> io::Result<Option<DemoCommand>> {
     Ok(Some(command))
 }
 
+#[cfg(unix)]
 fn run_interactive(editor: &mut EditorState) -> io::Result<()> {
-    #[cfg(unix)]
     let _raw = RawTerminal::enter();
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
-    let mut stdout = io::stdout().lock();
-    write!(stdout, "\x1b[?1049h")?;
-    loop {
-        write!(stdout, "\x1b[2J\x1b[H{}", render_frame(editor))?;
-        stdout.flush()?;
-        match read_command(&mut input)? {
-            None | Some(DemoCommand::Quit) => break,
-            Some(DemoCommand::ToggleTheme) => toggle_theme(editor),
-            Some(DemoCommand::Editor(action)) => {
-                editor.apply(action);
+    let mut alt = AltScreen::enter()?;
+    {
+        let stdin = io::stdin();
+        let mut input = stdin.lock();
+        let mut stdout = io::stdout().lock();
+        loop {
+            write!(stdout, "\x1b[2J\x1b[H{}", render_frame(editor))?;
+            stdout.flush()?;
+            match read_command(&mut input)? {
+                None | Some(DemoCommand::Quit) => break,
+                Some(DemoCommand::ToggleTheme) => toggle_theme(editor),
+                Some(DemoCommand::Editor(action)) => {
+                    editor.apply(action);
+                }
+                Some(DemoCommand::Ignored) => {}
             }
-            Some(DemoCommand::Ignored) => {}
         }
     }
-    write!(stdout, "\x1b[?1049l")?;
+    alt.leave()
+}
+
+#[cfg(not(unix))]
+fn run_interactive(editor: &mut EditorState) -> io::Result<()> {
+    // Catatan: mode raw terminal berbasis `stty` hanya tersedia di Unix.
+    // Pada platform non-Unix (mis. Windows), tampilkan satu frame tanpa masuk alt-screen
+    // agar terminal tidak terjebak di layar alternatif atau mode line-buffered.
+    let mut stdout = io::stdout().lock();
+    write!(stdout, "{}", render_frame(editor))?;
+    writeln!(
+        stdout,
+        "(mode interaktif raw-terminal hanya tersedia di Unix; tampil sekali — pakai --smoke untuk pemeriksaan headless)"
+    )?;
     stdout.flush()
 }
 
@@ -543,6 +601,16 @@ mod tests {
             DemoCommand::Editor(Action::MoveWordLeft { extend: false })
         );
         assert_eq!(parse_escape_sequence(b"[Z"), DemoCommand::Ignored);
+    }
+
+    #[test]
+    fn eof_after_escape_is_ignored() {
+        let mut input = io::Cursor::new(vec![27_u8]);
+        assert_eq!(
+            read_command(&mut input).expect("read"),
+            Some(DemoCommand::Ignored)
+        );
+        assert_eq!(read_command(&mut input).expect("eof"), None);
     }
 
     #[test]

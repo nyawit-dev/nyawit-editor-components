@@ -1,5 +1,6 @@
 //! Nama capture highlight standar dan pemetaannya ke token tema.
 
+use std::borrow::{Borrow, Cow};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -13,7 +14,7 @@ use nyawit_editor_theme::{Color, Theme, TokenKind};
 /// bahasa custom bisa memakai kosakatanya sendiri dan pengguna bisa
 /// menimpanya lewat [`SyntaxOverrides`].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct CaptureName(String);
+pub struct CaptureName(Cow<'static, str>);
 
 impl CaptureName {
     /// Capture kata kunci.
@@ -71,7 +72,44 @@ impl CaptureName {
     pub fn new(name: impl Into<String>) -> Self {
         let name = name.into();
         let trimmed = name.trim().trim_start_matches('@');
-        Self(trimmed.to_ascii_lowercase())
+        Self(Cow::Owned(trimmed.to_ascii_lowercase()))
+    }
+
+    /// Membuat capture dari konstanta string huruf kecil tanpa alokasi.
+    pub(crate) const fn from_static(name: &'static str) -> Self {
+        Self(Cow::Borrowed(name))
+    }
+
+    /// Fast-path untuk nama capture standar dari string dinamis (mis.
+    /// nama capture query tree-sitter) tanpa alokasi berulang.
+    pub(crate) fn from_known(name: &str) -> Self {
+        match name {
+            Self::KEYWORD => Self::from_static(Self::KEYWORD),
+            "keyword.control" => Self::from_static("keyword.control"),
+            Self::STRING => Self::from_static(Self::STRING),
+            Self::FUNCTION => Self::from_static(Self::FUNCTION),
+            "function.call" => Self::from_static("function.call"),
+            Self::TYPE => Self::from_static(Self::TYPE),
+            Self::COMMENT => Self::from_static(Self::COMMENT),
+            Self::NUMBER => Self::from_static(Self::NUMBER),
+            Self::OPERATOR => Self::from_static(Self::OPERATOR),
+            Self::PROPERTY => Self::from_static(Self::PROPERTY),
+            Self::TAG => Self::from_static(Self::TAG),
+            Self::ATTRIBUTE => Self::from_static(Self::ATTRIBUTE),
+            Self::PUNCTUATION => Self::from_static(Self::PUNCTUATION),
+            "punctuation.special" => Self::from_static("punctuation.special"),
+            Self::VARIABLE => Self::from_static(Self::VARIABLE),
+            Self::CONSTANT => Self::from_static(Self::CONSTANT),
+            Self::TEXT => Self::from_static(Self::TEXT),
+            Self::ERROR => Self::from_static(Self::ERROR),
+            "markup.heading" => Self::from_static("markup.heading"),
+            "markup.bold" => Self::from_static("markup.bold"),
+            "markup.italic" => Self::from_static("markup.italic"),
+            "markup.raw" => Self::from_static("markup.raw"),
+            "markup.link.text" => Self::from_static("markup.link.text"),
+            "markup.link.url" => Self::from_static("markup.link.url"),
+            other => Self::new(other),
+        }
     }
 
     /// Nama capture tanpa awalan `@`.
@@ -88,17 +126,20 @@ impl CaptureName {
     pub fn parent(&self) -> Option<Self> {
         self.0
             .rsplit_once('.')
-            .map(|(parent, _)| Self(parent.to_owned()))
+            .map(|(parent, _)| Self::from_known(parent))
     }
 
     /// Apakah capture ini sama dengan atau turunan dari `ancestor`.
     pub fn is_within(&self, ancestor: &str) -> bool {
         let ancestor = ancestor.trim().trim_start_matches('@');
-        self.0 == ancestor
-            || self
-                .0
-                .strip_prefix(ancestor)
-                .is_some_and(|rest| rest.starts_with('.'))
+        if self.0.len() == ancestor.len() {
+            self.0.eq_ignore_ascii_case(ancestor)
+        } else if self.0.len() > ancestor.len() && self.0.is_char_boundary(ancestor.len()) {
+            let (prefix, rest) = self.0.split_at(ancestor.len());
+            prefix.eq_ignore_ascii_case(ancestor) && rest.starts_with('.')
+        } else {
+            false
+        }
     }
 
     /// Jenis token tema untuk capture ini.
@@ -114,6 +155,12 @@ impl CaptureName {
         }
         if self.0.starts_with("markup.link") {
             return TokenKind::Property;
+        }
+        if self.0.starts_with("markup.bold") || self.0.starts_with("markup.strong") {
+            return TokenKind::Constant;
+        }
+        if self.0.starts_with("markup.italic") || self.0.starts_with("markup.emphasis") {
+            return TokenKind::Attribute;
         }
         let head = self.0.split('.').next().unwrap_or("");
         match head {
@@ -137,7 +184,13 @@ impl CaptureName {
 
     /// Capture standar untuk satu jenis token tema.
     pub fn from_token_kind(kind: TokenKind) -> Self {
-        Self(kind.name().to_owned())
+        Self(Cow::Borrowed(kind.name()))
+    }
+}
+
+impl Borrow<str> for CaptureName {
+    fn borrow(&self) -> &str {
+        &self.0
     }
 }
 
@@ -283,15 +336,28 @@ impl SyntaxOverrides {
     }
 
     /// Gaya override yang berlaku untuk capture, mengikuti rantai induk.
+    /// Field yang tidak diset (`color: None`, `bold`/`italic`/`underline: false`)
+    /// diwarisi dari capture induk.
     pub fn style_for(&self, capture: &CaptureName) -> Option<TokenStyle> {
-        let mut current = Some(capture.clone());
-        while let Some(name) = current {
-            if let Some(style) = self.styles.get(&name) {
-                return Some(*style);
+        let mut current = capture.as_str();
+        let mut merged: Option<TokenStyle> = None;
+        loop {
+            if let Some(style) = self.styles.get(current) {
+                merged = Some(match merged {
+                    None => *style,
+                    Some(child) => TokenStyle {
+                        color: child.color.or(style.color),
+                        bold: child.bold || style.bold,
+                        italic: child.italic || style.italic,
+                        underline: child.underline || style.underline,
+                    },
+                });
             }
-            current = name.parent();
+            match current.rsplit_once('.') {
+                Some((parent, _)) => current = parent,
+                None => return merged,
+            }
         }
-        None
     }
 
     /// Gaya akhir capture: override bila ada, selain itu warna tema Hutan

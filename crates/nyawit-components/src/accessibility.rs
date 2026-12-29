@@ -687,10 +687,7 @@ impl Accessible for BottomSheet {
                 .map(|title| label_or(title, "BottomSheet"))
                 .unwrap_or_else(|| "BottomSheet".to_string()),
         )
-        .with_value(format!(
-            "{} persen terbuka",
-            (self.expanded_fraction.clamp(0.0, 1.0) * 100.0).round()
-        ))
+        .with_value(format!("{} terbuka", percent_text(self.expanded_fraction)))
         .with_expanded(self.open)
         .with_hint("panah atas/bawah mengatur tinggi, Escape menutup")
     }
@@ -742,16 +739,19 @@ impl Accessible for TimePicker {
 
 impl Accessible for Carousel {
     fn semantics(&self) -> Semantics {
-        let value = self
-            .current()
-            .map(|item| item.title.clone())
-            .unwrap_or_else(|| "kosong".to_string());
-        Semantics::new(AccessibleRole::Group, "Carousel")
-            .with_value(format!(
-                "{value}, {} dari {}",
-                self.index.saturating_add(1),
+        let value = if self.items.is_empty() {
+            "kosong".to_string()
+        } else {
+            let index = self.index.min(self.items.len() - 1);
+            let title = &self.items[index].title;
+            format!(
+                "{title}, {} dari {}",
+                index.saturating_add(1),
                 self.items.len()
-            ))
+            )
+        };
+        Semantics::new(AccessibleRole::Group, "Carousel")
+            .with_value(value)
             .with_hint("panah kiri/kanan berpindah")
     }
 }
@@ -759,7 +759,7 @@ impl Accessible for Carousel {
 impl Accessible for ProgressIndicator {
     fn semantics(&self) -> Semantics {
         let value = match self.value {
-            Some(fraction) => format!("{} persen", (fraction.clamp(0.0, 1.0) * 100.0).round()),
+            Some(fraction) => percent_text(fraction),
             None => "tak tentu".to_string(),
         };
         Semantics::new(AccessibleRole::ProgressBar, "ProgressIndicator").with_value(value)
@@ -1209,5 +1209,44 @@ mod tests {
                 .visual_height(24.0),
             36.0
         );
+    }
+
+    #[test]
+    fn carousel_semantics_kosong_dan_indeks_dijepit() {
+        let empty = Carousel::new(Vec::new());
+        assert_eq!(empty.semantics().value.as_deref(), Some("kosong"));
+
+        let mut carousel = Carousel::new(vec![
+            crate::material3::CarouselItem::new("Pertama"),
+            crate::material3::CarouselItem::new("Kedua"),
+        ]);
+        carousel.index = 99;
+        assert_eq!(
+            carousel.semantics().value.as_deref(),
+            Some("Kedua, 2 dari 2")
+        );
+    }
+
+    #[test]
+    fn bottom_sheet_dan_progress_indicator_semantics_nan_aman() {
+        let mut sheet = BottomSheet::new("Panel");
+        sheet.expanded_fraction = f32::NAN;
+        assert_eq!(sheet.semantics().value.as_deref(), Some("0 persen terbuka"));
+        sheet.expanded_fraction = f32::INFINITY;
+        assert_eq!(sheet.semantics().value.as_deref(), Some("0 persen terbuka"));
+        sheet.expanded_fraction = 0.75;
+        assert_eq!(
+            sheet.semantics().value.as_deref(),
+            Some("75 persen terbuka")
+        );
+
+        let mut progress = ProgressIndicator::linear(f32::NAN);
+        assert_eq!(progress.semantics().value.as_deref(), Some("0 persen"));
+        progress.value = Some(f32::NEG_INFINITY);
+        assert_eq!(progress.semantics().value.as_deref(), Some("0 persen"));
+        progress.value = Some(0.42);
+        assert_eq!(progress.semantics().value.as_deref(), Some("42 persen"));
+        progress.value = None;
+        assert_eq!(progress.semantics().value.as_deref(), Some("tak tentu"));
     }
 }

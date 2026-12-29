@@ -19,6 +19,7 @@ nyawit-editor-theme.workspace = true
 nyawit-editor-highlight.workspace = true
 regex.workspace = true
 serde_json.workspace = true
+unicode-width.workspace = true
 
 [features]
 default = []

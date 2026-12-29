@@ -2,19 +2,29 @@
 //! dan nama capture-nya menjadi capture span; bila query tidak ada
 //! atau tidak cocok, jenis simpul dipetakan secara generik.
 
+use std::cell::RefCell;
+
 use tree_sitter::StreamingIterator;
 
 use crate::capture::CaptureName;
 use crate::definition::LanguageDefinition;
 use crate::{normalize_spans, HighlightSpan};
 
+thread_local! {
+    static PARSER: RefCell<tree_sitter::Parser> = RefCell::new(tree_sitter::Parser::new());
+    static QUERY_CURSOR: RefCell<tree_sitter::QueryCursor> =
+        RefCell::new(tree_sitter::QueryCursor::new());
+}
+
 /// Meng-highlight teks dengan grammar definisi; `None` bila definisi
 /// tanpa grammar atau parsing gagal, supaya pemakai jatuh ke fallback.
 pub(crate) fn highlight(text: &str, definition: &LanguageDefinition) -> Option<Vec<HighlightSpan>> {
     let grammar = definition.grammar()?;
-    let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&grammar).ok()?;
-    let tree = parser.parse(text, None)?;
+    let tree = PARSER.with(|parser| {
+        let mut parser = parser.borrow_mut();
+        parser.set_language(&grammar).ok()?;
+        parser.parse(text, None)
+    })?;
     let mut spans = match definition.compiled_query() {
         Some(query) => highlight_with_query(text, query, &tree),
         None => highlight_by_node_kind(&tree, definition),
@@ -29,22 +39,24 @@ fn highlight_with_query(
     tree: &tree_sitter::Tree,
 ) -> Vec<HighlightSpan> {
     let capture_names = query.capture_names();
-    let mut cursor = tree_sitter::QueryCursor::new();
-    let mut spans = Vec::new();
-    let mut matches = cursor.matches(query, tree.root_node(), text.as_bytes());
-    while let Some(found) = matches.next() {
-        for capture in found.captures() {
-            let name = capture_names
-                .get(capture.index as usize)
-                .copied()
-                .unwrap_or("text");
-            spans.push(HighlightSpan::with_capture(
-                capture.node.byte_range(),
-                CaptureName::new(name),
-            ));
+    QUERY_CURSOR.with(|cursor| {
+        let mut cursor = cursor.borrow_mut();
+        let mut spans = Vec::new();
+        let mut matches = cursor.matches(query, tree.root_node(), text.as_bytes());
+        while let Some(found) = matches.next() {
+            for capture in found.captures() {
+                let name = capture_names
+                    .get(capture.index as usize)
+                    .copied()
+                    .unwrap_or("text");
+                spans.push(HighlightSpan::with_capture(
+                    capture.node.byte_range(),
+                    CaptureName::from_known(name),
+                ));
+            }
         }
-    }
-    spans
+        spans
+    })
 }
 
 fn highlight_by_node_kind(
@@ -52,17 +64,27 @@ fn highlight_by_node_kind(
     definition: &LanguageDefinition,
 ) -> Vec<HighlightSpan> {
     let mut spans = Vec::new();
-    let mut stack = vec![tree.root_node()];
-    while let Some(node) = stack.pop() {
-        if let Some(capture) = node_capture(node, definition) {
+    let mut cursor = tree.walk();
+    loop {
+        let node = cursor.node();
+        let matched = if let Some(capture) = node_capture(node, definition) {
             spans.push(HighlightSpan::with_capture(node.byte_range(), capture));
+            true
+        } else {
+            false
+        };
+        if !matched && cursor.goto_first_child() {
             continue;
         }
-        let mut cursor = node.walk();
-        let children: Vec<tree_sitter::Node<'_>> = node.children(&mut cursor).collect();
-        stack.extend(children.into_iter().rev());
+        loop {
+            if cursor.goto_next_sibling() {
+                break;
+            }
+            if !cursor.goto_parent() {
+                return spans;
+            }
+        }
     }
-    spans
 }
 
 fn node_capture(
@@ -70,7 +92,7 @@ fn node_capture(
     definition: &LanguageDefinition,
 ) -> Option<CaptureName> {
     if node.is_error() || node.is_missing() {
-        return Some(CaptureName::new(CaptureName::ERROR));
+        return Some(CaptureName::from_static(CaptureName::ERROR));
     }
     let kind = node.kind();
     let capture = match kind {
@@ -132,5 +154,5 @@ fn node_capture(
         }
         _ => return None,
     };
-    Some(CaptureName::new(capture))
+    Some(CaptureName::from_static(capture))
 }

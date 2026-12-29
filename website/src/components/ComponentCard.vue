@@ -28,10 +28,14 @@ const base = import.meta.env.BASE_URL
       @click="emit('open', component.slug)"
     >
       <img
+        v-if="!component.noPreview"
         :src="`${base}previews/${component.slug}.png`"
         :alt="`Pratinjau ${component.name} iced`"
         loading="lazy"
       />
+      <span v-else class="mono" style="font-size: 12px; color: var(--muted); padding: 24px 12px; text-align: center">
+        Lihat live di <code style="color: var(--accent)">nyawit-showcase</code>
+      </span>
     </button>
 
     <CodeBlock v-if="showCode" :code="component.code" lang="rust" :label="`${component.name}.rs`" />

@@ -54,8 +54,8 @@ impl LspPosition {
 
     fn from_json(value: &Value) -> Option<Self> {
         Some(Self::new(
-            value.get("line")?.as_u64()? as u32,
-            value.get("character")?.as_u64()? as u32,
+            u32::try_from(value.get("line")?.as_u64()?).ok()?,
+            u32::try_from(value.get("character")?.as_u64()?).ok()?,
         ))
     }
 }
@@ -522,24 +522,28 @@ impl LspDocumentChange {
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
         };
-        match value.get("kind").and_then(Value::as_str) {
-            Some("create") => Some(Self::Create {
-                uri: value.get("uri")?.as_str()?.to_owned(),
-                overwrite: option_bool("overwrite"),
-                ignore_if_exists: option_bool("ignoreIfExists"),
-            }),
-            Some("rename") => Some(Self::Rename {
-                old_uri: value.get("oldUri")?.as_str()?.to_owned(),
-                new_uri: value.get("newUri")?.as_str()?.to_owned(),
-                overwrite: option_bool("overwrite"),
-                ignore_if_exists: option_bool("ignoreIfExists"),
-            }),
-            Some("delete") => Some(Self::Delete {
-                uri: value.get("uri")?.as_str()?.to_owned(),
-                recursive: option_bool("recursive"),
-                ignore_if_not_exists: option_bool("ignoreIfNotExists"),
-            }),
-            _ => {
+        match value.get("kind") {
+            Some(Value::String(kind)) => match kind.as_str() {
+                "create" => Some(Self::Create {
+                    uri: value.get("uri")?.as_str()?.to_owned(),
+                    overwrite: option_bool("overwrite"),
+                    ignore_if_exists: option_bool("ignoreIfExists"),
+                }),
+                "rename" => Some(Self::Rename {
+                    old_uri: value.get("oldUri")?.as_str()?.to_owned(),
+                    new_uri: value.get("newUri")?.as_str()?.to_owned(),
+                    overwrite: option_bool("overwrite"),
+                    ignore_if_exists: option_bool("ignoreIfExists"),
+                }),
+                "delete" => Some(Self::Delete {
+                    uri: value.get("uri")?.as_str()?.to_owned(),
+                    recursive: option_bool("recursive"),
+                    ignore_if_not_exists: option_bool("ignoreIfNotExists"),
+                }),
+                _ => None,
+            },
+            Some(_) => None,
+            None => {
                 let document = value.get("textDocument")?;
                 Some(Self::TextDocument {
                     uri: document.get("uri")?.as_str()?.to_owned(),
@@ -1004,7 +1008,9 @@ impl ParameterLabel {
                 if text.is_empty() {
                     return None;
                 }
-                let start = signature_label.find(text.as_str())?;
+                let search_start = signature_label.find('(').map_or(0, |index| index + 1);
+                let rel_start = signature_label[search_start..].find(text.as_str())?;
+                let start = search_start + rel_start;
                 Some(start..start + text.len())
             }
             Self::Offsets(start, end) => {
@@ -1485,6 +1491,12 @@ pub fn write_message(writer: &mut impl Write, message: &Value) -> Result<(), Lsp
     Ok(())
 }
 
+/// Batas ukuran maksimum satu pesan LSP (32 MiB).
+pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
+
+/// Batas maksimum notifikasi yang disimpan di ring buffer [`LspClient`].
+pub const MAX_NOTIFICATIONS: usize = 1024;
+
 /// Membaca satu pesan ber-framing `Content-Length` LSP; `None` pada
 /// akhir aliran yang bersih.
 pub fn read_message(reader: &mut impl BufRead) -> Result<Option<Value>, LspError> {
@@ -1504,17 +1516,28 @@ pub fn read_message(reader: &mut impl BufRead) -> Result<Option<Value>, LspError
         }
         if let Some((name, value)) = line.split_once(':') {
             if name.trim().eq_ignore_ascii_case("content-length") {
-                content_length = Some(value.trim().parse().map_err(|_| {
-                    LspError::Protocol("Content-Length LSP tidak valid".to_owned())
-                })?);
+                if content_length.is_some() {
+                    return Err(LspError::Protocol(
+                        "header Content-Length duplikat".to_owned(),
+                    ));
+                }
+                let parsed: usize = value
+                    .trim()
+                    .parse()
+                    .map_err(|_| LspError::Protocol("Content-Length LSP tidak valid".to_owned()))?;
+                if parsed > MAX_MESSAGE_BYTES {
+                    return Err(LspError::Protocol(format!(
+                        "Content-Length LSP melebihi batas maksimum {MAX_MESSAGE_BYTES} byte"
+                    )));
+                }
+                content_length = Some(parsed);
             }
         }
     }
     let length = content_length
         .ok_or_else(|| LspError::Protocol("header Content-Length hilang".to_owned()))?;
     // Jangan pra-alokasi sebesar Content-Length dari server yang
-    // belum tentu jujur (usize::MAX dulu panik/abort); baca
-    // bertahap dan periksa panjang sebenarnya.
+    // belum tentu jujur; baca bertahap dan periksa panjang sebenarnya.
     let mut body = Vec::new();
     reader.take(length as u64).read_to_end(&mut body)?;
     if body.len() != length {
@@ -1584,6 +1607,34 @@ impl LspTransport for StdioTransport {
 
 impl Drop for StdioTransport {
     fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        let _ = write_message(
+            &mut self.stdin,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": i64::MAX,
+                "method": "shutdown",
+                "params": Value::Null,
+            }),
+        );
+        let _ = write_message(
+            &mut self.stdin,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "exit",
+                "params": Value::Null,
+            }),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        while std::time::Instant::now() < deadline {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(_) => break,
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -1634,7 +1685,7 @@ impl LspTransport for MemoryTransport {
 /// Penangan permintaan `workspace/applyEdit` dari server:
 /// menerima edit yang diminta dan mengembalikan apakah edit
 /// berhasil diterapkan.
-pub type ApplyEditHandler = Box<dyn FnMut(&LspWorkspaceEdit) -> bool>;
+pub type ApplyEditHandler = Box<dyn FnMut(&LspWorkspaceEdit) -> bool + Send>;
 
 /// Klien LSP dasar di atas satu transport.
 pub struct LspClient<T: LspTransport> {
@@ -1668,7 +1719,7 @@ impl<T: LspTransport> LspClient<T> {
     /// `applied: false` beserta alasannya.
     pub fn set_apply_edit_handler(
         &mut self,
-        handler: impl FnMut(&LspWorkspaceEdit) -> bool + 'static,
+        handler: impl FnMut(&LspWorkspaceEdit) -> bool + Send + 'static,
     ) {
         self.apply_edit_handler = Some(Box::new(handler));
     }
@@ -1693,9 +1744,23 @@ impl<T: LspTransport> LspClient<T> {
         &self.diagnostics
     }
 
-    /// Notifikasi server selain diagnostik yang sudah diterima.
+    /// Notifikasi server selain diagnostik yang sudah diterima
+    /// (dibatasi sampai [`MAX_NOTIFICATIONS`] entri terakhir).
     pub fn notifications(&self) -> &[Value] {
         &self.notifications
+    }
+
+    /// Mengambil dan mengosongkan seluruh notifikasi server yang tertunda.
+    pub fn drain_notifications(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.notifications)
+    }
+
+    fn push_notification(&mut self, message: Value) {
+        if self.notifications.len() >= MAX_NOTIFICATIONS {
+            let excess = self.notifications.len() + 1 - MAX_NOTIFICATIONS;
+            self.notifications.drain(0..excess);
+        }
+        self.notifications.push(message);
     }
 
     /// Jabat tangan `initialize` lalu notifikasi `initialized`.
@@ -1714,8 +1779,6 @@ impl<T: LspTransport> LspClient<T> {
                         "applyEdit": true,
                         "workspaceEdit": {
                             "documentChanges": true,
-                            "resourceOperations": ["create", "rename", "delete"],
-                            "failureHandling": "textOnlyTransactional",
                             "changeAnnotationSupport": { "groupsOnLabel": true }
                         },
                         "executeCommand": { "dynamicRegistration": false },
@@ -1802,6 +1865,15 @@ impl<T: LspTransport> LspClient<T> {
         )
     }
 
+    /// Memberi tahu server dokumen disimpan (`textDocument/didSave`).
+    pub fn did_save(&mut self, uri: &str, text: Option<&str>) -> Result<(), LspError> {
+        let mut params = json!({ "textDocument": { "uri": uri } });
+        if let Some(text) = text {
+            params["text"] = json!(text);
+        }
+        self.notify("textDocument/didSave", params)
+    }
+
     /// Memberi tahu server dokumen ditutup.
     pub fn did_close(&mut self, uri: &str) -> Result<(), LspError> {
         self.notify(
@@ -1871,10 +1943,12 @@ impl<T: LspTransport> LspClient<T> {
                 "range": range.to_json()
             }),
         )?;
-        Ok(result
-            .as_array()
-            .map(|items| items.iter().filter_map(LspInlayHint::from_json).collect())
-            .unwrap_or_default())
+        if result.is_null() {
+            return Ok(Vec::new());
+        }
+        parse_array_strict(Some(&result), LspInlayHint::from_json).ok_or_else(|| {
+            LspError::Protocol("balasan textDocument/inlayHint tidak valid".to_owned())
+        })
     }
 
     /// Meminta server melengkapi satu inlay hint
@@ -1951,10 +2025,12 @@ impl<T: LspTransport> LspClient<T> {
                 "context": context
             }),
         )?;
-        Ok(result
-            .as_array()
-            .map(|items| items.iter().filter_map(LspCodeAction::from_json).collect())
-            .unwrap_or_default())
+        if result.is_null() {
+            return Ok(Vec::new());
+        }
+        parse_array_strict(Some(&result), LspCodeAction::from_json).ok_or_else(|| {
+            LspError::Protocol("balasan textDocument/codeAction tidak valid".to_owned())
+        })
     }
 
     /// Meminta server melengkapi satu code action
@@ -2058,19 +2134,20 @@ impl<T: LspTransport> LspClient<T> {
         let Some(method) = message.get("method").and_then(Value::as_str) else {
             return Ok(());
         };
-        let request_id = message.get("id").cloned();
+        // JSON-RPC 2.0: id request yang sah hanya string atau angka, bukan `null`.
+        let request_id = message
+            .get("id")
+            .filter(|id| id.is_string() || id.is_number())
+            .cloned();
         match method {
             "textDocument/publishDiagnostics" => {
                 if let Some(params) = message.get("params") {
                     if let Some(uri) = params.get("uri").and_then(Value::as_str) {
-                        let diagnostics = params
-                            .get("diagnostics")
-                            .and_then(Value::as_array)
-                            .map(|items| {
-                                items.iter().filter_map(LspDiagnostic::from_json).collect()
-                            })
-                            .unwrap_or_default();
-                        self.diagnostics.insert(uri.to_owned(), diagnostics);
+                        if let Some(diagnostics) =
+                            parse_array_strict(params.get("diagnostics"), LspDiagnostic::from_json)
+                        {
+                            self.diagnostics.insert(uri.to_owned(), diagnostics);
+                        }
                     }
                 }
             }
@@ -2116,7 +2193,7 @@ impl<T: LspTransport> LspClient<T> {
                 // Refresh dicatat sebagai notifikasi supaya aplikasi
                 // tahu harus meminta ulang datanya.
                 if method.ends_with("/refresh") {
-                    self.notifications.push(message.clone());
+                    self.push_notification(message.clone());
                 }
                 self.respond(request_id, Value::Null)?;
             }
@@ -2130,7 +2207,7 @@ impl<T: LspTransport> LspClient<T> {
                     }
                 }))?;
             }
-            _ => self.notifications.push(message.clone()),
+            _ => self.push_notification(message.clone()),
         }
         Ok(())
     }
@@ -2922,5 +2999,83 @@ mod tests {
         assert!(read_message(&mut reader).is_err());
         let mut reader = std::io::Cursor::new(b"Content-Length: abc\r\n\r\n{}".to_vec());
         assert!(read_message(&mut reader).is_err());
+        let mut reader = std::io::Cursor::new(
+            format!("Content-Length: {}\r\n\r\n{{}}", MAX_MESSAGE_BYTES + 1).into_bytes(),
+        );
+        assert!(read_message(&mut reader).is_err());
+        let mut reader =
+            std::io::Cursor::new(b"Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}".to_vec());
+        assert!(read_message(&mut reader).is_err());
+    }
+
+    #[test]
+    fn document_change_unknown_kind_dan_signature_param_setelah_kurung() {
+        assert!(LspDocumentChange::from_json(&json!({
+            "kind": "move",
+            "uri": "file:///a.rs"
+        }))
+        .is_none());
+        assert!(LspDocumentChange::from_json(&json!({
+            "kind": 123,
+            "uri": "file:///a.rs"
+        }))
+        .is_none());
+
+        let sig = "fn jumlah(jumlah: u32)";
+        let label = ParameterLabel::Text("jumlah".to_owned());
+        let range = label.byte_range(sig).expect("ditemukan sesudah '('");
+        assert_eq!(range, 10..16);
+        assert_eq!(&sig[range], "jumlah");
+        assert!(LspPosition::from_json(&json!({ "line": u64::MAX, "character": 0 })).is_none());
+    }
+
+    #[test]
+    fn handle_incoming_null_id_diabaikan_dan_drain_notifications() {
+        let (client_transport, mut server_transport) = MemoryTransport::pair();
+        let mut client = LspClient::new(client_transport);
+        // Request dengan `"id": null` tidak boleh dijawab sebagai request valid.
+        server_transport
+            .send(&json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "method": "workspace/configuration",
+                "params": { "items": [{}] }
+            }))
+            .unwrap();
+        // Notifikasi biasa dicatat lalu bisa dikosongkan lewat drain_notifications.
+        server_transport
+            .send(&json!({
+                "jsonrpc": "2.0",
+                "method": "window/logMessage",
+                "params": { "type": 3, "message": "halo" }
+            }))
+            .unwrap();
+        drop(server_transport);
+        let handled = client.poll_notifications().unwrap();
+        assert_eq!(handled, 2);
+        let drained = client.drain_notifications();
+        assert_eq!(drained.len(), 2);
+        assert!(client.notifications().is_empty());
+    }
+
+    #[test]
+    fn notifications_ring_buffer_terbatas() {
+        let (client_transport, server_transport) = MemoryTransport::pair();
+        let mut client = LspClient::new(client_transport);
+        for i in 0..(MAX_NOTIFICATIONS + 25) {
+            client
+                .handle_incoming(&json!({
+                    "jsonrpc": "2.0",
+                    "method": "window/logMessage",
+                    "params": { "seq": i }
+                }))
+                .unwrap();
+        }
+        assert_eq!(client.notifications().len(), MAX_NOTIFICATIONS);
+        assert_eq!(
+            client.notifications().first().unwrap()["params"]["seq"],
+            json!(25)
+        );
+        drop(server_transport);
     }
 }

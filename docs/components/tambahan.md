@@ -131,7 +131,7 @@ assert!(!simpan.open);
 ```
 
 **Kustomisasi & API:**
-- `MenuAction::new(...)`, `.disabled()`, `.with_icon(...)`.
+- `MenuAction::new(...)`, `MenuAction::with_icon(icon, label)`, `.disabled()`.
 - `open_menu()`, `close_menu()`, `toggle_open()`,
   `select_action(idx)`, `handle_key(Key)` (panah, Enter, Escape).
 - Field `tone`, `disabled`, `focused`.

@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use crate::capture::CaptureName;
-use crate::definition::{LanguageDefinition, RuleEnd, TokenRule};
+use crate::definition::{LanguageConfig, LanguageDefinition, RuleEnd, TokenRule};
 use crate::HighlightSpan;
 
 pub(crate) fn is_ident_start(ch: char) -> bool {
@@ -24,10 +24,6 @@ fn ident_end(text: &str, start: usize) -> usize {
         }
     }
     end
-}
-
-fn line_start(text: &str, offset: usize) -> usize {
-    text[..offset].rfind('\n').map_or(0, |index| index + 1)
 }
 
 fn previous_non_space(text: &str, offset: usize) -> Option<char> {
@@ -65,12 +61,21 @@ fn scan_triple_quoted(text: &str, start: usize, quote: char) -> usize {
         .map_or(text.len(), |offset| body + offset + closing.len())
 }
 
+fn is_triple_quote(rest: &str, quote: char) -> bool {
+    let mut chars = rest.chars();
+    chars.next() == Some(quote) && chars.next() == Some(quote) && chars.next() == Some(quote)
+}
+
 fn scan_raw_string(text: &str, start: usize) -> Option<usize> {
     let rest = &text[start..];
-    let prefix_len = if rest.starts_with("br") { 2 } else { 1 };
+    let prefix_len = if rest.starts_with("br") || rest.starts_with("cr") {
+        2
+    } else {
+        1
+    };
     let hashes = rest[prefix_len..]
-        .chars()
-        .take_while(|ch| *ch == '#')
+        .bytes()
+        .take_while(|b| *b == b'#')
         .count();
     if !rest[prefix_len + hashes..].starts_with('"') {
         return None;
@@ -84,7 +89,63 @@ fn scan_raw_string(text: &str, start: usize) -> Option<usize> {
     )
 }
 
+fn is_python_string_prefix(prefix: &str) -> bool {
+    match prefix.len() {
+        1 => matches!(
+            prefix.as_bytes()[0].to_ascii_lowercase(),
+            b'b' | b'f' | b'r' | b'u'
+        ),
+        2 => matches!(
+            (
+                prefix.as_bytes()[0].to_ascii_lowercase(),
+                prefix.as_bytes()[1].to_ascii_lowercase(),
+            ),
+            (b'r', b'b') | (b'b', b'r') | (b'r', b'f') | (b'f', b'r')
+        ),
+        _ => false,
+    }
+}
+
+fn match_prefixed_string(rest: &str, config: &LanguageConfig) -> Option<(usize, char)> {
+    let bytes = rest.as_bytes();
+    for prefix_len in [2_usize, 1_usize] {
+        if bytes.len() <= prefix_len {
+            continue;
+        }
+        let quote_byte = bytes[prefix_len];
+        if quote_byte != b'"' && quote_byte != b'\'' {
+            continue;
+        }
+        let prefix = &rest[..prefix_len];
+        if !prefix.is_ascii() {
+            continue;
+        }
+        let quote = quote_byte as char;
+        let is_rust_prefix = config.raw_strings
+            && matches!(prefix, "b" | "c")
+            && (quote == '"' || (prefix == "b" && quote == '\''));
+        let is_other_prefix = !config.raw_strings
+            && config.string_quotes.contains(&quote)
+            && is_python_string_prefix(prefix);
+        if is_rust_prefix || is_other_prefix {
+            return Some((prefix_len, quote));
+        }
+    }
+    None
+}
+
+fn is_screaming_snake_case(word: &str) -> bool {
+    word.contains('_')
+        && word.chars().any(char::is_uppercase)
+        && word
+            .chars()
+            .all(|ch| ch.is_uppercase() || ch.is_ascii_digit() || ch == '_')
+}
+
 fn scan_block_comment(text: &str, start: usize, open: &str, close: &str, nested: bool) -> usize {
+    if open.is_empty() || close.is_empty() {
+        return start;
+    }
     let mut depth = 0_usize;
     let mut cursor = start;
     while cursor < text.len() {
@@ -124,11 +185,11 @@ fn scan_balanced(text: &str, start: usize, open: char, close: char) -> usize {
     text.len()
 }
 
-fn push(spans: &mut Vec<HighlightSpan>, range: Range<usize>, capture: &str) {
+fn push(spans: &mut Vec<HighlightSpan>, range: Range<usize>, capture: &'static str) {
     if range.start < range.end {
         spans.push(HighlightSpan::with_capture(
             range,
-            CaptureName::new(capture),
+            CaptureName::from_static(capture),
         ));
     }
 }
@@ -142,13 +203,10 @@ fn custom_rule_match(rule: &TokenRule, text: &str, start: usize) -> Option<usize
                 return None;
             }
             let end = ident_end(text, start);
-            words
-                .iter()
-                .any(|word| word == &text[start..end])
-                .then_some(end)
+            (end > start && words.iter().any(|word| word == &text[start..end])).then_some(end)
         }
         TokenRule::Prefix { prefix, until, .. } => {
-            if !rest.starts_with(prefix.as_str()) {
+            if prefix.is_empty() || !rest.starts_with(prefix.as_str()) {
                 return None;
             }
             let body = start + prefix.len();
@@ -159,22 +217,21 @@ fn custom_rule_match(rule: &TokenRule, text: &str, start: usize) -> Option<usize
                     .map_or(text.len(), |offset| body + offset),
                 RuleEnd::WordEnd => ident_end(text, body),
             };
-            Some(end)
+            (end > start).then_some(end)
         }
         TokenRule::Delimited {
             start: open,
             end: close,
             ..
         } => {
-            if !rest.starts_with(open.as_str()) {
+            if open.is_empty() || close.is_empty() || !rest.starts_with(open.as_str()) {
                 return None;
             }
             let body = start + open.len();
-            Some(
-                text[body..]
-                    .find(close.as_str())
-                    .map_or(text.len(), |offset| body + offset + close.len()),
-            )
+            let end = text[body..]
+                .find(close.as_str())
+                .map_or(text.len(), |offset| body + offset + close.len());
+            (end > start).then_some(end)
         }
         TokenRule::Matcher { matcher, .. } => matcher(rest)
             .filter(|len| *len > 0 && start + len <= text.len() && rest.is_char_boundary(*len))
@@ -201,7 +258,9 @@ fn tokenize_interpolated(
             push(spans, segment..index, CaptureName::STRING);
             let inner_start = index + 2;
             let inner_end = scan_balanced(text, index + 1, '{', '}');
-            let inner_close = inner_end.saturating_sub(1);
+            let has_close =
+                inner_end > inner_start && text.as_bytes().get(inner_end - 1) == Some(&b'}');
+            let inner_close = if has_close { inner_end - 1 } else { inner_end };
             push(spans, index..inner_start, CaptureName::PUNCTUATION);
             if inner_close > inner_start {
                 let mut inner = tokenize(definition, &text[inner_start..inner_close]);
@@ -211,7 +270,9 @@ fn tokenize_interpolated(
                 }
                 spans.extend(inner);
             }
-            push(spans, inner_close..inner_end, CaptureName::PUNCTUATION);
+            if has_close {
+                push(spans, inner_close..inner_end, CaptureName::PUNCTUATION);
+            }
             segment = inner_end;
             index = inner_end;
         } else if ch == quote {
@@ -229,12 +290,7 @@ fn tokenize_interpolated(
     text.len()
 }
 
-fn tokenize_markup_tag(
-    definition: &LanguageDefinition,
-    text: &str,
-    start: usize,
-    spans: &mut Vec<HighlightSpan>,
-) -> Option<usize> {
+fn tokenize_markup_tag(text: &str, start: usize, spans: &mut Vec<HighlightSpan>) -> Option<usize> {
     let rest = &text[start..];
     let mut cursor = start + 1;
     if text[cursor..].starts_with('/') {
@@ -252,7 +308,6 @@ fn tokenize_markup_tag(
     }
     push(spans, start..name_start, CaptureName::PUNCTUATION);
     push(spans, name_start..cursor, CaptureName::TAG);
-    let _ = definition;
     while cursor < text.len() {
         let ch = text[cursor..].chars().next().unwrap_or('\0');
         if ch == '>' {
@@ -329,12 +384,20 @@ pub(crate) fn tokenize(definition: &LanguageDefinition, text: &str) -> Vec<Highl
     let config = definition.config();
     let mut spans = Vec::new();
     let mut index = 0;
+    let mut prev_index = 0;
+    let mut at_line_indent = true;
     while index < text.len() {
+        if index > prev_index {
+            let consumed = &text[prev_index..index];
+            if let Some(nl) = consumed.rfind('\n') {
+                at_line_indent = consumed[nl + 1..].bytes().all(|b| b == b' ' || b == b'\t');
+            } else if at_line_indent {
+                at_line_indent = consumed.bytes().all(|b| b == b' ' || b == b'\t');
+            }
+            prev_index = index;
+        }
         let rest = &text[index..];
         let ch = rest.chars().next().unwrap_or('\0');
-        let at_line_indent = text[line_start(text, index)..index]
-            .chars()
-            .all(|c| c == ' ' || c == '\t');
         if ch.is_whitespace() {
             index += ch.len_utf8();
             continue;
@@ -342,36 +405,42 @@ pub(crate) fn tokenize(definition: &LanguageDefinition, text: &str) -> Vec<Highl
         let mut matched_custom = false;
         for rule in definition.rules() {
             if let Some(end) = custom_rule_match(rule, text, index) {
-                spans.push(HighlightSpan::with_capture(
-                    index..end,
-                    rule.capture().clone(),
-                ));
-                index = end;
-                matched_custom = true;
-                break;
+                if end > index && end <= text.len() && text.is_char_boundary(end) {
+                    spans.push(HighlightSpan::with_capture(
+                        index..end,
+                        rule.capture().clone(),
+                    ));
+                    index = end;
+                    matched_custom = true;
+                    break;
+                }
             }
         }
         if matched_custom {
             continue;
         }
-        if let Some(comment) = config
+        if config
             .line_comments
             .iter()
-            .filter(|prefix| rest.starts_with(prefix.as_str()))
-            .max_by_key(|prefix| prefix.len())
+            .any(|prefix| !prefix.is_empty() && rest.starts_with(prefix.as_str()))
         {
-            let _ = comment;
             let end = rest.find('\n').map_or(text.len(), |offset| index + offset);
-            push(&mut spans, index..end, CaptureName::COMMENT);
-            index = end;
-            continue;
+            if end > index {
+                push(&mut spans, index..end, CaptureName::COMMENT);
+                index = end;
+                continue;
+            }
         }
-        if let Some(block) = config
-            .block_comments
-            .iter()
-            .find(|block| rest.starts_with(block.start.as_str()))
-        {
+        if let Some(block) = config.block_comments.iter().find(|block| {
+            !block.start.is_empty()
+                && !block.end.is_empty()
+                && rest.starts_with(block.start.as_str())
+        }) {
             let end = scan_block_comment(text, index, &block.start, &block.end, block.nested);
+            if end <= index {
+                index += ch.len_utf8();
+                continue;
+            }
             push(&mut spans, index..end, CaptureName::COMMENT);
             index = end;
             continue;
@@ -396,13 +465,20 @@ pub(crate) fn tokenize(definition: &LanguageDefinition, text: &str) -> Vec<Highl
         if let Some(prefix) = config
             .attribute_prefixes
             .iter()
-            .find(|prefix| rest.starts_with(prefix.as_str()))
+            .filter(|prefix| !prefix.is_empty() && rest.starts_with(prefix.as_str()))
+            .max_by_key(|prefix| prefix.len())
         {
-            let open_at = index + prefix.len() - 1;
-            let end = scan_balanced(text, open_at, '[', ']');
-            push(&mut spans, index..end, CaptureName::ATTRIBUTE);
-            index = end;
-            continue;
+            let end = if prefix.ends_with('[') {
+                let open_at = index + prefix.len() - 1;
+                scan_balanced(text, open_at, '[', ']')
+            } else {
+                index + prefix.len()
+            };
+            if end > index {
+                push(&mut spans, index..end, CaptureName::ATTRIBUTE);
+                index = end;
+                continue;
+            }
         }
         if config.markdown_inline {
             if let Some(end) = tokenize_markdown_inline(text, index, &mut spans) {
@@ -411,7 +487,7 @@ pub(crate) fn tokenize(definition: &LanguageDefinition, text: &str) -> Vec<Highl
             }
         }
         if config.markup_tags && ch == '<' {
-            if let Some(end) = tokenize_markup_tag(definition, text, index, &mut spans) {
+            if let Some(end) = tokenize_markup_tag(text, index, &mut spans) {
                 index = end;
                 continue;
             }
@@ -438,7 +514,9 @@ pub(crate) fn tokenize(definition: &LanguageDefinition, text: &str) -> Vec<Highl
             && (rest.starts_with("r\"")
                 || rest.starts_with("r#")
                 || rest.starts_with("br\"")
-                || rest.starts_with("br#"))
+                || rest.starts_with("br#")
+                || rest.starts_with("cr\"")
+                || rest.starts_with("cr#"))
         {
             if let Some(end) = scan_raw_string(text, index) {
                 push(&mut spans, index..end, CaptureName::STRING);
@@ -451,9 +529,7 @@ pub(crate) fn tokenize(definition: &LanguageDefinition, text: &str) -> Vec<Highl
             continue;
         }
         if config.string_quotes.contains(&ch) {
-            let triple = config.triple_quoted_strings
-                && rest.chars().take(3).all(|c| c == ch)
-                && rest.chars().count() >= 3;
+            let triple = config.triple_quoted_strings && is_triple_quote(rest, ch);
             if triple {
                 let end = scan_triple_quoted(text, index, ch);
                 push(&mut spans, index..end, CaptureName::STRING);
@@ -517,11 +593,14 @@ pub(crate) fn tokenize(definition: &LanguageDefinition, text: &str) -> Vec<Highl
             continue;
         }
         if is_ident_start(ch) {
-            if (rest.starts_with("b\"") || rest.starts_with("f\"") || rest.starts_with("r\""))
-                && config.string_quotes.contains(&'"')
-                && !config.raw_strings
-            {
-                let end = scan_quoted(text, index + 1, '"');
+            if let Some((prefix_len, quote)) = match_prefixed_string(rest, config) {
+                let quote_start = index + prefix_len;
+                let quote_rest = &text[quote_start..];
+                let end = if config.triple_quoted_strings && is_triple_quote(quote_rest, quote) {
+                    scan_triple_quoted(text, quote_start, quote)
+                } else {
+                    scan_quoted(text, quote_start, quote)
+                };
                 push(&mut spans, index..end, CaptureName::STRING);
                 index = end;
                 continue;
@@ -549,6 +628,8 @@ pub(crate) fn tokenize(definition: &LanguageDefinition, text: &str) -> Vec<Highl
                 && before != Some(':')
             {
                 CaptureName::PROPERTY
+            } else if is_screaming_snake_case(word) {
+                CaptureName::CONSTANT
             } else if word.chars().next().is_some_and(char::is_uppercase) {
                 CaptureName::TYPE
             } else if after == Some('(') || after == Some('!') {
@@ -559,6 +640,30 @@ pub(crate) fn tokenize(definition: &LanguageDefinition, text: &str) -> Vec<Highl
             push(&mut spans, index..end, capture);
             index = end;
             continue;
+        }
+        if config
+            .constants
+            .iter()
+            .any(|constant| constant.len() == ch.len_utf8() && constant.starts_with(ch))
+        {
+            let prev_is_delim = index == 0
+                || text[..index]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|prev| prev.is_whitespace() || ":[,{".contains(prev));
+            let next_is_delim = rest[ch.len_utf8()..]
+                .chars()
+                .next()
+                .is_none_or(|next| next.is_whitespace() || ",]}".contains(next));
+            if prev_is_delim && next_is_delim {
+                push(
+                    &mut spans,
+                    index..index + ch.len_utf8(),
+                    CaptureName::CONSTANT,
+                );
+                index += ch.len_utf8();
+                continue;
+            }
         }
         if "(){}[];,.".contains(ch) {
             push(
@@ -574,10 +679,9 @@ pub(crate) fn tokenize(definition: &LanguageDefinition, text: &str) -> Vec<Highl
             while end < text.len() {
                 let next = text[end..].chars().next().unwrap_or('\0');
                 if config.operators.contains(next)
-                    && !config
-                        .line_comments
-                        .iter()
-                        .any(|prefix| text[end..].starts_with(prefix.as_str()))
+                    && !config.line_comments.iter().any(|prefix| {
+                        !prefix.is_empty() && text[end..].starts_with(prefix.as_str())
+                    })
                 {
                     end += next.len_utf8();
                 } else {

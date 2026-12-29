@@ -514,6 +514,26 @@ impl StateColors {
             ComponentState::Focused => self.focused,
         }
     }
+
+    fn resolve_state(&self, state: ComponentState) -> ComponentColors {
+        let specific = self.for_state(state);
+        ComponentColors {
+            background: specific.background.or(self.enabled.background),
+            foreground: specific.foreground.or(self.enabled.foreground),
+            border: specific.border.or(self.enabled.border),
+        }
+    }
+
+    fn has_interactive_overrides(&self) -> bool {
+        let any = |colors: ComponentColors| {
+            colors.background.is_some() || colors.foreground.is_some() || colors.border.is_some()
+        };
+        any(self.hover)
+            || any(self.pressed)
+            || any(self.focused)
+            || any(self.selected)
+            || any(self.disabled)
+    }
 }
 
 /// Override gaya per-instance. Semua field opsional; yang kosong
@@ -1022,6 +1042,24 @@ impl RenderStyleContext {
             .map(|color| apply_alpha(color, self.alpha))
     }
 
+    /// Warna latar satu keadaan (setelah alpha), jatuh ke enabled.
+    pub fn background_for(&self, state: ComponentState) -> Option<Color> {
+        self.foregrounds
+            .for_state(state)
+            .background
+            .or(self.foregrounds.enabled.background)
+            .map(|color| apply_alpha(color, self.alpha))
+    }
+
+    /// Override border satu keadaan (`Some(None)` berarti tanpa border).
+    pub fn border_for(&self, state: ComponentState) -> Option<Option<Color>> {
+        self.foregrounds
+            .for_state(state)
+            .border
+            .or(self.foregrounds.enabled.border)
+            .map(|border| border.map(|color| apply_alpha(color, self.alpha)))
+    }
+
     /// Ukuran font dasar tujuan override, bila diisi.
     pub fn font_size(&self) -> Option<f32> {
         self.font_size
@@ -1116,11 +1154,14 @@ fn merge_colors(outer: ComponentColors, inner: ComponentColors) -> ComponentColo
     }
 }
 
+// Sudah memakai `const { RefCell::new(Vec::new()) }`; atribut berada di dalam
+// `thread_local!` agar Clippy rustc 1.100.1 tidak memicu false positive.
 thread_local! {
     /// Tumpukan konteks render thread ini. Hanya dibaca/ditulis
     /// sebentar saat view dibangun (sinkron, satu thread), tidak
     /// pernah ditahan melewati pemanggilan komponen, jadi tidak ada
     /// keadaan yang bocor antar frame atau antar komponen sejajar.
+    #[allow(clippy::missing_const_for_thread_local)]
     static RENDER_CONTEXTS: RefCell<Vec<RenderStyleContext>> =
         const { RefCell::new(Vec::new()) };
 }
@@ -1352,6 +1393,12 @@ pub trait ComponentView {
         None
     }
 
+    /// Keadaan awal komponen untuk pemilihan warna wadah
+    /// (mis. disabled/selected) pada [`Styled::view`].
+    fn view_state(&self) -> ComponentState {
+        ComponentState::Enabled
+    }
+
     /// Gambar komponen dengan konteks gaya terpasang, sehingga
     /// helper teks di dalamnya membaca override warna/ukuran/alpha.
     /// API lama [`ComponentView::view`] tetap jalan tanpa konteks.
@@ -1486,36 +1533,129 @@ impl ComponentView for EditorChrome {
 /// isi di dalamnya, tetapi gambar akhir ditransformasikan dari
 /// pivot dan posisi kursor dipetakan balik agar hover/klik mengikuti
 /// gambar yang terlihat, seperti `graphicsLayer` di Compose.
-/// Overlay isi diteruskan apa adanya (tidak ikut ter-scale).
+/// Overlay isi ikut ditransformasikan dan kursornya dipetakan balik
+/// terhadap pivot serta translasi yang sama.
 struct Scaled<'a> {
     content: Element<'a, ComponentEvent>,
     scale: Scale,
+}
+
+fn scale_transformation(pivot: Point, factor: f32) -> Transformation {
+    Transformation::translate(pivot.x, pivot.y)
+        * Transformation::scale(factor)
+        * Transformation::translate(-pivot.x, -pivot.y)
+}
+
+fn inverse_scale_cursor(cursor: mouse::Cursor, pivot: Point, factor: f32) -> mouse::Cursor {
+    if factor == 0.0 {
+        return mouse::Cursor::Unavailable;
+    }
+    if factor == 1.0 {
+        return cursor;
+    }
+    let map = |point: Point| {
+        Point::new(
+            pivot.x + (point.x - pivot.x) / factor,
+            pivot.y + (point.y - pivot.y) / factor,
+        )
+    };
+    match cursor {
+        mouse::Cursor::Available(point) => mouse::Cursor::Available(map(point)),
+        mouse::Cursor::Levitating(point) => mouse::Cursor::Levitating(map(point)),
+        mouse::Cursor::Unavailable => mouse::Cursor::Unavailable,
+    }
+}
+
+struct ScaledOverlay<'a> {
+    inner: overlay::Element<'a, ComponentEvent, iced::Theme, iced::Renderer>,
+    pivot: Point,
+    factor: f32,
+}
+
+impl overlay::Overlay<ComponentEvent, iced::Theme, iced::Renderer> for ScaledOverlay<'_> {
+    fn layout(&mut self, renderer: &iced::Renderer, bounds: Size) -> layout::Node {
+        self.inner.as_overlay_mut().layout(renderer, bounds)
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+    ) {
+        let cursor = inverse_scale_cursor(cursor, self.pivot, self.factor);
+        let transformation = scale_transformation(self.pivot, self.factor);
+        renderer.with_transformation(transformation, |renderer| {
+            self.inner
+                .as_overlay()
+                .draw(renderer, theme, style, layout, cursor);
+        });
+    }
+
+    fn operate(
+        &mut self,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.inner
+            .as_overlay_mut()
+            .operate(layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, ComponentEvent>,
+    ) {
+        let cursor = inverse_scale_cursor(cursor, self.pivot, self.factor);
+        self.inner
+            .as_overlay_mut()
+            .update(event, layout, cursor, renderer, clipboard, shell);
+    }
+
+    fn mouse_interaction(
+        &self,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        let cursor = inverse_scale_cursor(cursor, self.pivot, self.factor);
+        self.inner
+            .as_overlay()
+            .mouse_interaction(layout, cursor, renderer)
+    }
+
+    fn overlay<'a>(
+        &'a mut self,
+        layout: Layout<'a>,
+        renderer: &iced::Renderer,
+    ) -> Option<overlay::Element<'a, ComponentEvent, iced::Theme, iced::Renderer>> {
+        let inner = self.inner.as_overlay_mut().overlay(layout, renderer)?;
+        Some(overlay::Element::new(Box::new(ScaledOverlay {
+            inner,
+            pivot: self.pivot,
+            factor: self.factor,
+        })))
+    }
+
+    fn index(&self) -> f32 {
+        self.inner.as_overlay().index()
+    }
 }
 
 impl Scaled<'_> {
     /// Petakan posisi kursor dari ruang visual ke ruang layout.
     fn map_cursor(&self, layout: Layout<'_>, cursor: mouse::Cursor) -> mouse::Cursor {
         let factor = self.scale.render_factor();
-        if factor == 0.0 {
-            // Isi ter-scale nol tidak terlihat; jangan biarkan
-            // seluruh layout-nya tetap bisa di-hover/diklik.
-            return mouse::Cursor::Unavailable;
-        }
-        if factor == 1.0 {
-            return cursor;
-        }
         let pivot = self.scale.pivot(layout.bounds());
-        let map = |point: Point| {
-            Point::new(
-                pivot.x + (point.x - pivot.x) / factor,
-                pivot.y + (point.y - pivot.y) / factor,
-            )
-        };
-        match cursor {
-            mouse::Cursor::Available(point) => mouse::Cursor::Available(map(point)),
-            mouse::Cursor::Levitating(point) => mouse::Cursor::Levitating(map(point)),
-            mouse::Cursor::Unavailable => mouse::Cursor::Unavailable,
-        }
+        inverse_scale_cursor(cursor, pivot, factor)
     }
 }
 
@@ -1624,9 +1764,251 @@ impl Widget<ComponentEvent, iced::Theme, iced::Renderer> for Scaled<'_> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, ComponentEvent, iced::Theme, iced::Renderer>> {
+        let factor = self.scale.render_factor();
+        if factor == 0.0 {
+            return None;
+        }
+        let bounds = layout.bounds();
+        let pivot = self.scale.pivot(bounds) + translation;
+        let inner =
+            self.content
+                .as_widget_mut()
+                .overlay(tree, layout, renderer, viewport, translation)?;
+        if factor == 1.0 {
+            return Some(inner);
+        }
+        Some(overlay::Element::new(Box::new(ScaledOverlay {
+            inner,
+            pivot,
+            factor,
+        })))
+    }
+}
+
+/// Wadah permukaan yang menerapkan override warna per-keadaan
+/// (`enabled`, `hover`, `pressed`, `focused`, `selected`, `disabled`)
+/// termasuk `border`/`no_border` secara langsung saat interaksi.
+struct StyledSurface<'a> {
+    content: Element<'a, ComponentEvent>,
+    colors: StateColors,
+    base_state: ComponentState,
+    alpha: f32,
+    radius: iced::border::Radius,
+    elevation: f32,
+}
+
+#[derive(Default)]
+struct StyledSurfaceState {
+    hovered: bool,
+    pressed: bool,
+    focused: bool,
+}
+
+impl StyledSurface<'_> {
+    fn effective_state(&self, state: &StyledSurfaceState) -> ComponentState {
+        if self.base_state == ComponentState::Disabled {
+            ComponentState::Disabled
+        } else if state.pressed {
+            ComponentState::Pressed
+        } else if state.hovered {
+            ComponentState::Hover
+        } else if state.focused {
+            ComponentState::Focused
+        } else {
+            self.base_state
+        }
+    }
+}
+
+impl Widget<ComponentEvent, iced::Theme, iced::Renderer> for StyledSurface<'_> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<StyledSurfaceState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(StyledSurfaceState::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
         self.content
             .as_widget_mut()
-            .overlay(tree, layout, renderer, viewport, translation)
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, ComponentEvent>,
+        viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_mut::<StyledSurfaceState>();
+        let prev = (state.hovered, state.pressed, state.focused);
+        let over = cursor.is_over(layout.bounds());
+        match event {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                state.hovered = over;
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                state.hovered = false;
+                state.pressed = false;
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                state.pressed = over;
+                state.focused = over;
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                state.pressed = false;
+            }
+            _ => {}
+        }
+        if (state.hovered, state.pressed, state.focused) != prev {
+            shell.request_redraw();
+        }
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_ref::<StyledSurfaceState>();
+        let resolved = self.colors.resolve_state(self.effective_state(state));
+        let background = resolved
+            .background
+            .map(|color| iced_color(apply_alpha(color, self.alpha)));
+        let border_color = resolved
+            .border
+            .and_then(|border| border)
+            .map(|color| iced_color(apply_alpha(color, self.alpha)));
+        let shadow = if self.elevation > 0.0 {
+            Shadow {
+                color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+                offset: Vector::new(0.0, self.elevation),
+                blur_radius: self.elevation * 2.0,
+            }
+        } else {
+            Shadow::default()
+        };
+        if background.is_some() || border_color.is_some() || self.elevation > 0.0 {
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: layout.bounds(),
+                    border: Border {
+                        color: border_color.unwrap_or(iced::Color::TRANSPARENT),
+                        width: if border_color.is_some() { 1.0 } else { 0.0 },
+                        radius: self.radius,
+                    },
+                    shadow,
+                    snap: false,
+                },
+                background.map_or(
+                    Background::Color(iced::Color::TRANSPARENT),
+                    Background::Color,
+                ),
+            );
+        }
+        let child_style = match resolved.foreground {
+            Some(color) => renderer::Style {
+                text_color: iced_color(apply_alpha(color, self.alpha)),
+            },
+            None => *style,
+        };
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            &child_style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, ComponentEvent, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
     }
 }
 
@@ -1672,7 +2054,8 @@ impl<T: ComponentView> Styled<T> {
         };
         let inner = self.component.view_with_style(theme, context);
         let style = &self.style;
-        let colors = style.colors.enabled;
+        let base_state = self.component.view_state();
+        let colors = style.colors.resolve_state(base_state);
         let alpha = sanitize_alpha(style.alpha.unwrap_or(1.0));
         // Geometri override dalam dp: kalikan density yang berlaku
         // (override per-komponen atau tema), sama seperti
@@ -1695,30 +2078,41 @@ impl<T: ComponentView> Styled<T> {
             sanitize_geometry(shape.bottom_right),
             sanitize_geometry(shape.bottom_left),
         );
+        let radius = iced::border::Radius {
+            top_left: shape.top_left,
+            top_right: shape.top_right,
+            bottom_right: shape.bottom_right,
+            bottom_left: shape.bottom_left,
+        };
         let elevation = density.dp(sanitize_geometry(style.elevation.unwrap_or(0.0)));
-        let mut element = container(inner).style(move |_| container::Style {
-            text_color: foreground.map(iced_color),
-            background: background.map(|color| Background::Color(iced_color(color))),
-            border: Border {
-                color: border_color.map_or(iced::Color::TRANSPARENT, iced_color),
-                width: if border_color.is_some() { 1.0 } else { 0.0 },
-                radius: iced::border::Radius {
-                    top_left: shape.top_left,
-                    top_right: shape.top_right,
-                    bottom_right: shape.bottom_right,
-                    bottom_left: shape.bottom_left,
-                },
-            },
-            shadow: if elevation > 0.0 {
-                Shadow {
-                    color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.35),
-                    offset: Vector::new(0.0, elevation),
-                    blur_radius: elevation * 2.0,
+        let interactive_surface = style.colors.has_interactive_overrides();
+        let mut element = container(inner).style(move |_| {
+            if interactive_surface {
+                container::Style {
+                    text_color: foreground.map(iced_color),
+                    ..container::Style::default()
                 }
             } else {
-                Shadow::default()
-            },
-            snap: false,
+                container::Style {
+                    text_color: foreground.map(iced_color),
+                    background: background.map(|color| Background::Color(iced_color(color))),
+                    border: Border {
+                        color: border_color.map_or(iced::Color::TRANSPARENT, iced_color),
+                        width: if border_color.is_some() { 1.0 } else { 0.0 },
+                        radius,
+                    },
+                    shadow: if elevation > 0.0 {
+                        Shadow {
+                            color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+                            offset: Vector::new(0.0, elevation),
+                            blur_radius: elevation * 2.0,
+                        }
+                    } else {
+                        Shadow::default()
+                    },
+                    snap: false,
+                }
+            }
         });
         if let Some(padding) = style.padding {
             element = element.padding(iced::Padding {
@@ -1734,7 +2128,17 @@ impl<T: ComponentView> Styled<T> {
         if let Some(height) = style.height.filter(|value| value.is_finite()) {
             element = element.height(Length::Fixed(density.dp(height.max(0.0))));
         }
-        let element: Element<'_, ComponentEvent> = element.into();
+        let mut element: Element<'_, ComponentEvent> = element.into();
+        if interactive_surface {
+            element = Element::new(StyledSurface {
+                content: element,
+                colors: style.colors,
+                base_state,
+                alpha,
+                radius,
+                elevation,
+            });
+        }
         if style.scale.is_identity() {
             element
         } else {

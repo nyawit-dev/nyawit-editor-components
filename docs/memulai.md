@@ -29,12 +29,14 @@ nyawit-editor = "0.3"
 ## Contoh Pertama
 
 ```rust
-use nyawit_components::{Button, Size, Tone};
+use nyawit_components::{Button, ButtonVariant, Size, Tone};
 use nyawit_editor::{Action, EditorState, Language, Theme};
 
 fn main() {
     let simpan = Button {
         label: "Simpan".into(),
+        variant: ButtonVariant::Filled,
+        leading_icon: None,
         tone: Tone::Accent,
         size: Size::Large,
         disabled: false,

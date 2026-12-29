@@ -33,6 +33,8 @@
 
 use std::ops::Range;
 
+use unicode_width::UnicodeWidthChar;
+
 /// Mode soft-wrap editor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SoftWrap {
@@ -69,14 +71,28 @@ impl SoftWrap {
     }
 }
 
+/// Lebar sel default untuk karakter tab.
+pub const DEFAULT_TAB_SIZE: usize = 4;
+
 /// Sel visual satu karakter: tab selalu 4 sel seperti panel lama,
-/// karakter lebar (CJK, emoji) 2 sel, sisanya 1 sel.
+/// karakter lebar (CJK, emoji) 2 sel, tanda gabung/kontrol 0 sel,
+/// sisanya 1 sel.
 pub fn char_cells(ch: char) -> usize {
-    match ch {
-        '\t' => 4,
-        ch if is_zero_width(ch) => 0,
-        ch if is_wide(ch) => 2,
-        _ => 1,
+    if ch == '\t' {
+        DEFAULT_TAB_SIZE
+    } else {
+        UnicodeWidthChar::width(ch).unwrap_or(0)
+    }
+}
+
+/// Lebar sel satu karakter pada kolom tampilan `column` dengan ukuran
+/// tab `tab_size` (tab berhenti di kelipatan `tab_size` berikutnya).
+pub fn char_cells_at(ch: char, column: usize, tab_size: usize) -> usize {
+    if ch == '\t' {
+        let size = tab_size.max(1);
+        size - (column % size)
+    } else {
+        UnicodeWidthChar::width(ch).unwrap_or(0)
     }
 }
 
@@ -85,83 +101,52 @@ pub fn char_cells(ch: char) -> usize {
 /// kontrol. Tanpa ini, teks seperti "e\u{301}" atau emoji berurutan
 /// ZWJ menggeser kolom kursor/seleksi dari glif yang digambar.
 pub fn is_zero_width(ch: char) -> bool {
-    matches!(ch as u32,
-        0x00..=0x1F
-        | 0x7F..=0x9F
-        | 0x0300..=0x036F
-        | 0x0483..=0x0489
-        | 0x0591..=0x05BD
-        | 0x0610..=0x061A
-        | 0x064B..=0x065F
-        | 0x0670
-        | 0x06D6..=0x06DC
-        | 0x0E31
-        | 0x0E34..=0x0E3A
-        | 0x0E47..=0x0E4E
-        | 0x1AB0..=0x1AFF
-        | 0x1DC0..=0x1DFF
-        | 0x200B..=0x200F
-        | 0x202A..=0x202E
-        | 0x2060..=0x2064
-        | 0x20D0..=0x20FF
-        | 0x3099..=0x309A
-        | 0xFE00..=0xFE0F
-        | 0xFE20..=0xFE2F
-        | 0xFEFF
-        | 0xFFF9..=0xFFFB
-        | 0x101FD
-        | 0x102E0
-        | 0x10376..=0x1037A
-        | 0x10A01..=0x10A0F
-        | 0x1BCA0..=0x1BCAF
-        | 0x1D165..=0x1D169
-        | 0x1D16D..=0x1D172
-        | 0x1D17B..=0x1D182
-        | 0x1D185..=0x1D18B
-        | 0x1D1AA..=0x1D1AD
-        | 0x1D242..=0x1D244
-        | 0xE0020..=0xE007F
-        | 0xE0100..=0xE01EF)
+    if ch == '\t' {
+        return false;
+    }
+    UnicodeWidthChar::width(ch).unwrap_or(0) == 0
 }
 
-/// Karakter lebar ganda (CJK, emoji, bentuk fullwidth).
+/// Karakter lebar ganda (CJK, emoji modern, bentuk fullwidth).
 pub fn is_wide(ch: char) -> bool {
-    matches!(ch as u32,
-        0x1100..=0x115F
-        | 0x2E80..=0xA4CF
-        | 0xAC00..=0xD7A3
-        | 0xF900..=0xFAFF
-        | 0xFE30..=0xFE6F
-        | 0xFF00..=0xFF60
-        | 0xFFE0..=0xFFE6
-        | 0x1F300..=0x1F64F
-        | 0x1F900..=0x1F9FF
-        | 0x20000..=0x3FFFD)
+    UnicodeWidthChar::width(ch).unwrap_or(0) >= 2
 }
 
-/// Kolom visual offset byte di dalam satu baris.
-pub fn visual_column(line: &str, byte_in_line: usize) -> usize {
-    let mut column = 0;
+/// Kolom visual offset byte di dalam satu baris dengan ukuran tab tertentu.
+pub fn visual_column_with_tab(line: &str, byte_in_line: usize, tab_size: usize) -> usize {
+    let mut column = 0_usize;
     for (index, ch) in line.char_indices() {
         if index >= byte_in_line {
             break;
         }
-        column += char_cells(ch);
+        column = column.saturating_add(char_cells_at(ch, column, tab_size));
     }
     column
 }
 
-/// Offset byte terdekat untuk kolom visual target di dalam baris.
-pub fn byte_at_visual(line: &str, target_column: usize) -> usize {
-    let mut column = 0;
+/// Kolom visual offset byte di dalam satu baris (tab size default 4).
+pub fn visual_column(line: &str, byte_in_line: usize) -> usize {
+    visual_column_with_tab(line, byte_in_line, DEFAULT_TAB_SIZE)
+}
+
+/// Offset byte terdekat untuk kolom visual target di dalam baris
+/// dengan ukuran tab tertentu.
+pub fn byte_at_visual_with_tab(line: &str, target_column: usize, tab_size: usize) -> usize {
+    let mut column = 0_usize;
     for (index, ch) in line.char_indices() {
-        let cells = char_cells(ch);
-        if target_column <= column + cells / 2 {
+        let cells = char_cells_at(ch, column, tab_size);
+        if target_column <= column.saturating_add(cells / 2) {
             return index;
         }
-        column += cells;
+        column = column.saturating_add(cells);
     }
     line.len()
+}
+
+/// Offset byte terdekat untuk kolom visual target di dalam baris
+/// (tab size default 4).
+pub fn byte_at_visual(line: &str, target_column: usize) -> usize {
+    byte_at_visual_with_tab(line, target_column, DEFAULT_TAB_SIZE)
 }
 
 /// Satu baris visual: potongan satu baris buffer yang digambar
@@ -223,6 +208,7 @@ pub struct VisualLineMap {
     line_rows: Vec<Option<Range<usize>>>,
     wrap_column: Option<usize>,
     inlays: Vec<(usize, usize)>,
+    tab_size: usize,
 }
 
 impl VisualLineMap {
@@ -236,51 +222,61 @@ impl VisualLineMap {
         wrap_column: Option<usize>,
         is_hidden: impl Fn(usize) -> bool,
     ) -> Self {
-        Self::build_with_inlays(text, wrap_column, is_hidden, &[])
+        Self::build_with_inlays_and_tab(text, wrap_column, is_hidden, &[], DEFAULT_TAB_SIZE)
     }
 
-    /// Membangun peta dari teks dokumen beserta lebar inlay hint.
-    ///
-    /// `inlays` adalah pasangan `(offset byte, lebar sel)` hint yang
-    /// digambar sebelum karakter pada offset itu (di ujung baris
-    /// berarti sesudah karakter terakhir). Urutan bebas; hint di
-    /// luar teks, bukan di batas karakter, atau berlebar nol
-    /// diabaikan. Lebar hint ikut menentukan pemutusan baris dan
-    /// semua kolom tampilan peta ini, jadi baris visual tidak
-    /// meluber hanya karena hint disisipkan. Hint pada baris
-    /// tersembunyi lipatan tidak digambar dan tidak menggeser
-    /// kolom baris lain.
+    /// Membangun peta dari teks dokumen beserta lebar inlay hint
+    /// dengan ukuran tab default 4.
     pub fn build_with_inlays(
         text: &str,
         wrap_column: Option<usize>,
         is_hidden: impl Fn(usize) -> bool,
         inlays: &[(usize, usize)],
     ) -> Self {
+        Self::build_with_inlays_and_tab(text, wrap_column, is_hidden, inlays, DEFAULT_TAB_SIZE)
+    }
+
+    /// Membangun peta dari teks dokumen beserta lebar inlay hint
+    /// dan ukuran tab konfigurasi.
+    pub fn build_with_inlays_and_tab(
+        text: &str,
+        wrap_column: Option<usize>,
+        is_hidden: impl Fn(usize) -> bool,
+        inlays: &[(usize, usize)],
+        tab_size: usize,
+    ) -> Self {
+        let tab_size = tab_size.max(1);
         let wrap_column = wrap_column.map(|column| column.max(1));
-        let mut inlays: Vec<(usize, usize)> = inlays
-            .iter()
-            .copied()
-            .filter(|(offset, cells)| {
-                *cells > 0 && *offset <= text.len() && text.is_char_boundary(*offset)
-            })
-            .map(|(offset, cells)| {
-                // Offset tepat sebelum '\n' pada akhiran CRLF adalah
-                // ujung isi baris, sama seperti offset sebelum '\r'.
-                let offset = if offset > 0
-                    && offset < text.len()
-                    && text.as_bytes()[offset - 1] == b'\r'
-                    && text.as_bytes()[offset] == b'\n'
-                {
-                    offset - 1
-                } else {
-                    offset
-                };
-                (offset, cells)
-            })
-            .collect();
-        inlays.sort_unstable();
+        let mut inlays: Vec<(usize, usize)> = if inlays.is_empty() {
+            Vec::new()
+        } else {
+            let mut list: Vec<(usize, usize)> = inlays
+                .iter()
+                .copied()
+                .filter(|(offset, cells)| {
+                    *cells > 0 && *offset <= text.len() && text.is_char_boundary(*offset)
+                })
+                .map(|(offset, cells)| {
+                    // Offset tepat sebelum '\n' pada akhiran CRLF adalah
+                    // ujung isi baris, sama seperti offset sebelum '\r'.
+                    let offset = if offset > 0
+                        && offset < text.len()
+                        && text.as_bytes()[offset - 1] == b'\r'
+                        && text.as_bytes()[offset] == b'\n'
+                    {
+                        offset - 1
+                    } else {
+                        offset
+                    };
+                    (offset, cells)
+                })
+                .collect();
+            list.sort_unstable();
+            list
+        };
         let mut rows = Vec::new();
         let mut line_rows = Vec::new();
+        let mut line_inlays: Vec<(usize, usize)> = Vec::new();
         let mut line_start = 0_usize;
         let mut buffer_line = 0_usize;
         loop {
@@ -295,18 +291,26 @@ impl VisualLineMap {
                 line_rows.push(None);
             } else {
                 let first = rows.len();
-                let inlay_start = inlays.partition_point(|(offset, _)| *offset < line_start);
-                let inlay_end = inlays.partition_point(|(offset, _)| *offset <= content_end);
-                let line_inlays: Vec<(usize, usize)> = inlays[inlay_start..inlay_end]
-                    .iter()
-                    .map(|(offset, cells)| (offset - line_start, *cells))
-                    .collect();
+                let slice_inlays: &[(usize, usize)] = if inlays.is_empty() {
+                    &[]
+                } else {
+                    line_inlays.clear();
+                    let inlay_start = inlays.partition_point(|(offset, _)| *offset < line_start);
+                    let inlay_end = inlays.partition_point(|(offset, _)| *offset <= content_end);
+                    line_inlays.extend(
+                        inlays[inlay_start..inlay_end]
+                            .iter()
+                            .map(|(offset, cells)| (offset - line_start, *cells)),
+                    );
+                    &line_inlays
+                };
                 wrap_line(
                     &text[line_start..content_end],
                     buffer_line,
                     line_start,
                     wrap_column,
-                    &line_inlays,
+                    slice_inlays,
+                    tab_size,
                     &mut rows,
                 );
                 line_rows.push(Some(first..rows.len()));
@@ -317,12 +321,19 @@ impl VisualLineMap {
             line_start = line_end + 1;
             buffer_line += 1;
         }
+        inlays.shrink_to_fit();
         Self {
             rows,
             line_rows,
             wrap_column,
             inlays,
+            tab_size,
         }
+    }
+
+    /// Ukuran tab yang dipakai peta ini.
+    pub const fn tab_size(&self) -> usize {
+        self.tab_size
     }
 
     /// Inlay hint yang diterima peta ini sebagai pasangan
@@ -441,7 +452,11 @@ impl VisualLineMap {
         // memindai teks dari awal dokumen untuk menemukan awal
         // barisnya, jadi setiap gambar kursor pada dokumen 100 ribu
         // baris berbiaya O(dokumen).
-        let column = visual_column(&text[row.range.start..clamped], clamped - row.range.start);
+        let column = visual_column_with_tab(
+            &text[row.range.start..clamped],
+            clamped - row.range.start,
+            self.tab_size,
+        );
         Some((
             row_index,
             row.hanging_columns
@@ -458,18 +473,25 @@ impl VisualLineMap {
     /// benar.
     pub fn offset_at(&self, text: &str, row: usize, display_column: usize) -> Option<usize> {
         let visual = self.rows.get(row)?;
+        if visual.range.start > visual.range.end
+            || visual.range.end > text.len()
+            || !text.is_char_boundary(visual.range.start)
+            || !text.is_char_boundary(visual.range.end)
+        {
+            return None;
+        }
         let inner = display_column.saturating_sub(visual.hanging_columns);
-        let lo = self
-            .inlays
-            .partition_point(|(offset, _)| *offset < visual.range.start);
-        let hi = self
-            .inlays
-            .partition_point(|(offset, _)| *offset <= visual.range.end);
-        let row_inlays: Vec<(usize, usize)> = self.inlays[lo..hi]
-            .iter()
-            .copied()
-            .filter(|(offset, _)| self.inlay_on_row(row, *offset))
-            .collect();
+        let row_inlays = if self.inlays.is_empty() {
+            &[][..]
+        } else {
+            let lo = self
+                .inlays
+                .partition_point(|(offset, _)| *offset < visual.range.start);
+            let hi = self
+                .inlays
+                .partition_point(|(offset, _)| *offset <= visual.range.end);
+            &self.inlays[lo..hi]
+        };
         let mut column = 0_usize;
         let mut inlay_index = 0_usize;
         // Hint pada offset tertentu digambar sebelum karakter di
@@ -477,14 +499,18 @@ impl VisualLineMap {
         // jatuh di lebarnya.
         let consume_inlays =
             |column: &mut usize, inlay_index: &mut usize, before_offset: usize| -> Option<usize> {
-                while let Some((offset, cells)) = row_inlays.get(*inlay_index) {
-                    if *offset > before_offset {
+                while let Some(&(offset, cells)) = row_inlays.get(*inlay_index) {
+                    if offset > before_offset {
                         break;
                     }
-                    if inner < *column + cells {
-                        return Some(*offset);
+                    if !self.inlay_on_row(row, offset) {
+                        *inlay_index += 1;
+                        continue;
                     }
-                    *column = column.saturating_add(*cells);
+                    if inner < column.saturating_add(cells) {
+                        return Some(offset);
+                    }
+                    *column = column.saturating_add(cells);
                     *inlay_index += 1;
                 }
                 None
@@ -494,11 +520,11 @@ impl VisualLineMap {
             if let Some(offset) = consume_inlays(&mut column, &mut inlay_index, byte) {
                 return Some(offset);
             }
-            let cells = char_cells(ch);
-            if inner <= column + cells / 2 {
+            let cells = char_cells_at(ch, column, self.tab_size);
+            if inner <= column.saturating_add(cells / 2) {
                 return Some(byte);
             }
-            column += cells;
+            column = column.saturating_add(cells);
         }
         if let Some(offset) = consume_inlays(&mut column, &mut inlay_index, visual.range.end) {
             return Some(offset);
@@ -579,9 +605,10 @@ fn wrap_line(
     line_start: usize,
     wrap_column: Option<usize>,
     line_inlays: &[(usize, usize)],
+    tab_size: usize,
     rows: &mut Vec<VisualLine>,
 ) {
-    let total_column = visual_column(line_text, line_text.len());
+    let total_column = visual_column_with_tab(line_text, line_text.len(), tab_size);
     let total_inlay: usize = line_inlays
         .iter()
         .fold(0_usize, |sum, (_, cells)| sum.saturating_add(*cells));
@@ -597,11 +624,14 @@ fn wrap_line(
         });
         return;
     };
-    let indent = line_text
-        .chars()
-        .take_while(|ch| *ch == ' ' || *ch == '\t')
-        .map(char_cells)
-        .sum::<usize>();
+    let mut indent = 0_usize;
+    for ch in line_text.chars() {
+        if ch == ' ' || ch == '\t' {
+            indent = indent.saturating_add(char_cells_at(ch, indent, tab_size));
+        } else {
+            break;
+        }
+    }
     // Jorokan lanjutan mengikuti indentasi, tetapi sisakan ruang
     // isi yang masuk akal pada lebar putus sempit.
     let hanging = indent.min(wrap.saturating_sub(8).max(wrap / 3));
@@ -636,7 +666,7 @@ fn wrap_line(
     }
     for (index, ch) in line_text.char_indices() {
         push_inlays!(index);
-        let cells = char_cells(ch);
+        let cells = char_cells_at(ch, text_column, tab_size);
         items.push(WrapItem {
             byte: index,
             cells,
@@ -1015,5 +1045,36 @@ mod tests {
         let map = VisualLineMap::build(text, None, |_| false);
         assert_eq!(map.move_vertical(text, 0, isize::MAX, None).0, 9);
         assert_eq!(map.move_vertical(text, text.len(), isize::MIN, None).0, 4);
+    }
+
+    #[test]
+    fn offset_at_overflow_dan_batas_utf8_aman() {
+        let text = "abc";
+        let map = VisualLineMap::build_with_inlays(
+            text,
+            Some(80),
+            |_| false,
+            &[(1, usize::MAX - 1), (2, 10)],
+        );
+        assert!(map.offset_at(text, 0, usize::MAX).is_some());
+        // Teks lebih pendek / batas karakter bukan UTF-8 tidak panik.
+        let utf8_text = "a🌴b";
+        let utf8_map = VisualLineMap::build(utf8_text, None, |_| false);
+        assert_eq!(utf8_map.offset_at("a\u{00E9}", 0, 0), None);
+        // Range baris 0..3 dari "abc" jatuh di tengah emoji 🌴 (byte 1..5).
+        let mid_map = VisualLineMap::build("abc", None, |_| false);
+        assert_eq!(mid_map.offset_at(utf8_text, 0, 0), None);
+    }
+
+    #[test]
+    fn unicode_width_dan_tab_stop_akurat() {
+        // Emoji modern di blok 0x1FA70..=0x1FAFF berlebar 2.
+        assert_eq!(char_cells('\u{1FA90}'), 2);
+        assert!(is_wide('\u{1FA90}'));
+        assert!(is_zero_width('\u{0301}'));
+        // Tab stop pada kolom 2 dengan tab_size 4 maju 2 sel, bukan 4.
+        assert_eq!(visual_column_with_tab("ab\tc", 3, 4), 4);
+        assert_eq!(visual_column_with_tab("ab\tc", 3, 8), 8);
+        assert_eq!(byte_at_visual_with_tab("ab\tc", 4, 4), 3);
     }
 }

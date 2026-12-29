@@ -20,6 +20,31 @@ pub struct FindQuery {
     pub whole_word: bool,
 }
 
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+fn satisfies_whole_word(text: &str, range: &Range<usize>) -> bool {
+    let Some(matched) = text.get(range.clone()) else {
+        return false;
+    };
+    let start_ok = match matched.chars().next() {
+        Some(first) if is_word_char(first) => text[..range.start]
+            .chars()
+            .next_back()
+            .is_none_or(|prev| !is_word_char(prev)),
+        _ => true,
+    };
+    let end_ok = match matched.chars().next_back() {
+        Some(last) if is_word_char(last) => text[range.end..]
+            .chars()
+            .next()
+            .is_none_or(|next| !is_word_char(next)),
+        _ => true,
+    };
+    start_ok && end_ok
+}
+
 impl FindQuery {
     /// Pencarian teks harfiah peka huruf.
     pub fn literal(pattern: impl Into<String>) -> Self {
@@ -59,18 +84,31 @@ impl FindQuery {
         self
     }
 
-    fn compile(&self) -> Result<Option<regex::Regex>, FindError> {
+    /// Mengompilasi pola pencarian menjadi [`regex::Regex`] bila pola tidak kosong.
+    pub fn compile_regex(&self) -> Result<Option<regex::Regex>, FindError> {
         if self.pattern.is_empty() {
             return Ok(None);
         }
-        let mut source = if self.use_regex {
+        let source = if self.use_regex {
+            // Untuk regex dengan whole_word, validasi batas kata dilakukan
+            // manual pada teks yang cocok agar pola berawalan/berakhiran
+            // non-word (mis. `\$foo`, `@tag`, `foo-bar`) tetap bekerja.
             self.pattern.clone()
         } else {
-            regex::escape(&self.pattern)
+            let escaped = regex::escape(&self.pattern);
+            if self.whole_word {
+                let starts_word = self.pattern.chars().next().is_some_and(is_word_char);
+                let ends_word = self.pattern.chars().next_back().is_some_and(is_word_char);
+                match (starts_word, ends_word) {
+                    (true, true) => format!(r"\b(?:{escaped})\b"),
+                    (true, false) => format!(r"\b(?:{escaped})"),
+                    (false, true) => format!(r"(?:{escaped})\b"),
+                    (false, false) => escaped,
+                }
+            } else {
+                escaped
+            }
         };
-        if self.whole_word {
-            source = format!(r"\b(?:{source})\b");
-        }
         regex::RegexBuilder::new(&source)
             .case_insensitive(!self.case_sensitive)
             .multi_line(true)
@@ -219,6 +257,30 @@ impl FindState {
         self.current_match()
     }
 
+    pub(crate) fn search_with_regex(
+        &mut self,
+        text: &str,
+        query: FindQuery,
+        compiled: Option<&regex::Regex>,
+        from_byte: usize,
+    ) {
+        self.matches = match compiled {
+            Some(regex) => find_all_with_regex(text, &query, regex),
+            None => Vec::new(),
+        };
+        self.query = Some(query);
+        self.current = if self.matches.is_empty() {
+            None
+        } else {
+            Some(
+                self.matches
+                    .iter()
+                    .position(|found| found.range.start >= from_byte)
+                    .unwrap_or(0),
+            )
+        };
+    }
+
     pub(crate) fn set_matches(&mut self, matches: Vec<FindMatch>, current: Option<usize>) {
         self.matches = matches;
         self.current = if self.matches.is_empty() {
@@ -229,20 +291,82 @@ impl FindState {
     }
 }
 
+/// Mencari semua kecocokan `query` di `text` memakai regex yang sudah
+/// dikompilasi. Menangani kecocokan panjang-nol dengan maju satu
+/// karakter UTF-8 secara aman tanpa mengabaikan atau berputar tak terbatas.
+pub fn find_all_with_regex(
+    text: &str,
+    query: &FindQuery,
+    compiled: &regex::Regex,
+) -> Vec<FindMatch> {
+    let manual_whole_word = query.whole_word && query.use_regex;
+    let mut matches = Vec::new();
+    let mut cursor = 0_usize;
+    while cursor <= text.len() {
+        let Some(found) = compiled.find_at(text, cursor) else {
+            break;
+        };
+        let range = found.range();
+        let whole_ok = !manual_whole_word || satisfies_whole_word(text, &range);
+        if range.start == range.end {
+            if whole_ok {
+                matches.push(FindMatch {
+                    range: range.clone(),
+                    text: String::new(),
+                });
+            }
+            if range.end >= text.len() {
+                break;
+            }
+            let step = text[range.end..].chars().next().map_or(1, char::len_utf8);
+            cursor = range.end + step;
+        } else if whole_ok {
+            matches.push(FindMatch {
+                range: range.clone(),
+                text: found.as_str().to_owned(),
+            });
+            cursor = range.end;
+        } else {
+            if range.start >= text.len() {
+                break;
+            }
+            let step = text[range.start..].chars().next().map_or(1, char::len_utf8);
+            cursor = range.start + step;
+        }
+    }
+    matches
+}
+
 /// Mencari semua kecocokan `query` di `text`, tidak tumpang tindih
 /// dan terurut menaik.
 pub fn find_all(text: &str, query: &FindQuery) -> Result<Vec<FindMatch>, FindError> {
-    let Some(compiled) = query.compile()? else {
+    let Some(compiled) = query.compile_regex()? else {
         return Ok(Vec::new());
     };
-    Ok(compiled
-        .find_iter(text)
-        .filter(|found| found.start() < found.end())
-        .map(|found| FindMatch {
-            range: found.range(),
-            text: found.as_str().to_owned(),
-        })
-        .collect())
+    Ok(find_all_with_regex(text, query, &compiled))
+}
+
+/// Menghitung teks pengganti untuk satu kecocokan memakai regex yang
+/// sudah dikompilasi agar loop `replace_all` tidak mengompilasi ulang pola.
+pub fn expand_replacement_with_regex(
+    text: &str,
+    query: &FindQuery,
+    compiled: &regex::Regex,
+    found: &FindMatch,
+    replacement: &str,
+) -> String {
+    if !query.use_regex {
+        return replacement.to_owned();
+    }
+    let slice = text.get(found.range.clone()).unwrap_or("");
+    match compiled.captures(slice) {
+        Some(captures) => {
+            let mut expanded = String::new();
+            captures.expand(replacement, &mut expanded);
+            expanded
+        }
+        None => replacement.to_owned(),
+    }
 }
 
 /// Menghitung teks pengganti untuk satu kecocokan.
@@ -258,18 +382,40 @@ pub fn expand_replacement(
     if !query.use_regex {
         return Ok(replacement.to_owned());
     }
-    let Some(compiled) = query.compile()? else {
+    let Some(compiled) = query.compile_regex()? else {
         return Ok(replacement.to_owned());
     };
-    let slice = text.get(found.range.clone()).unwrap_or("");
-    match compiled.captures(slice) {
-        Some(captures) => {
-            let mut expanded = String::new();
-            captures.expand(replacement, &mut expanded);
-            Ok(expanded)
-        }
-        None => Ok(replacement.to_owned()),
+    Ok(expand_replacement_with_regex(
+        text,
+        query,
+        &compiled,
+        found,
+        replacement,
+    ))
+}
+
+/// Mengganti semua kecocokan `query` di `text` memakai satu kompilasi
+/// regex. Mengembalikan `(teks_baru, jumlah_penggantian)`.
+pub fn replace_all_with_regex(
+    text: &str,
+    query: &FindQuery,
+    compiled: &regex::Regex,
+    replacement: &str,
+) -> (String, usize) {
+    let matches = find_all_with_regex(text, query, compiled);
+    if matches.is_empty() {
+        return (text.to_owned(), 0);
     }
+    let mut output = String::with_capacity(text.len());
+    let mut cursor = 0_usize;
+    for found in &matches {
+        output.push_str(&text[cursor..found.range.start]);
+        let expanded = expand_replacement_with_regex(text, query, compiled, found, replacement);
+        output.push_str(&expanded);
+        cursor = found.range.end;
+    }
+    output.push_str(&text[cursor..]);
+    (output, matches.len())
 }
 
 #[cfg(test)]
@@ -318,5 +464,53 @@ mod tests {
         assert_eq!(state.next_match().unwrap().range, 4..5);
         assert_eq!(state.next_match().unwrap().range, 0..1);
         assert_eq!(state.previous_match().unwrap().range, 4..5);
+    }
+
+    #[test]
+    fn whole_word_with_non_word_edges() {
+        let text = "a $foo $foobar foo-bar xfoo-bar foo-barx @tag @tag2";
+        let dollar = find_all(text, &FindQuery::literal("$foo").whole_word(true)).unwrap();
+        assert_eq!(dollar.len(), 1);
+        assert_eq!(dollar[0].range, 2..6);
+
+        let dollar_re = find_all(text, &FindQuery::regex(r"\$foo").whole_word(true)).unwrap();
+        assert_eq!(dollar_re.len(), 1);
+        assert_eq!(dollar_re[0].range, 2..6);
+
+        let hyphen = find_all(text, &FindQuery::literal("foo-bar").whole_word(true)).unwrap();
+        assert_eq!(hyphen.len(), 1);
+        assert_eq!(hyphen[0].range, 15..22);
+
+        let hyphen_re = find_all(text, &FindQuery::regex(r"foo-bar").whole_word(true)).unwrap();
+        assert_eq!(hyphen_re.len(), 1);
+        assert_eq!(hyphen_re[0].range, 15..22);
+
+        let tag = find_all(text, &FindQuery::literal("@tag").whole_word(true)).unwrap();
+        assert_eq!(tag.len(), 1);
+        assert_eq!(tag[0].range, 41..45);
+
+        let tag_re = find_all(text, &FindQuery::regex(r"@tag").whole_word(true)).unwrap();
+        assert_eq!(tag_re.len(), 1);
+        assert_eq!(tag_re[0].range, 41..45);
+    }
+
+    #[test]
+    fn zero_length_regex_match_advances_utf8_safely() {
+        let text = "a\né";
+        let matches = find_all(text, &FindQuery::regex(r"^")).unwrap();
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0].range, 0..0);
+        assert_eq!(matches[1].range, 2..2);
+
+        let star = find_all("é", &FindQuery::regex(r"a*")).unwrap();
+        assert_eq!(star.len(), 2);
+        assert_eq!(star[0].range, 0..0);
+        assert_eq!(star[1].range, 2..2);
+
+        let q = FindQuery::regex(r"^");
+        let compiled = q.compile_regex().unwrap().unwrap();
+        let (replaced, count) = replace_all_with_regex(text, &q, &compiled, "> ");
+        assert_eq!(count, 2);
+        assert_eq!(replaced, "> a\n> é");
     }
 }

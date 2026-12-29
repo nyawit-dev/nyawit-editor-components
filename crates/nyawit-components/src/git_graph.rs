@@ -440,14 +440,83 @@ pub fn git_elbow_out_points(
 const ROW_HEIGHT: f32 = 24.0;
 
 /// Program canvas lane grafik Log Git.
-struct GitGraphProgram {
-    rows: Vec<GitGraphRow>,
+struct GitGraphProgram<'a> {
+    rows: &'a [GitGraphRow],
     style: GitGraphStyle,
     dark: bool,
     background: iced::Color,
 }
 
-impl GitGraphProgram {
+#[derive(PartialEq, Eq)]
+struct GitGraphSignature {
+    rows_hash: u64,
+    row_count: usize,
+    style_bits: [u32; 4],
+    max_lanes: usize,
+    dark: bool,
+    background: [u32; 4],
+    bounds_bits: (u32, u32),
+}
+
+struct GitGraphCanvasState {
+    cache: canvas::Cache,
+    last_signature: std::cell::RefCell<Option<GitGraphSignature>>,
+}
+
+impl Default for GitGraphCanvasState {
+    fn default() -> Self {
+        Self {
+            cache: canvas::Cache::new(),
+            last_signature: std::cell::RefCell::new(None),
+        }
+    }
+}
+
+impl GitGraphProgram<'_> {
+    fn signature(&self, size: iced::Size) -> GitGraphSignature {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for row in self.rows {
+            row.lane.hash(&mut hasher);
+            row.color.hash(&mut hasher);
+            row.lanes.hash(&mut hasher);
+            row.incoming.len().hash(&mut hasher);
+            for seg in &row.incoming {
+                seg.lane.hash(&mut hasher);
+                seg.color.hash(&mut hasher);
+            }
+            row.passing.len().hash(&mut hasher);
+            for seg in &row.passing {
+                seg.lane.hash(&mut hasher);
+                seg.color.hash(&mut hasher);
+            }
+            row.outgoing.len().hash(&mut hasher);
+            for seg in &row.outgoing {
+                seg.lane.hash(&mut hasher);
+                seg.color.hash(&mut hasher);
+            }
+        }
+        GitGraphSignature {
+            rows_hash: hasher.finish(),
+            row_count: self.rows.len(),
+            style_bits: [
+                self.style.lane_spacing.to_bits(),
+                self.style.line_width.to_bits(),
+                self.style.dot_radius.to_bits(),
+                self.style.corner_radius.to_bits(),
+            ],
+            max_lanes: self.style.max_lanes,
+            dark: self.dark,
+            background: [
+                self.background.r.to_bits(),
+                self.background.g.to_bits(),
+                self.background.b.to_bits(),
+                self.background.a.to_bits(),
+            ],
+            bounds_bits: (size.width.to_bits(), size.height.to_bits()),
+        }
+    }
+
     fn stroke(&self, frame: &mut Frame, points: &[(f32, f32)], color: usize) {
         if points.len() < 2 {
             return;
@@ -467,8 +536,8 @@ impl GitGraphProgram {
     }
 }
 
-impl canvas::Program<ComponentEvent> for GitGraphProgram {
-    type State = ();
+impl canvas::Program<ComponentEvent> for GitGraphProgram<'_> {
+    type State = GitGraphCanvasState;
 
     fn update(
         &self,
@@ -495,60 +564,67 @@ impl canvas::Program<ComponentEvent> for GitGraphProgram {
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &iced::Renderer,
         _theme: &iced::Theme,
         bounds: iced::Rectangle,
         _cursor: iced::mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        for (index, row) in self.rows.iter().enumerate() {
-            let top = index as f32 * ROW_HEIGHT;
-            let center_y = top + ROW_HEIGHT / 2.0;
-            let bottom = top + ROW_HEIGHT;
-            let dot = (self.style.lane_x(row.lane), center_y);
-
-            // Lane yang lewat lurus di samping titik.
-            for segment in &row.passing {
-                let x = self.style.lane_x(segment.lane);
-                self.stroke(&mut frame, &[(x, top), (x, bottom)], segment.color);
-            }
-            // Lane yang tiba dari atas: lurus di lane titik, atau siku
-            // membulat melipat masuk dari lane lain.
-            for segment in &row.incoming {
-                let x = self.style.lane_x(segment.lane);
-                if segment.lane == row.lane {
-                    self.stroke(&mut frame, &[(x, top), dot], segment.color);
-                } else {
-                    let points = git_elbow_in_points((x, top), dot, self.style.corner_radius);
-                    self.stroke(&mut frame, &points, segment.color);
-                }
-            }
-            // Lane yang berangkat ke induk di bawah: lurus, atau siku
-            // membulat meraih lane induk kedua merge.
-            for segment in &row.outgoing {
-                let x = self.style.lane_x(segment.lane);
-                if segment.lane == row.lane {
-                    self.stroke(&mut frame, &[dot, (x, bottom)], segment.color);
-                } else {
-                    let points = git_elbow_out_points(dot, (x, bottom), self.style.corner_radius);
-                    self.stroke(&mut frame, &points, segment.color);
-                }
-            }
-
-            // Titik commit lama: lingkaran 8px terisi warna branch
-            // berbingkai panel 2px.
-            let dot_color = iced_color(git_lane_color(row.color, self.dark));
-            frame.fill(
-                &Path::circle(Point::new(dot.0, dot.1), self.style.dot_radius + 2.0),
-                self.background,
-            );
-            frame.fill(
-                &Path::circle(Point::new(dot.0, dot.1), self.style.dot_radius),
-                dot_color,
-            );
+        let signature = self.signature(bounds.size());
+        if state.last_signature.borrow().as_ref() != Some(&signature) {
+            state.cache.clear();
+            *state.last_signature.borrow_mut() = Some(signature);
         }
-        vec![frame.into_geometry()]
+        let geometry = state.cache.draw(renderer, bounds.size(), |frame| {
+            for (index, row) in self.rows.iter().enumerate() {
+                let top = index as f32 * ROW_HEIGHT;
+                let center_y = top + ROW_HEIGHT / 2.0;
+                let bottom = top + ROW_HEIGHT;
+                let dot = (self.style.lane_x(row.lane), center_y);
+
+                // Lane yang lewat lurus di samping titik.
+                for segment in &row.passing {
+                    let x = self.style.lane_x(segment.lane);
+                    self.stroke(frame, &[(x, top), (x, bottom)], segment.color);
+                }
+                // Lane yang tiba dari atas: lurus di lane titik, atau siku
+                // membulat melipat masuk dari lane lain.
+                for segment in &row.incoming {
+                    let x = self.style.lane_x(segment.lane);
+                    if segment.lane == row.lane {
+                        self.stroke(frame, &[(x, top), dot], segment.color);
+                    } else {
+                        let points = git_elbow_in_points((x, top), dot, self.style.corner_radius);
+                        self.stroke(frame, &points, segment.color);
+                    }
+                }
+                // Lane yang berangkat ke induk di bawah: lurus, atau siku
+                // membulat meraih lane induk kedua merge.
+                for segment in &row.outgoing {
+                    let x = self.style.lane_x(segment.lane);
+                    if segment.lane == row.lane {
+                        self.stroke(frame, &[dot, (x, bottom)], segment.color);
+                    } else {
+                        let points =
+                            git_elbow_out_points(dot, (x, bottom), self.style.corner_radius);
+                        self.stroke(frame, &points, segment.color);
+                    }
+                }
+
+                // Titik commit lama: lingkaran 8px terisi warna branch
+                // berbingkai panel 2px.
+                let dot_color = iced_color(git_lane_color(row.color, self.dark));
+                frame.fill(
+                    &Path::circle(Point::new(dot.0, dot.1), self.style.dot_radius + 2.0),
+                    self.background,
+                );
+                frame.fill(
+                    &Path::circle(Point::new(dot.0, dot.1), self.style.dot_radius),
+                    dot_color,
+                );
+            }
+        });
+        vec![geometry]
     }
 
     fn mouse_interaction(
@@ -582,7 +658,7 @@ impl GitLogGraph {
         let graph_width = self.width().max(self.style.lane_spacing);
         let height = shown as f32 * ROW_HEIGHT;
         let program = GitGraphProgram {
-            rows: self.rows[..shown].to_vec(),
+            rows: &self.rows[..shown],
             style: self.style,
             dark: theme.is_dark,
             background: iced_color(theme.current_line),

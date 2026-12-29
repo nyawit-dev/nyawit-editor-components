@@ -5,9 +5,10 @@ export const CATEGORIES = [
   { slug: 'overlay', title: 'Overlay & Pemberitahuan', count: 7 },
   { slug: 'data-input', title: 'Data & Input', count: 10 },
   { slug: 'kolaborasi-agen', title: 'Kolaborasi & Agen', count: 4 },
-  { slug: 'diagnostik-git', title: 'Diagnostik & Git', count: 2 },
+  { slug: 'diagnostik-git', title: 'Diagnostik & Git', count: 3 },
   { slug: 'editor', title: 'Editor & CodeEditor', count: 7 },
   { slug: 'material3', title: 'Material Design 3', count: 18 },
+  { slug: 'tambahan', title: 'Tambahan', count: 8 },
 ]
 
 export const COMPONENTS = [
@@ -1344,6 +1345,191 @@ assert_eq!(linear.fraction(), 0.7);
 assert_eq!(circular.fraction(), 0.25);`,
     api: [
       { symbol: 'nyawit_components::material3::ProgressIndicator', desc: 'Model state & perilaku clean-room; render iced di seksi Material Design 3 showcase.' },
+    ],
+  },
+
+  // --- TAMBAHAN (8) ---
+  {
+    slug: 'select',
+    name: 'Select',
+    category: 'Tambahan',
+    categorySlug: 'tambahan',
+    noPreview: true,
+    summary: 'Dropdown terpadu (alias DropDown) dengan label, placeholder, opsi yang bisa dinonaktifkan, sorotan keyboard, dan keadaan terbuka/tertutup.',
+    code: `use nyawit_components::extra::{Select, SelectOption};
+use nyawit_components::general::Key;
+
+let mut tema = Select::new(
+    "Tema",
+    vec![
+        SelectOption::new("Hutan Malam"),
+        SelectOption::new("Hutan Siang"),
+    ],
+);
+assert!(tema.handle_key(Key::Down));
+assert!(tema.handle_key(Key::Down));
+assert!(tema.handle_key(Key::Enter));
+assert_eq!(tema.display_text(), "Hutan Siang");`,
+    api: [
+      { symbol: 'SelectOption::new(...) / .with_value(v, l) / .disabled()', desc: 'Model pilihan dengan nilai terpisah dan status nonaktif.' },
+      { symbol: 'open_menu() / close_menu() / toggle_open() / select(idx)', desc: 'Kontrol keterbukaan menu serta pemilihan item.' },
+      { symbol: 'selected_option() / display_text() / handle_key(Key)', desc: 'Navigasi panah, Home/End, Enter, Escape, plus dukungan disabled & focused.' },
+    ],
+  },
+  {
+    slug: 'number-input',
+    name: 'NumberInput',
+    category: 'Tambahan',
+    categorySlug: 'tambahan',
+    noPreview: true,
+    summary: 'Masukan angka dengan tombol langkah naik/turun, batas min/max, dukungan format Indonesia (1.250,5), dan pesan galat saat teks tidak sah.',
+    code: `use nyawit_components::extra::NumberInput;
+
+let mut jumlah = NumberInput::new("Jumlah pohon", 10.0, 0.0, 1_000.0).with_step(5.0);
+jumlah.set_text("1.250,5");
+assert!(jumlah.commit_text());
+assert_eq!(jumlah.value, 1_000.0);`,
+    api: [
+      { symbol: 'NumberInput::new(label, val, min, max).with_step(step)', desc: 'Inisialisasi dengan batas aman serta langkah kuantisasi.' },
+      { symbol: 'set_value(v) / set_text(s) / commit_text()', desc: 'Mengurai teks (termasuk format Indonesia), menjepit rentang, dan menandai error bila tidak sah.' },
+      { symbol: 'handle_key(Key)', desc: 'Panah atas/bawah melangkah, Escape membatalkan suntingan teks.' },
+    ],
+  },
+  {
+    slug: 'color-picker',
+    name: 'ColorPicker',
+    category: 'Tambahan',
+    categorySlug: 'tambahan',
+    noPreview: true,
+    summary: 'Pemilih warna dengan palet swatch bawaan bernuansa hutan, masukan heksadesimal (#RRGGBB), dan model HSV untuk penggeser rona/jenuh/cerah.',
+    code: `use nyawit_components::extra::ColorPicker;
+use nyawit_editor_theme::Color;
+
+let mut aksen = ColorPicker::new("Warna aksen", Color::rgb(0x2E, 0x7D, 0x32));
+aksen.set_hex_text("#FFCA28");
+assert!(aksen.commit_hex());
+assert_eq!(aksen.color, Color::rgb(0xFF, 0xCA, 0x28));`,
+    api: [
+      { symbol: 'ColorPicker::new(label, color) / default_swatches()', desc: 'Palet bawaan bernuansa hutan dan sinkronisasi hex_text.' },
+      { symbol: 'set_color(c) / select_swatch(i) / set_hex_text(s) / commit_hex()', desc: 'Memilih warna dari swatch atau parsing hex dengan validasi error.' },
+      { symbol: 'hsv() / set_hsv(Hsv) / toggle_open() / handle_key(Key)', desc: 'Konversi RGB↔HSV dan penutupan panel dengan Escape.' },
+    ],
+  },
+  {
+    slug: 'range-slider',
+    name: 'RangeSlider',
+    category: 'Tambahan',
+    categorySlug: 'tambahan',
+    noPreview: true,
+    summary: 'Penggeser dua ibu jari (bawah/atas) dalam satu rentang dengan jaminan min <= low <= high <= max, langkah snap, dan perpindahan ibu jari via Tab.',
+    code: `use nyawit_components::extra::RangeSlider;
+use nyawit_components::general::Key;
+
+let mut harga = RangeSlider::new("Harga", 20.0, 80.0, 0.0, 100.0).with_step(5.0);
+assert!(harga.handle_key(Key::Right));
+assert!(harga.handle_key(Key::Tab));
+assert!(harga.handle_key(Key::Left));
+assert_eq!((harga.low, harga.high), (25.0, 75.0));`,
+    api: [
+      { symbol: 'RangeSlider::new(label, low, high, min, max).with_step(s)', desc: 'Inisialisasi rentang terurut aman dengan snap langkah.' },
+      { symbol: 'set_low(v) / set_high(v)', desc: 'Menjaga batas bawah dan atas tetap valid tanpa saling melewati.' },
+      { symbol: 'handle_key(Key)', desc: 'Panah menggeser ibu jari aktif, Tab berpindah ibu jari, Home/End ke ujung.' },
+    ],
+  },
+  {
+    slug: 'split-button',
+    name: 'SplitButton',
+    category: 'Tambahan',
+    categorySlug: 'tambahan',
+    noPreview: true,
+    summary: 'Tombol utama yang dipasangkan dengan chevron di sampingnya untuk membuka menu aksi terkait.',
+    code: `use nyawit_components::extra::{MenuAction, SplitButton};
+use nyawit_components::general::Key;
+
+let mut simpan = SplitButton::new(
+    "Simpan",
+    vec![MenuAction::new("Simpan sebagai…"), MenuAction::new("Ekspor")],
+);
+assert!(simpan.handle_key(Key::Down));
+assert!(simpan.open);
+assert!(simpan.handle_key(Key::Escape));
+assert!(!simpan.open);`,
+    api: [
+      { symbol: 'MenuAction::new(label) / MenuAction::with_icon(icon, label) / .disabled()', desc: 'Aksi tambahan di dalam menu dropdown tombol belah.' },
+      { symbol: 'open_menu() / close_menu() / toggle_open() / select_action(i)', desc: 'Kontrol keterbukaan menu dan eksekusi aksi terpilih.' },
+      { symbol: 'handle_key(Key) / tone / disabled / focused', desc: 'Navigasi panah, Enter/Space, Escape, serta dukungan tema nada.' },
+    ],
+  },
+  {
+    slug: 'button-group',
+    name: 'ButtonGroup',
+    category: 'Tambahan',
+    categorySlug: 'tambahan',
+    noPreview: true,
+    summary: 'Grup tombol pilihan tunggal mendatar atau tegak dengan fokus bergerak (roving) mengikuti panah.',
+    code: `use nyawit_components::extra::{ButtonGroup, MenuAction};
+use nyawit_components::general::Key;
+
+let mut rata = ButtonGroup::new(
+    "Rata teks",
+    vec![
+        MenuAction::new("Kiri"),
+        MenuAction::new("Tengah"),
+        MenuAction::new("Kanan"),
+    ],
+);
+assert!(rata.handle_key(Key::Right));
+assert!(rata.handle_key(Key::Enter));
+assert_eq!(rata.selected, Some(1));`,
+    api: [
+      { symbol: 'ButtonGroup::new(label, options) / select(idx)', desc: 'Mengatur pilihan tunggal aktif dalam grup tombol.' },
+      { symbol: 'orientation: Orientation', desc: 'Mendukung susunan horizontal maupun vertical.' },
+      { symbol: 'handle_key(Key)', desc: 'Panah sesuai orientasi memindahkan fokus, Home/End ke ujung, Enter/Space memilih.' },
+    ],
+  },
+  {
+    slug: 'fab-menu',
+    name: 'FabMenu',
+    category: 'Tambahan',
+    categorySlug: 'tambahan',
+    noPreview: true,
+    summary: 'Tombol aksi melayang (FAB) yang membuka menu aksi kecil di atasnya; ikon utama berubah menjadi × saat terbuka.',
+    code: `use nyawit_components::extra::{FabMenu, MenuAction};
+use nyawit_components::general::Key;
+
+let mut buat = FabMenu::new(
+    "Buat baru",
+    vec![MenuAction::new("Berkas"), MenuAction::new("Folder")],
+);
+assert!(buat.handle_key(Key::Enter));
+assert!(buat.open);
+assert!(buat.handle_key(Key::Escape));
+assert!(!buat.open);`,
+    api: [
+      { symbol: 'FabMenu::new(label, actions) / icon: String', desc: 'Inisialisasi FAB dengan ikon bawaan "add" dan daftar MenuAction.' },
+      { symbol: 'toggle_open() / select_action(idx)', desc: 'Membuka/menutup daftar melayang dan memilih aksi aktif.' },
+      { symbol: 'handle_key(Key)', desc: 'Enter/Space membuka atau memilih sorotan, Up/Down bernavigasi, Escape menutup.' },
+    ],
+  },
+  {
+    slug: 'side-sheet',
+    name: 'SideSheet',
+    category: 'Tambahan',
+    categorySlug: 'tambahan',
+    noPreview: true,
+    summary: 'Panel lembar sisi (kiri atau kanan) berisi judul dan isi, dapat ditutup lewat tombol × atau Escape.',
+    code: `use nyawit_components::extra::SideSheet;
+use nyawit_components::general::Key;
+
+let mut detail = SideSheet::new("Detail berkas", "lib.rs — 2.776 baris");
+assert!(detail.open);
+assert!(detail.handle_key(Key::Escape));
+assert!(!detail.open);
+detail.show();`,
+    api: [
+      { symbol: 'SideSheet::new(title, body) / side: SheetSide', desc: 'Menempel di SheetSide::Left atau SheetSide::Right dengan lebar default 320px.' },
+      { symbol: 'show() / dismiss() / dismissible: bool', desc: 'Mengatur tampilan panel; jika dismissible == false, dismiss() menolak menutup.' },
+      { symbol: 'handle_key(Key)', desc: 'Escape menutup panel bila dismissible.' },
     ],
   },
 ]

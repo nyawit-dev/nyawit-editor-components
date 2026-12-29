@@ -2022,10 +2022,17 @@ impl ToolCallCard {
         }
 
         let theme = theme.clone();
+        let context = render_context();
         container(column(body).spacing(6.0))
             .width(Length::Fill)
             .padding(6.0)
-            .style(move |_theme| surface_style(&theme, 8.0))
+            .style(move |_theme| {
+                let mut style = surface_style(&theme, 8.0);
+                if let Some(context) = context {
+                    style.text_color = Some(iced_color(context.apply_to_color(theme.foreground)));
+                }
+                style
+            })
             .into()
     }
 }
@@ -2176,28 +2183,50 @@ impl PromptInput {
                     selection: iced_color(input_theme.selection),
                 }
             });
+        let can_submit = self.can_submit();
         let theme_send = theme.clone();
+        let send_fg = if can_submit {
+            theme.foreground
+        } else {
+            faint(theme)
+        };
         let send =
-            button(bold_text("➤", 11.5, theme.foreground, true))
+            button(bold_text("➤", 11.5, send_fg, true))
                 .padding([0.0, 8.0])
                 .height(24.0)
-                // Sama seperti Enter: prompt kosong tidak dikirim.
-                .on_press_maybe(self.can_submit().then(|| {
+                // Sama seperti Enter: prompt kosong atau nonaktif tidak dikirim.
+                .on_press_maybe(can_submit.then(|| {
                     ComponentEvent::Submitted("prompt-input".to_string(), self.value.clone())
                 }))
-                .style(move |_theme, status| button::Style {
-                    background: Some(Background::Color(iced_color(match status {
-                        button::Status::Hovered | button::Status::Pressed => hover(&theme_send),
-                        _ => raised(&theme_send),
-                    }))),
-                    text_color: iced_color(theme_send.foreground),
-                    border: Border {
-                        color: iced_color(theme_send.border),
-                        width: 1.0,
-                        radius: 5.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: false,
+                .style(move |_theme, status| {
+                    let bg = if !can_submit {
+                        theme_send.current_line
+                    } else {
+                        match status {
+                            button::Status::Hovered | button::Status::Pressed => hover(&theme_send),
+                            _ => raised(&theme_send),
+                        }
+                    };
+                    let fg = if can_submit {
+                        theme_send.foreground
+                    } else {
+                        faint(&theme_send)
+                    };
+                    button::Style {
+                        background: Some(Background::Color(iced_color(bg))),
+                        text_color: iced_color(fg),
+                        border: Border {
+                            color: iced_color(if can_submit {
+                                theme_send.border
+                            } else {
+                                theme_send.border.with_alpha(97)
+                            }),
+                            width: 1.0,
+                            radius: 5.0.into(),
+                        },
+                        shadow: Shadow::default(),
+                        snap: false,
+                    }
                 });
         let theme_box = theme.clone();
         let focused = self.focused;
@@ -2209,7 +2238,7 @@ impl PromptInput {
         .padding([6.0, 10.0])
         .width(Length::Fill)
         .style(move |_theme| {
-            flat_container(
+            let mut style = flat_container(
                 theme_box.background,
                 theme_box.foreground,
                 if focused {
@@ -2219,55 +2248,88 @@ impl PromptInput {
                 },
                 1.0,
                 8.0,
-            )
+            );
+            if let Some(context) = context {
+                style.text_color = Some(iced_color(context.apply_to_color(theme_box.foreground)));
+            }
+            style
         })
         .into()
     }
 }
 
 impl AgentPanel {
-    /// Panel agen lama: kepala "🤖" aksen 14px + "Agen Nyawit" tebal
-    /// 12.5px + pil "siap"; kotak pesan `raised` padding 9 radius 8
-    /// berisi dua pesan terakhir "{peran}: {isi}" 11.5px (pengguna
-    /// foreground, agen aksen); kotak prompt di bawahnya.
+    /// Panel agen: kepala menampilkan judul & status dari utas aktif
+    /// (fallback "Agen Nyawit" / "siap" bila kosong), daftar pesan
+    /// memakai komponen [`AgentMessage`] (beserta [`ToolCallCard`])
+    /// di dalam `scrollable`, dan kotak prompt di bawahnya.
     pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
-        let mut messages: Vec<Element<'_, ComponentEvent>> = Vec::new();
-        if let Some(thread) = self.active_thread() {
-            let start = thread.messages.len().saturating_sub(2);
-            for message in &thread.messages[start..] {
-                let color = if message.role == AgentRole::User {
-                    theme.foreground
+        let (title, status_label, status_tone) = match self.active_thread() {
+            Some(thread) => {
+                let raw_title = thread.display_title().trim();
+                let title = if raw_title.is_empty() {
+                    "Agen Nyawit".to_string()
                 } else {
-                    theme.accent
+                    raw_title.to_string()
                 };
-                messages.push(themed_text(
-                    format!("{}: {}", message.role.label(), message.content),
-                    11.5,
-                    color,
-                ));
+                if thread.archived {
+                    (title, "terarsip", theme.line_number)
+                } else if thread.is_busy() {
+                    (title, "bekerja", theme.syntax.number)
+                } else {
+                    (title, "siap", theme.accent)
+                }
             }
-        }
+            None => ("Agen Nyawit".to_string(), "siap", theme.accent),
+        };
+        let messages_content: Element<'_, ComponentEvent> = match self.active_thread() {
+            Some(thread) if !thread.messages.is_empty() => scrollable(
+                column(
+                    thread
+                        .messages
+                        .iter()
+                        .map(|message| message.view(theme))
+                        .collect::<Vec<_>>(),
+                )
+                .spacing(8.0)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(220.0))
+            .into(),
+            _ => muted_text("Belum ada pesan", 11.5, theme),
+        };
         let theme_box = theme.clone();
+        let context = render_context();
         column(vec![
             row(vec![
                 themed_text("🤖", 14.0, theme.accent),
-                bold_text("Agen Nyawit", 12.5, theme.foreground, false),
-                pill("siap".to_string(), theme.accent, accent_bg(theme)),
+                bold_text(title, 12.5, theme.foreground, false),
+                pill(
+                    status_label.to_string(),
+                    status_tone,
+                    theme.background.blend(status_tone, 0.28),
+                ),
             ])
             .spacing(8)
             .align_y(Alignment::Center)
             .into(),
-            container(column(messages).spacing(8).width(Length::Fill))
+            container(messages_content)
                 .padding(9.0)
                 .width(Length::Fill)
                 .style(move |_theme| {
-                    flat_container(
+                    let mut style = flat_container(
                         raised(&theme_box),
                         theme_box.foreground,
                         theme_box.border,
                         1.0,
                         8.0,
-                    )
+                    );
+                    if let Some(context) = context {
+                        style.text_color =
+                            Some(iced_color(context.apply_to_color(theme_box.foreground)));
+                    }
+                    style
                 })
                 .into(),
             self.prompt.view(theme),
@@ -2282,27 +2344,42 @@ impl KeybindingDisplay {
     /// Satu chip kbd lama berisi format utuh: padding 6x2, radius 5,
     /// latar `raised` berbingkai, mono 11px foreground.
     pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
-        let theme = theme.clone();
+        let theme_box = theme.clone();
+        let context = render_context();
         container(
             text(self.format())
                 .size(context_font_size(11.0))
-                .font(Font::MONOSPACE)
+                .font(crate::fonts::mono_font(theme))
                 .color(iced_color(context_text_color(theme.foreground))),
         )
         .padding([2.0, 6.0])
         .style(move |_theme| {
-            flat_container(raised(&theme), theme.foreground, theme.border, 1.0, 5.0)
+            let mut style = flat_container(
+                raised(&theme_box),
+                theme_box.foreground,
+                theme_box.border,
+                1.0,
+                5.0,
+            );
+            if let Some(context) = context {
+                style.text_color = Some(iced_color(context.apply_to_color(theme_box.foreground)));
+            }
+            style
         })
         .into()
     }
 }
 
 impl DiagnosticIndicator {
-    /// Pil lama per tingkat ("✕ 2 Error" merah, "⚠ 1 Warning"
-    /// peringatan, "ℹ 1 Info" biru) di atas latar `raised`, ringkasan
-    /// redup 11.5px di bawahnya.
+    /// Pil per tingkat keparahan ("✕ N error", "⚠ N peringatan",
+    /// "ℹ N info", serta "◐ N petunjuk" bila ada/diisi) di atas latar
+    /// `raised`, ringkasan redup 11.5px di bawahnya.
+    ///
+    /// Catatan: nilai bawaan (`DiagnosticIndicator::default()`) mulai
+    /// dari `0` sampai diisi lewat [`DiagnosticIndicator::new`] atau
+    /// memperbarui field `counts`.
     pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
-        let pills = row(vec![
+        let mut pill_items: Vec<Element<'_, ComponentEvent>> = vec![
             pill(
                 format!(
                     "{} {} {}",
@@ -2333,9 +2410,20 @@ impl DiagnosticIndicator {
                 theme.syntax.function,
                 raised(theme),
             ),
-        ])
-        .spacing(8)
-        .align_y(Alignment::Center);
+        ];
+        if self.counts.hints > 0 {
+            pill_items.push(pill(
+                format!(
+                    "{} {} {}",
+                    DiagnosticSeverity::Hint.symbol(),
+                    self.counts.hints,
+                    DiagnosticSeverity::Hint.label()
+                ),
+                muted(theme),
+                raised(theme),
+            ));
+        }
+        let pills = row(pill_items).spacing(8).align_y(Alignment::Center);
         column(vec![
             pills.into(),
             themed_text(self.counts.summary(), 11.5, muted(theme)),
@@ -2681,5 +2769,40 @@ mod tests {
         assert!(clean.is_clean());
         assert_eq!(clean.summary(), "Bersih");
         assert_eq!(clean.tone(), Tone::Success);
+    }
+
+    #[test]
+    fn tool_call_card_captures_render_context_and_agent_panel_renders() {
+        use crate::style::{with_render_context, RenderStyleContext, StyleOverride};
+        let theme = Theme::hutan_malam();
+        let mut card = ToolCallCard::new("baca_berkas");
+        card.detail = Some("src/lib.rs".to_string());
+        let mut override_style = StyleOverride::default();
+        override_style.colors.enabled.foreground = Some(Color::rgb(0xFF, 0x00, 0xAA));
+        let context = RenderStyleContext::from_override(&override_style, &theme, None);
+        with_render_context(context, || {
+            let _ = card.view(&theme);
+        });
+        assert_eq!(
+            context.apply_to_color(theme.foreground),
+            Color::rgb(0xFF, 0x00, 0xAA)
+        );
+
+        let mut thread = AgentThread::new("t-1", "Refactor");
+        let mut assistant = AgentMessage::new(AgentRole::Assistant, "Memeriksa");
+        assistant.tool_calls.push(card);
+        thread.add_message(AgentMessage::new(AgentRole::User, "Halo"));
+        thread.add_message(assistant);
+        let mut panel = AgentPanel::new();
+        panel.add_thread(thread);
+        let _ = panel.view(&theme);
+
+        let indicator = DiagnosticIndicator::new(DiagnosticCounts::from_severities([
+            DiagnosticSeverity::Error,
+            DiagnosticSeverity::Hint,
+        ]));
+        let _ = indicator.view(&theme);
+        assert_eq!(indicator.counts.errors, 1);
+        assert_eq!(indicator.counts.hints, 1);
     }
 }

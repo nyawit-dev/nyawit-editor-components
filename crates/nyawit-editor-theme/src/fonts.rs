@@ -67,6 +67,15 @@ impl FontChoice {
     }
 }
 
+/// Gaya kemiringan berkas font terbundel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FontStyle {
+    /// Tegak (normal).
+    Normal,
+    /// Miring (*italic*).
+    Italic,
+}
+
 /// Satu berkas font terbundel beserta metadatanya.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BundledFont {
@@ -84,6 +93,25 @@ impl BundledFont {
     /// ditaruh dan tersemat saat build).
     pub const fn is_available(&self) -> bool {
         !self.bytes.is_empty()
+    }
+
+    /// Bobot numerik font (skala CSS/OpenType: 400 = Regular,
+    /// 500 = Medium, 600 = SemiBold, 700 = Bold).
+    pub const fn weight(&self) -> u16 {
+        match self.file_name.as_bytes() {
+            b"Inter-Medium.ttf" => 500,
+            b"Inter-SemiBold.ttf" => 600,
+            b"Inter-Bold.ttf" | b"JetBrainsMono-Bold.ttf" => 700,
+            _ => 400,
+        }
+    }
+
+    /// Gaya kemiringan font (`Normal` atau `Italic`).
+    pub const fn style(&self) -> FontStyle {
+        match self.file_name.as_bytes() {
+            b"Inter-Italic.ttf" | b"JetBrainsMono-Italic.ttf" => FontStyle::Italic,
+            _ => FontStyle::Normal,
+        }
     }
 }
 
@@ -156,22 +184,34 @@ pub const BUNDLED_FONTS: [BundledFont; 8] = [
     JETBRAINS_MONO_ITALIC,
 ];
 
-/// Apakah semua berkas font terbundel ada. Bila `false`, pilihan
-/// [`FontChoice::Bundled`] belum bisa dipenuhi dan pemakai harus
-/// jatuh ke font sistem sampai berkas resmi ditaruh di
-/// `assets/fonts/` (lihat README di folder itu).
-pub fn bundled_fonts_available() -> bool {
-    BUNDLED_FONTS.iter().all(BundledFont::is_available)
+fn bundle_complete(fonts: &[BundledFont]) -> bool {
+    fonts.iter().all(BundledFont::is_available)
 }
 
-/// Byte font terbundel yang tersedia, untuk didaftarkan satu per satu
-/// ke toolkit grafis (mis. `iced` `Application::font` per byte).
-/// Berkas yang belum ada dilewati, bukan didaftarkan sebagai kosong.
-pub fn bundled_font_bytes() -> impl Iterator<Item = &'static [u8]> {
-    BUNDLED_FONTS
+fn complete_bundle_bytes(fonts: &[BundledFont]) -> impl Iterator<Item = &'static [u8]> + '_ {
+    let available = bundle_complete(fonts);
+    fonts
         .iter()
-        .filter(|font| font.is_available())
+        .filter(move |_| available)
         .map(|font| font.bytes)
+}
+
+/// Apakah semua berkas font terbundel ada lengkap. Bila `false`
+/// (kosong atau hanya sebagian berkas), pilihan [`FontChoice::Bundled`]
+/// belum bisa dipenuhi, [`bundled_font_bytes`] tidak mengembalikan byte
+/// apa pun, dan pemakai harus jatuh ke font sistem sampai seluruh berkas
+/// resmi ditaruh di `assets/fonts/` (lihat README di folder itu).
+pub fn bundled_fonts_available() -> bool {
+    bundle_complete(&BUNDLED_FONTS)
+}
+
+/// Byte font terbundel bila seluruh set tersedia lengkap, untuk
+/// didaftarkan satu per satu ke toolkit grafis (mis. `iced`
+/// `Application::font` per byte). Bila bundle tidak lengkap atau kosong,
+/// iterator ini tidak menghasilkan apa pun agar konsisten dengan
+/// [`bundled_fonts_available`].
+pub fn bundled_font_bytes() -> impl Iterator<Item = &'static [u8]> {
+    complete_bundle_bytes(&BUNDLED_FONTS)
 }
 
 /// Teks lisensi SIL OFL 1.1 Inter, persis seperti dari rilis resminya.
@@ -215,19 +255,74 @@ mod tests {
             assert!(
                 font.bytes.starts_with(&[0x00, 0x01, 0x00, 0x00])
                     || font.bytes.starts_with(b"ttcf")
-                    || font.bytes.starts_with(b"OTTO"),
+                    || font.bytes.starts_with(b"OTTO")
+                    || font.bytes.starts_with(b"true"),
                 "{} bukan berkas font yang dikenal",
                 font.file_name
             );
         }
-        assert_eq!(
-            bundled_font_bytes().count(),
-            BUNDLED_FONTS.iter().filter(|f| f.is_available()).count()
-        );
+        if bundled_fonts_available() {
+            assert_eq!(bundled_font_bytes().count(), BUNDLED_FONTS.len());
+        } else {
+            assert_eq!(bundled_font_bytes().count(), 0);
+        }
         assert_eq!(
             bundled_fonts_available(),
             BUNDLED_FONTS.iter().all(|f| f.is_available())
         );
+    }
+
+    #[test]
+    fn bundle_parsial_dilaporkan_tidak_tersedia_dan_kosong() {
+        let partial = [
+            BundledFont {
+                file_name: "Inter-Regular.ttf",
+                family: INTER_FAMILY,
+                bytes: &[0x00, 0x01, 0x00, 0x00],
+            },
+            BundledFont {
+                file_name: "Inter-Bold.ttf",
+                family: INTER_FAMILY,
+                bytes: &[],
+            },
+        ];
+        assert!(!bundle_complete(&partial));
+        assert_eq!(complete_bundle_bytes(&partial).count(), 0);
+
+        let complete = [
+            BundledFont {
+                file_name: "Inter-Regular.ttf",
+                family: INTER_FAMILY,
+                bytes: &[0x00, 0x01, 0x00, 0x00],
+            },
+            BundledFont {
+                file_name: "Inter-Bold.ttf",
+                family: INTER_FAMILY,
+                bytes: b"OTTO",
+            },
+        ];
+        assert!(bundle_complete(&complete));
+        assert_eq!(complete_bundle_bytes(&complete).count(), 2);
+    }
+
+    #[test]
+    fn metadata_weight_dan_style_sesuai() {
+        assert_eq!(INTER_REGULAR.weight(), 400);
+        assert_eq!(INTER_REGULAR.style(), FontStyle::Normal);
+        assert_eq!(INTER_MEDIUM.weight(), 500);
+        assert_eq!(INTER_MEDIUM.style(), FontStyle::Normal);
+        assert_eq!(INTER_SEMIBOLD.weight(), 600);
+        assert_eq!(INTER_SEMIBOLD.style(), FontStyle::Normal);
+        assert_eq!(INTER_BOLD.weight(), 700);
+        assert_eq!(INTER_BOLD.style(), FontStyle::Normal);
+        assert_eq!(INTER_ITALIC.weight(), 400);
+        assert_eq!(INTER_ITALIC.style(), FontStyle::Italic);
+        assert_eq!(JETBRAINS_MONO_REGULAR.weight(), 400);
+        assert_eq!(JETBRAINS_MONO_REGULAR.style(), FontStyle::Normal);
+        assert_eq!(JETBRAINS_MONO_BOLD.weight(), 700);
+        assert_eq!(JETBRAINS_MONO_BOLD.style(), FontStyle::Normal);
+        assert_eq!(JETBRAINS_MONO_ITALIC.weight(), 400);
+        assert_eq!(JETBRAINS_MONO_ITALIC.style(), FontStyle::Italic);
     }
 
     #[test]

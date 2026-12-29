@@ -10,7 +10,7 @@
 //! kecuali label nomor baris gutter yang memang untuk ditampilkan ke
 //! pengguna sehingga berbasis satu.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::general::{Breadcrumb, Key};
 use crate::native::{
@@ -19,7 +19,7 @@ use crate::native::{
 };
 use crate::style::ComponentState;
 use crate::{TabBar, Tone};
-use iced::widget::canvas::{self, Canvas, Frame, Geometry, Stroke};
+use iced::widget::canvas::{self, Canvas, Geometry, Stroke};
 use iced::widget::{button, column, container, row, space, text, text_input};
 use iced::{alignment, Background, Border, Element, Length, Point, Shadow, Size};
 use nyawit_editor_theme::{Color, Theme};
@@ -525,16 +525,35 @@ impl MinimapTextureCache {
         total_lines: usize,
         build: impl FnOnce() -> MinimapTexture,
     ) -> Arc<MinimapTexture> {
-        if !self.is_valid(buffer_version, total_lines) {
-            self.texture = Some(Arc::new(build()));
+        if let Some(texture) = self
+            .texture
+            .as_ref()
+            .filter(|texture| texture.is_current(buffer_version, total_lines))
+        {
+            return Arc::clone(texture);
         }
-        Arc::clone(self.texture.as_ref().expect("tekstur baru saja dibangun"))
+        let texture = Arc::new(build());
+        self.texture = Some(Arc::clone(&texture));
+        texture
     }
 
     /// Membuang tekstur tersimpan, mis. sesudah tema berganti.
     pub fn invalidate(&mut self) {
         self.texture = None;
     }
+}
+
+/// Batas baris gambar minimap agar `height_rows` raksasa tidak membuat
+/// canvas setinggi puluhan ribu piksel di dalam kolom gulir.
+const MINIMAP_MAX_ROWS: usize = 200;
+
+/// Hitung `(a * b) / denom` memakai `u128` agar tidak overflow pada
+/// dokumen atau `height_rows` berukuran sangat besar.
+fn mul_div_usize(a: usize, b: usize, denom: usize) -> usize {
+    if denom == 0 {
+        return 0;
+    }
+    ((a as u128).saturating_mul(b as u128) / denom as u128) as usize
 }
 
 /// Minimap: peta kecil seluruh dokumen yang diskalakan ke baris-baris
@@ -593,6 +612,12 @@ impl Minimap {
         self.total_lines.min(self.height_rows)
     }
 
+    /// Baris minimap efektif yang dipakai `view()`, `viewport_rect()`,
+    /// dan hit-test klik (`<= MINIMAP_MAX_ROWS`).
+    pub fn effective_rows(&self) -> usize {
+        self.rows().min(MINIMAP_MAX_ROWS)
+    }
+
     /// Skala pemampatan: berapa baris dokumen diwakili satu baris minimap.
     pub fn lines_per_row(&self) -> f32 {
         if self.rows() == 0 {
@@ -602,16 +627,19 @@ impl Minimap {
         }
     }
 
-    /// Baris minimap yang mewakili baris dokumen `line`.
-    pub fn row_for_line(&self, line: usize) -> Option<usize> {
-        let rows = self.rows();
+    fn row_for_line_in(&self, line: usize, rows: usize) -> Option<usize> {
         if rows == 0 || line >= self.total_lines {
             return None;
         }
-        if self.total_lines <= self.height_rows {
+        if self.total_lines <= rows {
             return Some(line);
         }
-        Some((line * rows / self.total_lines).min(rows - 1))
+        Some(mul_div_usize(line, rows, self.total_lines).min(rows - 1))
+    }
+
+    /// Baris minimap yang mewakili baris dokumen `line`.
+    pub fn row_for_line(&self, line: usize) -> Option<usize> {
+        self.row_for_line_in(line, self.rows())
     }
 
     /// Rentang baris dokumen (awal inklusif, akhir eksklusif) yang
@@ -622,11 +650,11 @@ impl Minimap {
             return None;
         }
         if self.total_lines <= self.height_rows {
-            return Some((row, row + 1));
+            return Some((row, row.saturating_add(1)));
         }
-        let start = row * self.total_lines / rows;
-        let end = ((row + 1) * self.total_lines / rows)
-            .max(start + 1)
+        let start = mul_div_usize(row, self.total_lines, rows);
+        let end = mul_div_usize(row.saturating_add(1), self.total_lines, rows)
+            .max(start.saturating_add(1))
             .min(self.total_lines);
         Some((start, end))
     }
@@ -665,7 +693,9 @@ impl Minimap {
 
     /// Baris dokumen terakhir yang terlihat (eksklusif).
     pub fn viewport_end(&self) -> usize {
-        (self.viewport_start + self.viewport_lines.max(1)).min(self.total_lines)
+        self.viewport_start
+            .saturating_add(self.viewport_lines.max(1))
+            .min(self.total_lines)
     }
 
     /// Benar bila `line` sedang terlihat di editor.
@@ -673,19 +703,20 @@ impl Minimap {
         line >= self.viewport_start && line < self.viewport_end()
     }
 
-    /// Persegi viewport dalam satuan baris minimap dan baris dokumen.
+    /// Persegi viewport dalam satuan baris minimap efektif
+    /// (`<= MINIMAP_MAX_ROWS`) dan baris dokumen.
     ///
     /// Mengembalikan `None` untuk dokumen kosong atau area minimap
     /// setinggi nol.
     pub fn viewport_rect(&self) -> Option<MinimapViewport> {
-        let rows = self.rows();
+        let rows = self.effective_rows();
         if rows == 0 {
             return None;
         }
         let start_line = self.viewport_start.min(self.total_lines - 1);
-        let end_line = self.viewport_end().max(start_line + 1);
-        let start_row = self.row_for_line(start_line)?;
-        let end_row = (self.row_for_line(end_line - 1)? + 1).min(rows);
+        let end_line = self.viewport_end().max(start_line.saturating_add(1));
+        let start_row = self.row_for_line_in(start_line, rows)?;
+        let end_row = (self.row_for_line_in(end_line - 1, rows)? + 1).min(rows);
         Some(MinimapViewport {
             start_row,
             end_row: end_row.max(start_row + 1).min(rows),
@@ -1645,7 +1676,7 @@ impl FindReplaceBar {
         let mut new_text = String::with_capacity(text.len());
         let mut cursor = 0;
         let mut replaced = 0;
-        for found in self.matches.clone() {
+        for &found in &self.matches {
             if found.start < cursor || !is_valid_range(text, found) {
                 continue;
             }
@@ -1678,16 +1709,20 @@ fn is_valid_range(text: &str, found: FindMatch) -> bool {
         && text.is_char_boundary(found.end)
 }
 
-fn chars_equal(a: char, b: char, case_sensitive: bool) -> bool {
-    if case_sensitive {
-        a == b
-    } else {
-        a.to_lowercase().eq(b.to_lowercase())
-    }
-}
-
 fn is_word_char(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
+}
+
+fn has_word_boundaries(text: &str, start: usize, end: usize) -> bool {
+    let before_ok = text[..start]
+        .chars()
+        .next_back()
+        .is_none_or(|character| !is_word_char(character));
+    let after_ok = text[end..]
+        .chars()
+        .next()
+        .is_none_or(|character| !is_word_char(character));
+    before_ok && after_ok
 }
 
 fn find_literal_matches(
@@ -1696,36 +1731,93 @@ fn find_literal_matches(
     case_sensitive: bool,
     whole_word: bool,
 ) -> Vec<FindMatch> {
-    let query_chars: Vec<char> = query.chars().collect();
-    if query_chars.is_empty() {
+    if query.is_empty() || text.is_empty() {
         return Vec::new();
     }
-    let text_chars: Vec<(usize, char)> = text.char_indices().collect();
-    let mut matches = Vec::new();
-    let mut index = 0;
-    while index + query_chars.len() <= text_chars.len() {
-        let matched = query_chars.iter().enumerate().all(|(offset, expected)| {
-            chars_equal(text_chars[index + offset].1, *expected, case_sensitive)
-        });
-        if matched {
-            let before_ok = !whole_word || index == 0 || !is_word_char(text_chars[index - 1].1);
-            let after_index = index + query_chars.len();
-            let after_ok = !whole_word
-                || after_index >= text_chars.len()
-                || !is_word_char(text_chars[after_index].1);
-            if before_ok && after_ok {
-                let start = text_chars[index].0;
-                let end = if after_index < text_chars.len() {
-                    text_chars[after_index].0
-                } else {
-                    text.len()
-                };
+    if case_sensitive {
+        let mut matches = Vec::new();
+        let mut search_from = 0;
+        while let Some(relative) = text[search_from..].find(query) {
+            let start = search_from + relative;
+            let end = start + query.len();
+            if !whole_word || has_word_boundaries(text, start, end) {
                 matches.push(FindMatch { start, end });
-                index = after_index;
-                continue;
+                search_from = end;
+            } else {
+                let step = text[start..].chars().next().map_or(1, char::len_utf8);
+                search_from = start + step;
             }
         }
-        index += 1;
+        return matches;
+    }
+    if text.is_ascii() && query.is_ascii() {
+        let haystack = text.as_bytes();
+        let needle = query.as_bytes();
+        let mut matches = Vec::new();
+        let mut start = 0;
+        while start + needle.len() <= haystack.len() {
+            if haystack[start..start + needle.len()].eq_ignore_ascii_case(needle) {
+                let end = start + needle.len();
+                let before_ok =
+                    !whole_word || start == 0 || !is_word_char(haystack[start - 1] as char);
+                let after_ok =
+                    !whole_word || end >= haystack.len() || !is_word_char(haystack[end] as char);
+                if before_ok && after_ok {
+                    matches.push(FindMatch { start, end });
+                    start = end;
+                    continue;
+                }
+            }
+            start += 1;
+        }
+        return matches;
+    }
+    // Streaming case-insensitive Unicode tanpa mengalokasikan seluruh dokumen.
+    let query_lower: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+    if query_lower.is_empty() {
+        return Vec::new();
+    }
+    let mut matches = Vec::new();
+    let mut start = 0;
+    while start < text.len() {
+        let mut iter = text[start..].char_indices();
+        let mut qi = 0;
+        let mut end = start;
+        let mut matched = true;
+        while qi < query_lower.len() {
+            let Some((relative, character)) = iter.next() else {
+                matched = false;
+                break;
+            };
+            let ch_end = start + relative + character.len_utf8();
+            if character.is_ascii() {
+                if character.to_ascii_lowercase() != query_lower[qi] {
+                    matched = false;
+                    break;
+                }
+                qi += 1;
+                end = ch_end;
+            } else {
+                for lower in character.to_lowercase() {
+                    if qi >= query_lower.len() || lower != query_lower[qi] {
+                        matched = false;
+                        break;
+                    }
+                    qi += 1;
+                }
+                if !matched {
+                    break;
+                }
+                end = ch_end;
+            }
+        }
+        if matched && (!whole_word || has_word_boundaries(text, start, end)) {
+            matches.push(FindMatch { start, end });
+            start = end;
+            continue;
+        }
+        let step = text[start..].chars().next().map_or(1, char::len_utf8);
+        start += step;
     }
     matches
 }
@@ -2175,20 +2267,28 @@ fn input_style(theme: &Theme) -> impl Fn(&iced::Theme, text_input::Status) -> te
 }
 
 impl Gutter {
-    /// Gambar gutter lama: kotak lebar 92 padding-y 6 radius 7 latar
-    /// gutter berbingkai; baris padding 8x2 rata ujung: titik
-    /// diagnostik 6px, nomor 11.5px, lipatan 11px redup; baris aktif
-    /// latar baris saat ini. Klik baris melaporkan
+    /// Gambar gutter: lebar mengikuti [`Gutter::width_px`], padding-y 6
+    /// radius 7 latar gutter berbingkai; kolom kiri ke kanan sesuai
+    /// model: penanda Git, titik diagnostik 6px, nomor baris rata kanan
+    /// dengan font mono tema (bila ditampilkan), lalu penanda lipatan.
+    /// Bila jumlah baris melebihi `GUTTER_MAX_ROWS` (500), indikator sisa
+    /// baris ditampilkan di bawah. Klik baris melaporkan
     /// `Selected("Gutter", baris)`.
     pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
+        let mono = crate::fonts::mono_font(theme);
+        let gutter_width = self.width_px(8.5, 18.0);
         let shown = self.total_lines.min(GUTTER_MAX_ROWS);
-        let rows: Vec<Element<'_, ComponentEvent>> = (0..shown)
+        let mut rows: Vec<Element<'_, ComponentEvent>> = (0..shown)
             .map(|line| {
                 let current = self.current_line == Some(line);
+                let git_marker = self.git_marker(line);
+                let git_glyph = git_marker.map_or(" ", GitMarker::symbol);
+                let git_color = git_marker
+                    .map(|marker| marker.tone().color(theme))
+                    .unwrap_or(theme.gutter_background);
                 let dot_color = self
                     .diagnostic(line)
-                    .map(|severity| severity_color(severity, theme))
-                    .unwrap_or(theme.gutter_background);
+                    .map(|severity| severity_color(severity, theme));
                 let number_color = if current {
                     theme.line_number_active
                 } else {
@@ -2196,33 +2296,51 @@ impl Gutter {
                 };
                 let fold = self.fold_marker(line).map_or(" ", FoldMarker::symbol);
                 let theme_row = theme.clone();
-                button(
-                    row(vec![
-                        container(space().width(6.0).height(6.0))
-                            .width(6.0)
-                            .height(6.0)
-                            .style(move |_| container::Style {
-                                text_color: None,
-                                background: Some(Background::Color(iced_color(dot_color))),
-                                border: Border {
-                                    color: iced_color(dot_color),
-                                    width: 0.0,
-                                    radius: 3.0.into(),
-                                },
-                                shadow: Shadow::default(),
-                                snap: false,
-                            })
+                let mut cells: Vec<Element<'_, ComponentEvent>> = vec![
+                    container(
+                        text(git_glyph)
+                            .size(context_font_size(11.5))
+                            .font(mono)
+                            .color(if git_marker.is_some() {
+                                iced_color(context_text_color(git_color))
+                            } else {
+                                iced::Color::TRANSPARENT
+                            }),
+                    )
+                    .width(Length::Fixed(8.0))
+                    .align_x(alignment::Horizontal::Center)
+                    .into(),
+                    container(space().width(6.0).height(6.0))
+                        .width(6.0)
+                        .height(6.0)
+                        .style(move |_| container::Style {
+                            text_color: None,
+                            background: dot_color.map(|color| Background::Color(iced_color(color))),
+                            border: Border {
+                                color: dot_color.map_or(iced::Color::TRANSPARENT, iced_color),
+                                width: 0.0,
+                                radius: 3.0.into(),
+                            },
+                            shadow: Shadow::default(),
+                            snap: false,
+                        })
+                        .into(),
+                ];
+                if self.show_line_numbers {
+                    cells.push(
+                        text(self.padded_line_number_label(line).unwrap_or_default())
+                            .size(context_font_size(11.5))
+                            .font(mono)
+                            .color(iced_color(context_text_color(number_color)))
                             .into(),
-                        themed_text(
-                            self.line_number_label(line).unwrap_or_default(),
-                            11.5,
-                            number_color,
-                        ),
-                        themed_text(fold, 11.0, muted(theme)),
-                    ])
-                    .spacing(8)
-                    .align_y(alignment::Vertical::Center)
-                    .width(Length::Fill),
+                    );
+                }
+                cells.push(themed_text(fold, 11.0, muted(theme)));
+                button(
+                    row(cells)
+                        .spacing(6)
+                        .align_y(alignment::Vertical::Center)
+                        .width(Length::Fill),
                 )
                 .padding([2.0, 8.0])
                 .width(Length::Fill)
@@ -2243,9 +2361,21 @@ impl Gutter {
                 .into()
             })
             .collect();
+        if self.total_lines > shown {
+            rows.push(
+                container(muted_text(
+                    format!("… +{}", self.total_lines - shown),
+                    10.5,
+                    theme,
+                ))
+                .width(Length::Fill)
+                .padding([2.0, 8.0])
+                .into(),
+            );
+        }
         let theme = theme.clone();
         container(column(rows).spacing(0))
-            .width(92.0)
+            .width(Length::Fixed(gutter_width))
             .padding([6.0, 0.0])
             .style(move |_| container::Style {
                 text_color: Some(iced_color(theme.foreground)),
@@ -2272,8 +2402,95 @@ struct MinimapProgram {
     texture: Option<Arc<MinimapTexture>>,
 }
 
+struct MinimapSignature {
+    rows: usize,
+    total_lines: usize,
+    viewport: Option<MinimapViewport>,
+    texture: Option<Weak<MinimapTexture>>,
+    texture_version: u64,
+    texture_lines: usize,
+    texture_max_column: usize,
+    bounds_bits: (u32, u32),
+    background: [u32; 4],
+    viewport_border: [u32; 4],
+}
+
+impl PartialEq for MinimapSignature {
+    fn eq(&self, other: &Self) -> bool {
+        let same_texture = match (&self.texture, &other.texture) {
+            (None, None) => true,
+            (Some(a), Some(b)) => match (a.upgrade(), b.upgrade()) {
+                (Some(a), Some(b)) => Arc::ptr_eq(&a, &b),
+                _ => false,
+            },
+            _ => false,
+        };
+        self.rows == other.rows
+            && self.total_lines == other.total_lines
+            && self.viewport == other.viewport
+            && same_texture
+            && self.texture_version == other.texture_version
+            && self.texture_lines == other.texture_lines
+            && self.texture_max_column == other.texture_max_column
+            && self.bounds_bits == other.bounds_bits
+            && self.background == other.background
+            && self.viewport_border == other.viewport_border
+    }
+}
+
+impl Eq for MinimapSignature {}
+
+struct MinimapCanvasState {
+    cache: canvas::Cache,
+    last_signature: std::cell::RefCell<Option<MinimapSignature>>,
+}
+
+impl Default for MinimapCanvasState {
+    fn default() -> Self {
+        Self {
+            cache: canvas::Cache::new(),
+            last_signature: std::cell::RefCell::new(None),
+        }
+    }
+}
+
+fn color_bits(color: iced::Color) -> [u32; 4] {
+    [
+        color.r.to_bits(),
+        color.g.to_bits(),
+        color.b.to_bits(),
+        color.a.to_bits(),
+    ]
+}
+
+impl MinimapProgram {
+    fn signature(&self, size: Size) -> MinimapSignature {
+        let (texture, texture_version, texture_lines, texture_max_column) = match &self.texture {
+            Some(tex) => (
+                Some(Arc::downgrade(tex)),
+                tex.buffer_version(),
+                tex.total_lines(),
+                tex.max_column(),
+            ),
+            None => (None, 0, 0, 0),
+        };
+        MinimapSignature {
+            rows: self.rows,
+            total_lines: self.total_lines,
+            viewport: self.viewport,
+            texture,
+            texture_version,
+            texture_lines,
+            texture_max_column,
+            bounds_bits: (size.width.to_bits(), size.height.to_bits()),
+            background: color_bits(self.background),
+            viewport_border: color_bits(self.viewport_border),
+        }
+    }
+}
+
 impl canvas::Program<ComponentEvent> for MinimapProgram {
-    type State = ();
+    type State = MinimapCanvasState;
 
     fn update(
         &self,
@@ -2286,9 +2503,10 @@ impl canvas::Program<ComponentEvent> for MinimapProgram {
             event
         {
             let position = cursor.position_in(bounds)?;
-            // Baris minimap lama berjarak 7px mulai padding 6.
-            let row = ((position.y - 6.0) / 7.0).floor().max(0.0);
+            // Baris minimap berjarak 7px mulai padding 6, dijepit ke baris efektif.
             let fraction = if self.rows > 0 {
+                let max_row = self.rows.saturating_sub(1) as f32;
+                let row = ((position.y - 6.0) / 7.0).floor().clamp(0.0, max_row);
                 (row / self.rows as f32).clamp(0.0, 1.0)
             } else {
                 0.0
@@ -2306,65 +2524,80 @@ impl canvas::Program<ComponentEvent> for MinimapProgram {
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &iced::Renderer,
         _theme: &iced::Theme,
         bounds: iced::Rectangle,
         _cursor: iced::mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), self.background);
-        // Tekstur asli: segmen token berwarna diskalakan ke baris
-        // minimap; baris minimap yang mewakili banyak baris dokumen
-        // menggambar contoh baris-barisnya bertumpuk (maks 8).
-        // Tanpa tekstur tidak ada batang karangan yang digambar.
-        if let Some(texture) = &self.texture {
-            let total = self.total_lines.max(1);
-            let rows = self.rows.max(1);
-            let scale = 52.0 / texture.max_column().max(40) as f32;
-            let mut drawn = 0_usize;
-            for row_index in 0..self.rows {
-                let line_start = row_index * total / rows;
-                let line_end = ((row_index + 1) * total / rows)
-                    .max(line_start + 1)
-                    .min(total);
-                let represented = line_end.saturating_sub(line_start).max(1);
-                let stride = represented.div_ceil(8).max(1);
-                let mut line = line_start;
-                while line < line_end && drawn < 6000 {
-                    for token in texture.line_tokens(line) {
-                        let x = 6.0 + token.start_column as f32 * scale;
-                        if x >= 62.0 {
-                            continue;
+        let signature = self.signature(bounds.size());
+        if state.last_signature.borrow().as_ref() != Some(&signature) {
+            state.cache.clear();
+            *state.last_signature.borrow_mut() = Some(signature);
+        }
+        let geometry = state.cache.draw(renderer, bounds.size(), |frame| {
+            frame.fill_rectangle(Point::ORIGIN, bounds.size(), self.background);
+            // Tekstur asli: segmen token berwarna diskalakan ke baris
+            // minimap; baris minimap yang mewakili banyak baris dokumen
+            // menggambar contoh baris-barisnya bertumpuk (maks 8).
+            // Tanpa tekstur tidak ada batang karangan yang digambar.
+            if let Some(texture) = &self.texture {
+                let total = self.total_lines.max(1);
+                let rows = self.rows.max(1);
+                let scale = 52.0 / texture.max_column().max(40) as f32;
+                let mut drawn = 0_usize;
+                for row_index in 0..self.rows {
+                    let line_start = mul_div_usize(row_index, total, rows);
+                    let line_end = mul_div_usize(row_index.saturating_add(1), total, rows)
+                        .max(line_start.saturating_add(1))
+                        .min(total);
+                    let represented = line_end.saturating_sub(line_start).max(1);
+                    let stride = represented.div_ceil(8).max(1);
+                    let mut line = line_start;
+                    while line < line_end && drawn < 6000 {
+                        for token in texture.line_tokens(line) {
+                            let x = 6.0 + token.start_column as f32 * scale;
+                            if x >= 62.0 {
+                                continue;
+                            }
+                            let width =
+                                ((token.end_column - token.start_column) as f32 * scale).max(1.0);
+                            frame.fill_rectangle(
+                                Point::new(x, 6.0 + row_index as f32 * 7.0),
+                                Size::new(width.min(62.0 - x), 4.0),
+                                iced::Color {
+                                    a: 0.8,
+                                    ..iced_color(token.color)
+                                },
+                            );
+                            drawn += 1;
                         }
-                        let width =
-                            ((token.end_column - token.start_column) as f32 * scale).max(1.0);
-                        frame.fill_rectangle(
-                            Point::new(x, 6.0 + row_index as f32 * 7.0),
-                            Size::new(width.min(62.0 - x), 4.0),
-                            iced::Color {
-                                a: 0.8,
-                                ..iced_color(token.color)
-                            },
-                        );
-                        drawn += 1;
+                        line = line.saturating_add(stride);
                     }
-                    line += stride;
                 }
             }
-        }
-        if let Some(viewport) = self.viewport {
-            let top = 6.0 + viewport.start_row as f32 * 7.0;
-            let height = ((viewport.end_row - viewport.start_row) as f32 * 7.0).max(14.0);
-            frame.stroke_rectangle(
-                Point::new(2.5, top + 0.5),
-                Size::new(59.0, (height - 1.0).max(1.0)),
-                Stroke::default()
-                    .with_color(self.viewport_border)
-                    .with_width(1.0),
-            );
-        }
-        vec![frame.into_geometry()]
+            if let Some(viewport) = self.viewport {
+                let max_row = self.rows.saturating_sub(1);
+                let start_row = viewport.start_row.min(max_row);
+                let end_row = viewport
+                    .end_row
+                    .min(self.rows)
+                    .max(start_row.saturating_add(1));
+                let rect_height = ((end_row.saturating_sub(start_row)) as f32 * 7.0)
+                    .max(14.0)
+                    .min((bounds.height - 1.0).max(1.0));
+                let max_top = (bounds.height - rect_height - 0.5).max(0.5);
+                let top = (6.0 + start_row as f32 * 7.0).clamp(0.5, max_top);
+                frame.stroke_rectangle(
+                    Point::new(2.5, top),
+                    Size::new(59.0, (rect_height - 1.0).max(1.0)),
+                    Stroke::default()
+                        .with_color(self.viewport_border)
+                        .with_width(1.0),
+                );
+            }
+        });
+        vec![geometry]
     }
 
     fn mouse_interaction(
@@ -2387,9 +2620,7 @@ impl Minimap {
     /// persegi viewport hanya berbingkai aksen. Klik melaporkan
     /// `ValueChanged("Minimap", pecahan baris)`.
     pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
-        // Batas gambar: height_rows raksasa tidak membuat canvas
-        // setinggi puluhan ribu piksel di dalam kolom gulir.
-        let rows = self.rows().min(200);
+        let rows = self.effective_rows();
         let height = 12.0 + rows as f32 * 7.0 - 3.0;
         let program = MinimapProgram {
             rows,
@@ -2547,15 +2778,16 @@ impl InlineDiagnostics {
 }
 
 impl CompletionPopup {
-    /// Gambar popup lama: panel padding 5 radius 9 `raised`
-    /// berbingkai jarak 2; baris padding 11x5 radius 6 (terpilih
-    /// aksen lembut, lain `raised`), label mono 12.5px, detail pudar
-    /// 10.5px di kanan. Klik melaporkan
-    /// `Selected("CompletionPopup", posisi)`. Tertutup kosong.
+    /// Gambar popup: panel padding 5 radius 9 `raised` berbingkai jarak 2;
+    /// baris padding 11x5 radius 6 (terpilih aksen lembut, lain `raised`),
+    /// lencana jenis penyelesaian, label mono tema 12.5px, detail pudar
+    /// 10.5px di kanan, serta indikator sisa item bila terpotong jendela.
+    /// Klik melaporkan `Selected("CompletionPopup", posisi)`. Tertutup kosong.
     pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
         if !self.open {
             return space().width(0.0).height(0.0).into();
         }
+        let mono = crate::fonts::mono_font(theme);
         let filtered = self.filtered_items();
         let selected = self.selected_index();
         // Jendela 12 baris di sekitar pilihan: daftar saran panjang
@@ -2564,68 +2796,109 @@ impl CompletionPopup {
         let window_start = selected
             .map_or(0, |position| position.saturating_sub(MAX_VISIBLE / 2))
             .min(filtered.len().saturating_sub(MAX_VISIBLE));
-        let rows: Vec<Element<'_, ComponentEvent>> = if filtered.is_empty() {
-            vec![muted_text("Tidak ada saran", 12.0, theme)]
+        let mut rows: Vec<Element<'_, ComponentEvent>> = Vec::new();
+        if filtered.is_empty() {
+            rows.push(muted_text("Tidak ada saran", 12.0, theme));
         } else {
-            filtered
-                .iter()
-                .enumerate()
-                .skip(window_start)
-                .take(MAX_VISIBLE)
-                .map(|(position, item)| {
-                    let label_color = if item.deprecated {
-                        theme.line_number
-                    } else {
-                        theme.foreground
-                    };
-                    let mut parts: Vec<Element<'_, ComponentEvent>> =
-                        vec![text(item.label.clone())
-                            .size(context_font_size(12.5))
-                            .font(iced::Font::MONOSPACE)
-                            .color(iced_color(context_text_color(label_color)))
-                            .into()];
-                    parts.push(space().width(Length::Fill).into());
-                    if let Some(detail) = &item.detail {
-                        parts.push(themed_text(detail.clone(), 10.5, faint(theme)));
-                    }
-                    let is_selected = selected == Some(position);
-                    let theme_row = theme.clone();
-                    button(
-                        row(parts)
-                            .spacing(8)
-                            .align_y(alignment::Vertical::Center)
-                            .width(Length::Fill),
-                    )
-                    .width(Length::Fill)
-                    .padding([5.0, 11.0])
-                    .on_press(ComponentEvent::Selected(
-                        "CompletionPopup".to_string(),
-                        position,
+            let before = window_start;
+            let after = filtered.len().saturating_sub(window_start + MAX_VISIBLE);
+            if before > 0 {
+                rows.push(
+                    container(muted_text(
+                        format!("↑ {before} saran sebelumnya"),
+                        10.5,
+                        theme,
                     ))
-                    .style(move |_, status| button::Style {
-                        background: Some(Background::Color(iced_color(if is_selected {
-                            accent_bg(&theme_row)
-                        } else if matches!(
-                            status,
-                            button::Status::Hovered | button::Status::Pressed
-                        ) {
-                            hover(&theme_row)
+                    .padding([2.0, 11.0])
+                    .into(),
+                );
+            }
+            rows.extend(
+                filtered
+                    .iter()
+                    .enumerate()
+                    .skip(window_start)
+                    .take(MAX_VISIBLE)
+                    .map(|(position, item)| {
+                        let label_color = if item.deprecated {
+                            theme.line_number
                         } else {
-                            raised(&theme_row)
-                        }))),
-                        text_color: iced_color(theme_row.foreground),
-                        border: Border {
-                            color: iced_color(raised(&theme_row)),
-                            width: 0.0,
-                            radius: 6.0.into(),
-                        },
-                        shadow: Shadow::default(),
-                        snap: false,
-                    })
-                    .into()
-                })
-                .collect()
-        };
+                            theme.foreground
+                        };
+                        let theme_badge = theme.clone();
+                        let kind_badge =
+                            container(themed_text(item.kind.label(), 10.0, faint(theme)))
+                                .padding([1.0, 5.0])
+                                .style(move |_| container::Style {
+                                    text_color: None,
+                                    background: Some(Background::Color(iced_color(hover(
+                                        &theme_badge,
+                                    )))),
+                                    border: Border {
+                                        color: iced_color(theme_badge.border),
+                                        width: 1.0,
+                                        radius: 4.0.into(),
+                                    },
+                                    shadow: Shadow::default(),
+                                    snap: false,
+                                });
+                        let mut parts: Vec<Element<'_, ComponentEvent>> = vec![
+                            kind_badge.into(),
+                            text(item.label.clone())
+                                .size(context_font_size(12.5))
+                                .font(mono)
+                                .color(iced_color(context_text_color(label_color)))
+                                .into(),
+                        ];
+                        parts.push(space().width(Length::Fill).into());
+                        if let Some(detail) = &item.detail {
+                            parts.push(themed_text(detail.clone(), 10.5, faint(theme)));
+                        }
+                        let is_selected = selected == Some(position);
+                        let theme_row = theme.clone();
+                        button(
+                            row(parts)
+                                .spacing(8)
+                                .align_y(alignment::Vertical::Center)
+                                .width(Length::Fill),
+                        )
+                        .width(Length::Fill)
+                        .padding([5.0, 11.0])
+                        .on_press(ComponentEvent::Selected(
+                            "CompletionPopup".to_string(),
+                            position,
+                        ))
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(iced_color(if is_selected {
+                                accent_bg(&theme_row)
+                            } else if matches!(
+                                status,
+                                button::Status::Hovered | button::Status::Pressed
+                            ) {
+                                hover(&theme_row)
+                            } else {
+                                raised(&theme_row)
+                            }))),
+                            text_color: iced_color(theme_row.foreground),
+                            border: Border {
+                                color: iced_color(raised(&theme_row)),
+                                width: 0.0,
+                                radius: 6.0.into(),
+                            },
+                            shadow: Shadow::default(),
+                            snap: false,
+                        })
+                        .into()
+                    }),
+            );
+            if after > 0 {
+                rows.push(
+                    container(muted_text(format!("↓ {after} saran lagi"), 10.5, theme))
+                        .padding([2.0, 11.0])
+                        .into(),
+                );
+            }
+        }
         let theme = theme.clone();
         container(column(rows).spacing(2).width(Length::Fill))
             .padding(5.0)
@@ -2647,19 +2920,20 @@ impl CompletionPopup {
 
 impl HoverPopup {
     /// Gambar hover lama: panel padding 12 radius 9 `raised`
-    /// berbingkai, judul mono 12px biru fungsi, isi redup 12px.
+    /// berbingkai, judul mono tema 12px biru fungsi, isi redup 12px.
     /// Tertutup/kosong berarti element kosong.
     pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
         if !self.open || self.is_empty() {
             return space().width(0.0).height(0.0).into();
         }
+        let mono = crate::fonts::mono_font(theme);
         let mut lines: Vec<Element<'_, ComponentEvent>> = Vec::new();
         if let Some(title) = &self.title {
             if !title.is_empty() {
                 lines.push(
                     text(title.clone())
                         .size(context_font_size(12.0))
-                        .font(iced::Font::MONOSPACE)
+                        .font(mono)
                         .color(iced_color(context_text_color(theme.syntax.function)))
                         .into(),
                 );
@@ -2686,14 +2960,16 @@ impl HoverPopup {
 }
 
 impl FindReplaceBar {
-    /// Gambar bilah lama tanpa kartu: baris masukan mono 12px padding
-    /// 9x6 radius 6 + penghitung pudar 11.5px + ↑/↓; baris pengganti
-    /// dan Ganti/Semua; baris saklar Aa/ab/.*. Peristiwa sama seperti
-    /// sebelumnya (`FindReplaceBar:query` dst). Tertutup kosong.
+    /// Gambar bilah tanpa kartu: baris masukan mono tema 12px padding
+    /// 9x6 radius 6 + penghitung pudar 11.5px + ↑/↓ + tombol tutup ×;
+    /// baris pengganti dan Ganti/Semua; baris saklar Aa/ab/.*. Peristiwa
+    /// sama seperti sebelumnya (`FindReplaceBar:query`, `FindReplaceBar:close`
+    /// dst). Tertutup kosong.
     pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
         if !self.open {
             return space().width(0.0).height(0.0).into();
         }
+        let mono = crate::fonts::mono_font(theme);
         let pressed = |name: &str| ComponentEvent::Pressed(format!("FindReplaceBar:{name}"));
         let counter_color = if !self.query.is_empty() && self.match_count() == 0 {
             theme.syntax.error
@@ -2710,7 +2986,7 @@ impl FindReplaceBar {
             ))
             .padding([6.0, 9.0])
             .size(context_font_size(12.0))
-            .font(iced::Font::MONOSPACE)
+            .font(mono)
             .style(input_style(theme))
             .width(Length::Fill);
         let search_row = row(vec![
@@ -2718,6 +2994,7 @@ impl FindReplaceBar {
             themed_text(self.counter_label(), 11.5, counter_color),
             chip_button("↑", false, theme, pressed("previous")),
             chip_button("↓", false, theme, pressed("next")),
+            chip_button("×", false, theme, pressed("close")),
         ])
         .spacing(8)
         .align_y(alignment::Vertical::Center);
@@ -2731,7 +3008,7 @@ impl FindReplaceBar {
             ))
             .padding([6.0, 9.0])
             .size(context_font_size(12.0))
-            .font(iced::Font::MONOSPACE)
+            .font(mono)
             .style(input_style(theme))
             .width(Length::Fill);
         let replace_row = row(vec![
@@ -2769,17 +3046,19 @@ impl StickyScroll {
         if self.headers.is_empty() {
             return space().width(0.0).height(0.0).into();
         }
+        let mono = crate::fonts::mono_font(theme);
+        let border_color = iced_color(theme.border);
         let rows: Vec<Element<'_, ComponentEvent>> = self
             .headers
             .iter()
             .map(|header| {
                 let theme_row = theme.clone();
-                button(
+                let header_button = button(
                     row(vec![
                         muted_text((header.start_line + 1).to_string(), 11.0, theme),
                         text(header.label.clone())
                             .size(context_font_size(12.0))
-                            .font(iced::Font::MONOSPACE)
+                            .font(mono)
                             .color(iced_color(context_text_color(theme.foreground)))
                             .into(),
                     ])
@@ -2801,15 +3080,21 @@ impl StickyScroll {
                         },
                     ))),
                     text_color: iced_color(theme_row.foreground),
-                    border: Border {
-                        color: iced_color(theme_row.border),
-                        width: 0.0,
-                        radius: 0.0.into(),
-                    },
+                    border: Border::default(),
                     shadow: Shadow::default(),
                     snap: false,
-                })
-                .into()
+                });
+                let bottom_border = container(space().width(Length::Fill).height(1.0))
+                    .width(Length::Fill)
+                    .height(1.0)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(border_color)),
+                        ..container::Style::default()
+                    });
+                column(vec![header_button.into(), bottom_border.into()])
+                    .spacing(0)
+                    .width(Length::Fill)
+                    .into()
             })
             .collect();
         column(rows).spacing(0).width(Length::Fill).into()
@@ -2839,8 +3124,16 @@ impl EditorStatusBar {
         if let Some(extra) = &self.extra {
             parts.push(themed_text(extra.clone(), 11.5, faint(theme)));
         }
+        let border_color = iced_color(theme.border);
+        let top_border = container(space().width(Length::Fill).height(1.0))
+            .width(Length::Fill)
+            .height(1.0)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(border_color)),
+                ..container::Style::default()
+            });
         let theme = theme.clone();
-        container(
+        let body = container(
             row(parts)
                 .spacing(14)
                 .align_y(alignment::Vertical::Center)
@@ -2851,15 +3144,14 @@ impl EditorStatusBar {
         .style(move |_| container::Style {
             text_color: Some(iced_color(theme.foreground)),
             background: Some(Background::Color(iced_color(raised(&theme)))),
-            border: Border {
-                color: iced_color(theme.border),
-                width: 1.0,
-                radius: 0.0.into(),
-            },
+            border: Border::default(),
             shadow: Shadow::default(),
             snap: false,
-        })
-        .into()
+        });
+        column(vec![top_border.into(), body.into()])
+            .spacing(0)
+            .width(Length::Fill)
+            .into()
     }
 }
 
@@ -3304,5 +3596,66 @@ mod tests {
         assert!(!chrome.find.is_open());
         chrome.find.open(true);
         assert!(chrome.find.is_open() && chrome.find.show_replace);
+    }
+
+    #[test]
+    fn gutter_view_git_marker_dan_overflow_500() {
+        let theme = Theme::hutan_malam();
+        let mut gutter = Gutter::new(GUTTER_MAX_ROWS + 25);
+        gutter.set_current_line(Some(0));
+        gutter.set_git(0, Some(GitMarker::Added));
+        gutter.set_git(1, Some(GitMarker::Modified));
+        gutter.set_git(2, Some(GitMarker::Deleted));
+        gutter.set_diagnostic(1, Some(Severity::Warning));
+        gutter.set_fold(0, Some(FoldMarker::Expanded));
+        assert_eq!(gutter.git_counts(), (1, 1, 1));
+        assert!(gutter.width_px(8.5, 18.0) > 0.0);
+        assert!(gutter.total_lines > GUTTER_MAX_ROWS);
+        let _ = gutter.view(&theme);
+    }
+
+    #[test]
+    fn minimap_clamp_200_dan_overflow_aman() {
+        let theme = Theme::hutan_malam();
+        let mut minimap = Minimap::new(1000, 500);
+        minimap.set_viewport(950, 100);
+        assert_eq!(minimap.effective_rows(), MINIMAP_MAX_ROWS);
+        let rect = minimap.viewport_rect().expect("viewport ada");
+        assert!(rect.end_row <= MINIMAP_MAX_ROWS);
+        assert!(rect.start_row < rect.end_row);
+        let _ = minimap.view(&theme);
+
+        // Nilai sangat besar tidak boleh panic/overflow pada aritmetika u128.
+        let huge = Minimap::new(usize::MAX / 2, 1000);
+        assert_eq!(huge.effective_rows(), MINIMAP_MAX_ROWS);
+        assert!(huge.row_for_line(usize::MAX / 4).is_some());
+        assert!(huge.line_range_for_row(500).is_some());
+    }
+
+    #[test]
+    fn find_literal_ascii_unicode_dan_case_insensitive() {
+        let mut bar = FindReplaceBar::new();
+        // ASCII case-insensitive & whole word.
+        bar.set_query("foo");
+        assert_eq!(bar.search("Foo bar FOO baz foo_1"), 3);
+        bar.toggle_whole_word();
+        assert_eq!(bar.search("Foo bar FOO baz foo_1"), 2);
+        bar.toggle_whole_word();
+
+        // Non-ASCII case-insensitive streaming (tanpa alokasi Vec dokumen).
+        bar.set_query("café");
+        assert_eq!(bar.search("CAFÉ dan café serta Café"), 3);
+        assert_eq!(bar.current_match(), Some(FindMatch { start: 0, end: 5 }));
+
+        // Case-sensitive UTF-8.
+        bar.toggle_case_sensitive();
+        assert_eq!(bar.search("CAFÉ dan café serta Café"), 1);
+        assert_eq!(bar.current_match(), Some(FindMatch { start: 10, end: 15 }));
+
+        // Non-ASCII expanding lowercase (İ -> i\u{307}) tidak false-match 'i'.
+        bar.toggle_case_sensitive();
+        bar.set_query("i");
+        assert_eq!(bar.search("İ i"), 1);
+        assert_eq!(bar.current_match(), Some(FindMatch { start: 3, end: 4 }));
     }
 }

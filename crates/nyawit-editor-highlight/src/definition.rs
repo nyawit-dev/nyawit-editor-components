@@ -573,16 +573,18 @@ impl LanguageDefinition {
         mut self,
         extensions: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
-        self.extensions = extensions
-            .into_iter()
-            .map(|extension| {
-                extension
-                    .into()
-                    .trim()
-                    .trim_start_matches('.')
-                    .to_ascii_lowercase()
-            })
-            .collect();
+        self.extensions.extend(
+            extensions
+                .into_iter()
+                .map(|extension| {
+                    extension
+                        .into()
+                        .trim()
+                        .trim_start_matches('.')
+                        .to_ascii_lowercase()
+                })
+                .filter(|extension| !extension.is_empty()),
+        );
         self
     }
 
@@ -591,16 +593,23 @@ impl LanguageDefinition {
         mut self,
         file_names: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
-        self.file_names = file_names.into_iter().map(Into::into).collect();
+        self.file_names.extend(
+            file_names
+                .into_iter()
+                .map(Into::into)
+                .filter(|name| !name.is_empty()),
+        );
         self
     }
 
     /// Menambah alias nama bahasa.
     pub fn with_aliases(mut self, aliases: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.aliases = aliases
-            .into_iter()
-            .map(|alias| alias.into().trim().to_ascii_lowercase())
-            .collect();
+        self.aliases.extend(
+            aliases
+                .into_iter()
+                .map(|alias| alias.into().trim().to_ascii_lowercase())
+                .filter(|alias| !alias.is_empty()),
+        );
         self
     }
 
@@ -654,6 +663,29 @@ impl LanguageDefinition {
     ) -> Self {
         self.grammar = Some(Arc::new(factory));
         self
+    }
+
+    /// Menghapus delimiter kosong dari konfigurasi, aturan, dan injection
+    /// agar tidak memicu panic/underflow atau loop tak terbatas.
+    pub(crate) fn sanitize_delimiters(&mut self) {
+        self.config
+            .line_comments
+            .retain(|prefix| !prefix.is_empty());
+        self.config
+            .block_comments
+            .retain(|block| !block.start.is_empty() && !block.end.is_empty());
+        self.config
+            .attribute_prefixes
+            .retain(|prefix| !prefix.is_empty());
+        self.rules.retain(|rule| match rule {
+            TokenRule::Prefix { prefix, .. } => !prefix.is_empty(),
+            TokenRule::Delimited { start, end, .. } => !start.is_empty() && !end.is_empty(),
+            TokenRule::Words { .. } | TokenRule::Matcher { .. } => true,
+        });
+        self.injections.retain(|rule| match rule {
+            InjectionRule::Delimited { start, end, .. } => !start.is_empty() && !end.is_empty(),
+            InjectionRule::MarkdownFence => true,
+        });
     }
 
     /// Grammar tree-sitter bahasa, dimuat pada panggilan pertama.

@@ -23,7 +23,7 @@
 //!   `DataTable::view_virtual` agar data ribuan baris hanya menggambar
 //!   baris yang terlihat (plus overscan).
 
-use iced::widget::{button, column, container, row, slider, text, text_input, Space};
+use iced::widget::{button, column, container, row, scrollable, slider, text, text_input, Space};
 use iced::{Alignment, Background, Border, Element, Length, Shadow};
 use nyawit_editor_theme::{Color, Theme};
 
@@ -270,14 +270,18 @@ impl FocusOrder {
     }
 }
 
-/// Bungkus isi dengan cincin fokus yang terlihat: bingkai aksen 2px
-/// saat `focused`, bingkai transparan setebal sama saat tidak, agar
-/// layout tidak bergeser ketika fokus berpindah.
+/// Bungkus isi dengan cincin fokus yang terlihat saat `focused`:
+/// bingkai aksen 2px dengan padding 2px. Saat tidak fokus, isi
+/// dikembalikan apa adanya tanpa tambahan padding/border agar tidak
+/// menambah ukuran +8px saat unfocused.
 pub fn focus_ring<'a>(
     content: impl Into<Element<'a, ComponentEvent>>,
     theme: &Theme,
     focused: bool,
 ) -> Element<'a, ComponentEvent> {
+    if !focused {
+        return content.into();
+    }
     let accent = theme.accent;
     container(content)
         .padding(2.0)
@@ -285,11 +289,7 @@ pub fn focus_ring<'a>(
             text_color: None,
             background: None,
             border: Border {
-                color: if focused {
-                    iced_color(accent)
-                } else {
-                    iced::Color::TRANSPARENT
-                },
+                color: iced_color(accent),
                 width: 2.0,
                 radius: 10.0.into(),
             },
@@ -343,15 +343,26 @@ impl VirtualWindow {
         } else {
             row_height
         };
-        let total_height = total as f32 * row_height;
-        let max_offset = (total_height - viewport_height).max(0.0);
-        let scroll_offset = if scroll_offset.is_finite() {
-            scroll_offset.clamp(0.0, max_offset)
+        let row_height_f64 = row_height as f64;
+        let viewport_height_f64 = viewport_height as f64;
+        let total_height_f64 = (total as f64) * row_height_f64;
+        let max_offset_f64 = (total_height_f64 - viewport_height_f64).max(0.0);
+        let scroll_offset_f64 = if scroll_offset.is_finite() {
+            (scroll_offset as f64).clamp(0.0, max_offset_f64)
         } else {
             0.0
         };
-        let first_visible = (scroll_offset / row_height).floor() as usize;
-        let last_visible = ((scroll_offset + viewport_height) / row_height).ceil() as usize;
+        let scroll_offset = (scroll_offset_f64.min(f32::MAX as f64)) as f32;
+        let first_visible = if row_height_f64 > 0.0 {
+            (scroll_offset_f64 / row_height_f64).floor() as usize
+        } else {
+            0
+        };
+        let last_visible = if row_height_f64 > 0.0 {
+            ((scroll_offset_f64 + viewport_height_f64) / row_height_f64).ceil() as usize
+        } else {
+            0
+        };
         let start = first_visible.saturating_sub(overscan).min(total);
         let end = last_visible.saturating_add(overscan).min(total).max(start);
         Self {
@@ -375,13 +386,8 @@ impl VirtualWindow {
         } else {
             1.0
         };
-        Self::new(
-            total,
-            row_height,
-            (total as f32 * row_height).min(f32::MAX),
-            0.0,
-            0,
-        )
+        let viewport_height = ((total as f64) * (row_height as f64)).min(f32::MAX as f64) as f32;
+        Self::new(total, row_height, viewport_height, 0.0, 0)
     }
 
     /// Rentang indeks baris yang digambar.
@@ -405,17 +411,18 @@ impl VirtualWindow {
 
     /// Tinggi total seluruh data (untuk scrollbar).
     pub fn total_height(&self) -> f32 {
-        self.total as f32 * self.row_height
+        ((self.total as f64) * (self.row_height as f64)).min(f32::MAX as f64) as f32
     }
 
     /// Tinggi ruang kosong sebelum baris pertama yang digambar.
     pub fn top_spacer(&self) -> f32 {
-        self.start as f32 * self.row_height
+        ((self.start as f64) * (self.row_height as f64)).min(f32::MAX as f64) as f32
     }
 
     /// Tinggi ruang kosong sesudah baris terakhir yang digambar.
     pub fn bottom_spacer(&self) -> f32 {
-        self.total.saturating_sub(self.end) as f32 * self.row_height
+        ((self.total.saturating_sub(self.end) as f64) * (self.row_height as f64))
+            .min(f32::MAX as f64) as f32
     }
 
     /// Offset gulir baru agar baris `index` terlihat; offset saat ini
@@ -425,16 +432,20 @@ impl VirtualWindow {
             return 0.0;
         }
         let index = index.min(self.total - 1);
-        let row_top = index as f32 * self.row_height;
-        let row_bottom = row_top + self.row_height;
-        let max_offset = (self.total_height() - self.viewport_height).max(0.0);
-        if row_top < self.scroll_offset {
+        let row_top = (index as f64) * (self.row_height as f64);
+        let row_bottom = row_top + (self.row_height as f64);
+        let total_height = (self.total as f64) * (self.row_height as f64);
+        let viewport = self.viewport_height as f64;
+        let max_offset = (total_height - viewport).max(0.0);
+        let current = self.scroll_offset as f64;
+        let target = if row_top < current {
             row_top.clamp(0.0, max_offset)
-        } else if row_bottom > self.scroll_offset + self.viewport_height {
-            (row_bottom - self.viewport_height).clamp(0.0, max_offset)
+        } else if row_bottom > current + viewport {
+            (row_bottom - viewport).clamp(0.0, max_offset)
         } else {
-            self.scroll_offset
-        }
+            current
+        };
+        target.min(f32::MAX as f64) as f32
     }
 }
 
@@ -711,7 +722,14 @@ pub struct Select {
     pub focused: bool,
 }
 
-/// Nama lain [`Select`] sebagai dropdown terpadu.
+/// Nama lain [`Select`] sebagai dropdown terpadu (pemicu + nilai
+/// terpilih + daftar pilihan).
+///
+/// Berbeda dari [`crate::Dropdown`] (alias [`crate::Menu`]) di root
+/// crate yang merupakan menu aksi sementara tanpa menyimpan pilihan
+/// terpilih. Gunakan [`Select`]/[`DropDown`] untuk kontrol input
+/// pilihan nilai, dan [`crate::Dropdown`]/[`crate::Menu`] untuk daftar
+/// aksi dari tombol.
 pub type DropDown = Select;
 
 impl Select {
@@ -946,9 +964,28 @@ impl Select {
         }
         children.push(trigger.into());
         if self.open {
+            const MAX_RENDERED_OPTIONS: usize = 200;
+            let total_options = self.options.len();
+            let (start, end) = if total_options > MAX_RENDERED_OPTIONS {
+                let anchor = self.highlighted.or(self.selected).unwrap_or(0);
+                let start = anchor
+                    .saturating_sub(MAX_RENDERED_OPTIONS / 2)
+                    .min(total_options - MAX_RENDERED_OPTIONS);
+                (start, start + MAX_RENDERED_OPTIONS)
+            } else {
+                (0, total_options)
+            };
             let mut options: Vec<Element<'_, ComponentEvent>> =
-                Vec::with_capacity(self.options.len());
-            for (index, option) in self.options.iter().enumerate() {
+                Vec::with_capacity((end - start) + 2);
+            if start > 0 {
+                options.push(themed_text(
+                    format!("… {start} opsi sebelumnya"),
+                    11.5,
+                    faint(theme),
+                ));
+            }
+            for index in start..end {
+                let option = &self.options[index];
                 let highlighted = self.highlighted == Some(index);
                 let selected = self.selected == Some(index);
                 let bg = if highlighted {
@@ -976,9 +1013,25 @@ impl Select {
                         .into(),
                 );
             }
+            let remaining = total_options.saturating_sub(end);
+            if remaining > 0 {
+                options.push(themed_text(
+                    format!("… dan {remaining} opsi lainnya"),
+                    11.5,
+                    faint(theme),
+                ));
+            }
+            let list_content: Element<'_, ComponentEvent> = if total_options > 12 {
+                scrollable(column(options).spacing(2).width(Length::Fill))
+                    .height(Length::Fixed(280.0))
+                    .width(Length::Fill)
+                    .into()
+            } else {
+                column(options).spacing(2).width(Length::Fill).into()
+            };
             let theme_panel = theme.clone();
             children.push(
-                container(column(options).spacing(2))
+                container(list_content)
                     .padding(5)
                     .width(Length::Fill)
                     .style(move |_| container::Style {
@@ -1310,11 +1363,16 @@ impl NumberInput {
     /// Gambar label + kolom angka + tombol −/+. Ketikan melaporkan
     /// `TextChanged(label, teks)`, Enter `Submitted(label, teks)`,
     /// tombol langkah `ValueChanged(label, nilai_baru)`.
+    ///
+    /// Catatan presisi: `ComponentEvent::ValueChanged` membawa `f32`
+    /// untuk kompatibilitas API; untuk angka besar yang memerlukan
+    /// presisi penuh `f64`, gunakan [`NumberInput::increment`],
+    /// [`NumberInput::decrement`], atau [`NumberInput::commit_text`].
     pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
         let id = event_id(&self.label, "NumberInput");
         let disabled = self.disabled;
         let input = text_input("0", &self.text)
-            .size(13)
+            .size(context_font_size(13.0))
             .padding([8.0, 11.0])
             .width(Length::Fill)
             .on_input_maybe((!disabled).then(|| {
@@ -1329,6 +1387,7 @@ impl NumberInput {
             // Sama seperti increment()/decrement(): dijepret ke
             // langkah, bukan hanya dijepit ke rentang.
             let next = self.snap(parse_number(&self.text).unwrap_or(self.value) + delta);
+            let event_value = next as f32;
             button(text(glyph.to_string()).size(context_font_size(14.0)))
                 .padding([8.0, 10.0])
                 .style(flat_style(
@@ -1343,7 +1402,8 @@ impl NumberInput {
                     Some(theme.border),
                 ))
                 .on_press_maybe(
-                    (!disabled).then(|| ComponentEvent::ValueChanged(id.clone(), next as f32)),
+                    (!disabled && event_value.is_finite())
+                        .then(|| ComponentEvent::ValueChanged(id.clone(), event_value)),
                 )
         };
         let mut children: Vec<Element<'_, ComponentEvent>> = Vec::new();
@@ -1680,7 +1740,7 @@ impl ColorPicker {
             ))
             .on_press_maybe((!disabled).then(|| ComponentEvent::Toggled(id.clone(), !self.open)));
         let hex_input = text_input("#RRGGBB", &self.hex_text)
-            .size(13)
+            .size(context_font_size(13.0))
             .padding([8.0, 11.0])
             .width(Length::Fill)
             .on_input_maybe((!disabled).then(|| {
@@ -1731,23 +1791,66 @@ impl ColorPicker {
             }
             children.push(row(palette).spacing(6).into());
             let hsv = self.hsv();
-            let channel =
-                |name: &str, range: std::ops::RangeInclusive<f32>, value: f32, step: f32| {
-                    let event_id = format!("{id}:{name}");
+            let channel = |name: &str,
+                           range: std::ops::RangeInclusive<f32>,
+                           value: f32,
+                           step: f32| {
+                let event_id = format!("{id}:{name}");
+                let control: Element<'_, ComponentEvent> = if disabled {
+                    // Saat nonaktif, jangan pasang slider aktif /
+                    // callback `on_change` sama sekali.
+                    let theme_bar = theme.clone();
+                    let ratio = {
+                        let span = *range.end() - *range.start();
+                        if span > 0.0 && span.is_finite() && value.is_finite() {
+                            clamp_f32((value - *range.start()) / span, 0.0, 1.0)
+                        } else {
+                            0.0
+                        }
+                    };
                     row(vec![
-                        themed_text(name.to_string(), 11.5, muted(theme)),
-                        slider(range, value, move |new_value| {
-                            ComponentEvent::ValueChanged(event_id.clone(), new_value)
-                        })
-                        .step(step)
-                        .width(Length::Fill)
-                        .style(slider_style(theme, theme.accent))
-                        .into(),
+                        container(Space::new().width(Length::Fill).height(6.0))
+                            .width(Length::Fill)
+                            .height(6.0)
+                            .style(move |_| container::Style {
+                                text_color: None,
+                                background: Some(Background::Color(iced_color(raised(&theme_bar)))),
+                                border: Border {
+                                    color: iced_color(theme_bar.border),
+                                    width: 0.0,
+                                    radius: 3.0.into(),
+                                },
+                                shadow: Shadow::default(),
+                                snap: false,
+                            })
+                            .into(),
+                        themed_text(format!("{:.0}%", ratio * 100.0), 11.0, faint(theme)),
                     ])
                     .spacing(8)
                     .align_y(Alignment::Center)
+                    .width(Length::Fill)
+                    .into()
+                } else {
+                    slider(range, value, move |new_value| {
+                        ComponentEvent::ValueChanged(event_id.clone(), new_value)
+                    })
+                    .step(step)
+                    .width(Length::Fill)
+                    .style(slider_style(theme, theme.accent))
                     .into()
                 };
+                row(vec![
+                    themed_text(
+                        name.to_string(),
+                        11.5,
+                        if disabled { faint(theme) } else { muted(theme) },
+                    ),
+                    control,
+                ])
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into()
+            };
             children.push(channel("hue", 0.0..=360.0, hsv.hue, 1.0));
             children.push(channel("saturation", 0.0..=1.0, hsv.saturation, 0.01));
             children.push(channel("value", 0.0..=1.0, hsv.value, 0.01));
@@ -2801,7 +2904,7 @@ impl SideSheet {
             .spacing(12),
         )
         .padding(16)
-        .width(self.width.clamp(200.0, 640.0))
+        .width(clamp_f32(self.width, 200.0, 640.0))
         .style(move |_| container::Style {
             text_color: Some(iced_color(theme_panel.foreground)),
             background: Some(Background::Color(iced_color(raised(&theme_panel)))),
@@ -2817,17 +2920,26 @@ impl SideSheet {
             },
             snap: false,
         });
-        focus_ring(panel, theme, self.focused)
+        let aligned = container(focus_ring(panel, theme, self.focused))
+            .width(Length::Fill)
+            .align_x(match self.side {
+                SheetSide::Left => iced::alignment::Horizontal::Left,
+                SheetSide::Right => iced::alignment::Horizontal::Right,
+            });
+        aligned.into()
     }
 }
 
 impl Accessible for SideSheet {
     fn semantics(&self) -> Semantics {
-        Semantics::new(AccessibleRole::Dialog, event_id(&self.title, "SideSheet"))
-            .with_value(if self.open { "terbuka" } else { "tertutup" }.to_string())
-            .with_expanded(self.open)
-            .with_disabled(!self.dismissible)
-            .with_hint("Escape menutup panel")
+        let mut semantics =
+            Semantics::new(AccessibleRole::Dialog, event_id(&self.title, "SideSheet"))
+                .with_value(if self.open { "terbuka" } else { "tertutup" }.to_string())
+                .with_expanded(self.open);
+        if self.dismissible {
+            semantics = semantics.with_hint("Escape menutup panel");
+        }
+        semantics
     }
 }
 
@@ -3261,5 +3373,50 @@ mod tests {
         let mut sheet = SideSheet::new("Detail", "Isi panel");
         assert!(sheet.handle_key(Key::Escape));
         assert!(!sheet.open);
+    }
+
+    #[test]
+    fn color_picker_disabled_view_and_semantics() {
+        let theme = Theme::hutan_malam();
+        let mut picker = ColorPicker::new("Warna", Color::rgb(0x2E, 0x7D, 0x32));
+        picker.open = true;
+        picker.disabled = true;
+        let _ = picker.view(&theme);
+        assert!(picker.semantics().disabled);
+        assert!(!picker.handle_key(Key::Right));
+        let before = picker.color;
+        picker.set_hsv(Hsv {
+            hue: 10.0,
+            saturation: 0.5,
+            value: 0.5,
+        });
+        assert_eq!(picker.color, before);
+    }
+
+    #[test]
+    fn side_sheet_nan_width_side_and_semantics() {
+        let theme = Theme::hutan_malam();
+        let mut sheet = SideSheet::new("Info", "Isi");
+        sheet.width = f32::NAN;
+        sheet.side = SheetSide::Left;
+        sheet.dismissible = false;
+        let _ = sheet.view(&theme);
+        assert!(!sheet.semantics().disabled);
+        assert!(!sheet.dismiss());
+        sheet.side = SheetSide::Right;
+        sheet.width = f32::INFINITY;
+        let _ = sheet.view(&theme);
+    }
+
+    #[test]
+    fn virtual_window_overflow_safe() {
+        let window = VirtualWindow::new(usize::MAX, 20.0, 200.0, f32::INFINITY, 2);
+        assert!(window.scroll_offset.is_finite());
+        assert!(window.total_height().is_finite());
+        assert!(window.top_spacer().is_finite());
+        assert!(window.bottom_spacer().is_finite());
+        let big = VirtualWindow::new(100_000_000, 32.0, 320.0, 1_000_000.0, 1);
+        assert!(big.scroll_offset.is_finite());
+        assert!(big.start < big.end);
     }
 }

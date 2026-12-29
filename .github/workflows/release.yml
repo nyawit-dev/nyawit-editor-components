@@ -31,13 +31,15 @@ jobs:
 
       - name: Kemas arsip .crate & bundle sumber library
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          if [ -n "${{ inputs.tag }}" ]; then TAG="${{ inputs.tag }}"; fi
+          if [ -n "${INPUT_TAG}" ]; then TAG="${INPUT_TAG}"; fi
           mkdir -p release-assets
 
           cargo build --release
-          for crate in nyawit-editor-core nyawit-editor-theme; do
+          for crate in nyawit-editor-core nyawit-editor-theme nyawit-editor-highlight nyawit-components nyawit-editor; do
             cargo package --no-verify --allow-dirty -p "$crate"
           done
           cp target/package/*.crate release-assets/
@@ -71,9 +73,11 @@ jobs:
 
       - name: Kemas binary Linux
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          if [ -n "${{ inputs.tag }}" ]; then TAG="${{ inputs.tag }}"; fi
+          if [ -n "${INPUT_TAG}" ]; then TAG="${INPUT_TAG}"; fi
           mkdir -p release-bins
           tar -czf "release-bins/nyawit-showcase-${TAG}-linux-x86_64.tar.gz" -C target/release nyawit-showcase
           tar -czf "release-bins/nyawit-editor-demo-${TAG}-linux-x86_64.tar.gz" -C target/release nyawit-editor-demo docs_examples
@@ -98,23 +102,25 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          if [ -n "${{ inputs.tag }}" ]; then TAG="${{ inputs.tag }}"; fi
+          if [ -n "${INPUT_TAG}" ]; then TAG="${INPUT_TAG}"; fi
+          VERSION="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "nyawit-editor") | .version')"
           mkdir -p final-assets
           cp collected/library-assets/* final-assets/
           cp collected/linux-binaries/* final-assets/
           (cd final-assets && sha256sum * > SHA256SUMS.txt)
 
-          cat > release-notes.md <<'EOF'
+          cat > release-notes.md <<EOF
           ## Nyawit Editor Components — Library & Showcase
 
-          Rilis resmi library **68 komponen UI iced native** & **editor kode Rust clean-room** bertema **Hutan** (`GPL-3.0-or-later`).
+          Rilis resmi library **76 komponen UI iced native** & **editor kode Rust clean-room** bertema **Hutan** (\`GPL-3.0-or-later\`).
 
           ### Paket Library yang Disertakan
-          - Bundel sumber lengkap library (`.tar.gz` & `.zip` berisi semua 5 crate: `nyawit-editor-core`, `nyawit-editor-theme`, `nyawit-editor-highlight`, `nyawit-editor`, `nyawit-components`)
-          - Arsip `.crate` mandiri: `nyawit-editor-core` & `nyawit-editor-theme` (`0.1.0`)
-          - Binary sampel (`nyawit-showcase`, `nyawit-editor-demo`, `docs_examples`) & `SHA256SUMS.txt`
+          - Bundel sumber lengkap library (\`.tar.gz\` & \`.zip\` berisi semua 5 crate: \`nyawit-editor-core\`, \`nyawit-editor-theme\`, \`nyawit-editor-highlight\`, \`nyawit-editor\`, \`nyawit-components\`)
+          - Arsip \`.crate\` mandiri untuk semua 5 crate (\`${VERSION}\`)
+          - Binary sampel (\`nyawit-showcase\`, \`nyawit-editor-demo\`, \`docs_examples\`) & \`SHA256SUMS.txt\`
 
           ### Dokumentasi Interaktif (Vue.js / GitHub Pages)
           https://nyawit-dev.github.io/nyawit-editor-components/

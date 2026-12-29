@@ -35,4 +35,4 @@ Pusat dokumentasi resmi **76 komponen UI** dan **editor kode Rust** bertema **Hu
 - **Lewat Terminal Showcase**: jalankan `cargo run -p nyawit-showcase -- --contoh TabBar` (atau `--list` untuk daftar seluruh 76 komponen).
 - **Verifikasi Seluruh Contoh**: jalankan `cargo run -p nyawit-editor-demo --bin docs_examples`.
 
-> Seluruh gambar pada `docs/previews/*.png` merupakan tangkapan layar asli dari jendela `nyawit-showcase` iced.
+> Catatan gambar pratinjau: gambar komponen lama di `docs/previews/*.png` berasal dari showcase sebelum migrasi iced, sedangkan pratinjau kelompok Material Design 3 merupakan mockup bertema Hutan (bukan tangkapan layar). Delapan komponen `extra` belum memiliki gambar statis. Untuk melihat tampilan iced asli seluruh 76 komponen secara langsung, jalankan `cargo run -p nyawit-showcase`.

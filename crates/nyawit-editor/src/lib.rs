@@ -34,7 +34,10 @@ pub use code_editor::{
     word_range_at, CodeEditor, CodeEditorEvent, CompletionKey, EditorDiagnostic,
 };
 
-pub use find::{expand_replacement, find_all, FindError, FindMatch, FindQuery, FindState};
+pub use find::{
+    expand_replacement, expand_replacement_with_regex, find_all, find_all_with_regex,
+    replace_all_with_regex, FindError, FindMatch, FindQuery, FindState,
+};
 pub use lsp::{
     read_message, write_message, ApplyEditHandler, CodeActionTriggerKind,
     CompletionKind as LspCompletionKind, DiagnosticSeverity, InlayHintKind, InlayHintLabelPart,
@@ -282,6 +285,54 @@ impl EditorEffect {
     }
 }
 
+/// Gaya akhir baris dokumen (LF atau CRLF).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LineEnding {
+    /// Baris baru Unix (`\n`).
+    #[default]
+    Lf,
+    /// Baris baru Windows (`\r\n`).
+    Crlf,
+}
+
+impl LineEnding {
+    /// Representasi string akhir baris ini (`"\n"` atau `"\r\n"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lf => "\n",
+            Self::Crlf => "\r\n",
+        }
+    }
+
+    /// Panjang byte akhir baris ini (1 untuk LF, 2 untuk CRLF).
+    pub const fn len_bytes(self) -> usize {
+        self.as_str().len()
+    }
+
+    /// Mendeteksi akhir baris dominan dari teks dokumen.
+    /// Bila jumlah CRLF lebih besar dari LF, mengembalikan [`LineEnding::Crlf`];
+    /// selain itu [`LineEnding::Lf`].
+    pub fn detect(text: &str) -> Self {
+        let mut crlf = 0_usize;
+        let mut lf = 0_usize;
+        let bytes = text.as_bytes();
+        for (index, &byte) in bytes.iter().enumerate() {
+            if byte == b'\n' {
+                if index > 0 && bytes[index - 1] == b'\r' {
+                    crlf += 1;
+                } else {
+                    lf += 1;
+                }
+            }
+        }
+        if crlf > lf {
+            Self::Crlf
+        } else {
+            Self::Lf
+        }
+    }
+}
+
 /// State editor lengkap: buffer, selection, highlight, dan tema.
 #[derive(Debug, Clone)]
 pub struct EditorState {
@@ -302,6 +353,7 @@ pub struct EditorState {
     editor_columns: Option<usize>,
     page_rows: usize,
     minimap_cache: MinimapCache,
+    line_ending: LineEnding,
 }
 
 impl Default for EditorState {
@@ -350,6 +402,7 @@ impl EditorState {
             editor_columns: None,
             page_rows: 12,
             minimap_cache: MinimapCache::new(),
+            line_ending: LineEnding::detect(text),
         }
     }
 
@@ -368,6 +421,17 @@ impl EditorState {
         self.find.clear();
         self.diagnostics.clear();
         self.minimap_cache.invalidate();
+        self.line_ending = LineEnding::detect(text);
+    }
+
+    /// Gaya akhir baris dokumen saat ini (`\n` atau `\r\n`).
+    pub const fn line_ending(&self) -> LineEnding {
+        self.line_ending
+    }
+
+    /// Mengatur gaya akhir baris yang dipakai operasi baris dan Enter baru.
+    pub fn set_line_ending(&mut self, line_ending: LineEnding) {
+        self.line_ending = line_ending;
     }
 
     /// Seluruh teks dokumen.
@@ -520,11 +584,13 @@ impl EditorState {
     /// Menetapkan override warna satu capture tanpa mengubah tema.
     pub fn set_capture_override(&mut self, capture: impl Into<CaptureName>, color: Color) {
         Arc::make_mut(&mut self.registry).set_capture_override(capture, color);
+        self.minimap_cache.invalidate();
     }
 
     /// Menetapkan override gaya satu capture tanpa mengubah tema.
     pub fn set_capture_style(&mut self, capture: impl Into<CaptureName>, style: TokenStyle) {
         Arc::make_mut(&mut self.registry).set_capture_style(capture, style);
+        self.minimap_cache.invalidate();
     }
 
     /// Warna akhir satu span: override capture, selain itu tema.
@@ -736,15 +802,20 @@ impl EditorState {
         ) else {
             return Ok(false);
         };
+        let compiled = query.compile_regex()?;
         let text = self.buffer.text();
-        let expanded = expand_replacement(&text, &query, &found, replacement)?;
+        let expanded = match &compiled {
+            Some(regex) => expand_replacement_with_regex(&text, &query, regex, &found, replacement),
+            None => replacement.to_owned(),
+        };
         let after = Selection::cursor(found.range.start + expanded.len());
-        self.commit_edits(
+        self.commit_edits_without_find_refresh(
             vec![Edit::replace(found.range.clone(), expanded)],
             vec![after],
         );
         let next_text = self.buffer.text();
-        let _ = self.find.search(&next_text, query, after.head);
+        self.find
+            .search_with_regex(&next_text, query, compiled.as_ref(), after.head);
         if let Some(next) = self.find.current_match().cloned() {
             self.set_selection(Selection::new(next.range.start, next.range.end));
         }
@@ -757,8 +828,12 @@ impl EditorState {
         let Some(query) = self.find.query().cloned() else {
             return Ok(0);
         };
+        let Some(compiled) = query.compile_regex()? else {
+            self.find.set_matches(Vec::new(), None);
+            return Ok(0);
+        };
         let text = self.buffer.text();
-        let matches = find_all(&text, &query)?;
+        let matches = find_all_with_regex(&text, &query, &compiled);
         if matches.is_empty() {
             self.find.set_matches(Vec::new(), None);
             return Ok(0);
@@ -767,15 +842,17 @@ impl EditorState {
         let mut shift: isize = 0;
         let mut last_after = 0_usize;
         for found in &matches {
-            let expanded = expand_replacement(&text, &query, found, replacement)?;
+            let expanded =
+                expand_replacement_with_regex(&text, &query, &compiled, found, replacement);
             last_after = (found.range.start as isize + shift).max(0) as usize + expanded.len();
             shift += expanded.len() as isize - (found.range.end - found.range.start) as isize;
             edits.push(Edit::replace(found.range.clone(), expanded));
         }
         let count = edits.len();
-        self.commit_edits(edits, vec![Selection::cursor(last_after)]);
+        self.commit_edits_without_find_refresh(edits, vec![Selection::cursor(last_after)]);
         let next_text = self.buffer.text();
-        let _ = self.find.search(&next_text, query, 0);
+        self.find
+            .search_with_regex(&next_text, query, Some(&compiled), 0);
         Ok(count)
     }
 
@@ -866,11 +943,18 @@ impl EditorState {
             .buffer
             .line_range(position.line)
             .map_or(0, |range| range.start);
-        let text = self.buffer.text();
-        let slice = text.get(line_start..offset.min(text.len())).unwrap_or("");
+        let line_text = self.buffer.line_text(position.line).unwrap_or_default();
+        let rel_end = offset.saturating_sub(line_start).min(line_text.len());
+        let mut safe_end = rel_end;
+        while safe_end > 0 && !line_text.is_char_boundary(safe_end) {
+            safe_end -= 1;
+        }
         LspPosition::new(
             position.line as u32,
-            slice.chars().map(char::len_utf16).sum::<usize>() as u32,
+            line_text[..safe_end]
+                .chars()
+                .map(char::len_utf16)
+                .sum::<usize>() as u32,
         )
     }
 
@@ -881,9 +965,11 @@ impl EditorState {
         let Some(range) = self.buffer.line_range(line) else {
             return 0;
         };
-        let text = self.buffer.text();
+        let Some(line_text) = self.buffer.line_text(line) else {
+            return range.start;
+        };
         let mut units = 0_usize;
-        for (index, ch) in text[range.clone()].char_indices() {
+        for (index, ch) in line_text.char_indices() {
             if units >= position.character as usize {
                 return range.start + index;
             }
@@ -928,13 +1014,15 @@ impl EditorState {
             Action::MoveUp { extend } => self.move_vertical_rows(-1, extend),
             Action::MoveDown { extend } => self.move_vertical_rows(1, extend),
             Action::MoveWordLeft { extend } => {
-                self.move_each(extend, |state, selection| {
-                    state.word_boundary_before(selection.head)
+                let text = self.buffer.text();
+                self.move_each(extend, |_, selection| {
+                    Self::word_boundary_before_in(&text, selection.head)
                 });
             }
             Action::MoveWordRight { extend } => {
-                self.move_each(extend, |state, selection| {
-                    state.word_boundary_after(selection.head)
+                let text = self.buffer.text();
+                self.move_each(extend, |_, selection| {
+                    Self::word_boundary_after_in(&text, selection.head)
                 });
             }
             Action::MoveLineStart { extend } => {
@@ -1020,12 +1108,14 @@ impl EditorState {
                 self.set_selection(Selection::new(0, self.buffer.len_bytes()));
             }
             Action::SelectWord => {
+                let text = self.buffer.text();
+                let primary_index = self.selections.primary_index();
                 let selections: Vec<Selection> = self
                     .selections
                     .selections()
                     .iter()
                     .map(|selection| {
-                        let (start, end) = self.word_range_at(selection.head);
+                        let (start, end) = word_range_at(&text, selection.head);
                         if start < end {
                             Selection::new(start, end)
                         } else {
@@ -1033,7 +1123,7 @@ impl EditorState {
                         }
                     })
                     .collect();
-                self.set_selections(selections);
+                self.set_selections_preserving_primary(selections, primary_index);
             }
             Action::AddCursorAbove => self.add_cursors_vertical(-1),
             Action::AddCursorBelow => self.add_cursors_vertical(1),
@@ -1120,7 +1210,61 @@ impl EditorState {
         }
     }
 
+    fn set_selections_preserving_primary(
+        &mut self,
+        selections: Vec<Selection>,
+        primary_index: usize,
+    ) {
+        if selections.is_empty() {
+            self.set_selection(Selection::default());
+            return;
+        }
+        let target_index = primary_index.min(selections.len() - 1);
+        let mut tagged: Vec<(usize, Selection)> = selections
+            .into_iter()
+            .enumerate()
+            .map(|(index, selection)| (index, self.clamp_selection(selection)))
+            .collect();
+        tagged.sort_by(|(_, a), (_, b)| {
+            a.range()
+                .start
+                .cmp(&b.range().start)
+                .then_with(|| a.range().end.cmp(&b.range().end))
+        });
+        let mut merged: Vec<Selection> = Vec::with_capacity(tagged.len());
+        let mut new_primary = 0_usize;
+        for (orig_index, selection) in tagged {
+            let merged_index = if let Some(last) = merged.last_mut() {
+                let last_range = last.range();
+                let range = selection.range();
+                if range.start <= last_range.end {
+                    let start = last_range.start.min(range.start);
+                    let end = last_range.end.max(range.end);
+                    *last = if last.is_reversed() || selection.is_reversed() {
+                        Selection::new(end, start)
+                    } else {
+                        Selection::new(start, end)
+                    };
+                    merged.len() - 1
+                } else {
+                    merged.push(selection);
+                    merged.len() - 1
+                }
+            } else {
+                merged.push(selection);
+                0
+            };
+            if orig_index == target_index {
+                new_primary = merged_index;
+            }
+        }
+        self.selections = SelectionSet::from_selections(merged);
+        self.selections.set_primary_index(new_primary);
+        self.goal_columns = vec![None; self.selections.len()];
+    }
+
     fn move_each(&mut self, extend: bool, target: impl Fn(&Self, Selection) -> usize) {
+        let primary_index = self.selections.primary_index();
         let selections: Vec<Selection> = self
             .selections
             .selections()
@@ -1134,10 +1278,11 @@ impl EditorState {
                 }
             })
             .collect();
-        self.set_selections(selections);
+        self.set_selections_preserving_primary(selections, primary_index);
     }
 
     fn move_horizontal(&mut self, direction: i32, extend: bool) {
+        let primary_index = self.selections.primary_index();
         let selections: Vec<Selection> = self
             .selections
             .selections()
@@ -1162,7 +1307,7 @@ impl EditorState {
                 }
             })
             .collect();
-        self.set_selections(selections);
+        self.set_selections_preserving_primary(selections, primary_index);
     }
 
     fn move_vertical_rows(&mut self, direction: isize, extend: bool) {
@@ -1173,44 +1318,65 @@ impl EditorState {
         if self.goal_columns.len() != self.selections.len() {
             self.goal_columns = vec![None; self.selections.len()];
         }
+        let primary_index = self.selections.primary_index();
         let map = self.visual_line_map();
         let text = self.buffer.text();
-        let mut goals = Vec::with_capacity(self.selections.len());
-        let selections: Vec<Selection> = self
-            .selections
-            .selections()
-            .iter()
-            .enumerate()
-            .map(|(index, selection)| {
-                let (target, goal) =
-                    map.move_vertical(&text, selection.head, direction, self.goal_columns[index]);
-                goals.push(Some(goal));
-                if extend {
-                    selection.extend_to(target)
+        let mut tagged: Vec<(usize, Selection, Option<usize>)> =
+            Vec::with_capacity(self.selections.len());
+        for (index, selection) in self.selections.selections().iter().enumerate() {
+            let (target, goal) =
+                map.move_vertical(&text, selection.head, direction, self.goal_columns[index]);
+            let next = if extend {
+                selection.extend_to(target)
+            } else {
+                Selection::cursor(target)
+            };
+            tagged.push((index, self.clamp_selection(next), Some(goal)));
+        }
+        tagged.sort_by(|(_, a, _), (_, b, _)| {
+            a.range()
+                .start
+                .cmp(&b.range().start)
+                .then_with(|| a.range().end.cmp(&b.range().end))
+        });
+        let target_index = primary_index.min(tagged.len().saturating_sub(1));
+        let mut merged: Vec<Selection> = Vec::with_capacity(tagged.len());
+        let mut merged_goals: Vec<Option<usize>> = Vec::with_capacity(tagged.len());
+        let mut new_primary = 0_usize;
+        for (orig_index, selection, goal) in tagged {
+            let merged_index = if let Some(last) = merged.last_mut() {
+                let last_range = last.range();
+                let range = selection.range();
+                if range.start <= last_range.end {
+                    let start = last_range.start.min(range.start);
+                    let end = last_range.end.max(range.end);
+                    *last = if last.is_reversed() || selection.is_reversed() {
+                        Selection::new(end, start)
+                    } else {
+                        Selection::new(start, end)
+                    };
+                    let idx = merged.len() - 1;
+                    if orig_index == target_index {
+                        merged_goals[idx] = goal;
+                    }
+                    idx
                 } else {
-                    Selection::cursor(target)
+                    merged.push(selection);
+                    merged_goals.push(goal);
+                    merged.len() - 1
                 }
-            })
-            .collect();
-        let primary_head = selections
-            .get(self.selections.primary_index())
-            .map(|selection| selection.head);
-        self.set_selections(selections);
-        self.goal_columns = if self.selections.len() == goals.len() {
-            goals
-        } else {
-            vec![None; self.selections.len()]
-        };
-        if let Some(head) = primary_head {
-            if let Some(index) = self
-                .selections
-                .selections()
-                .iter()
-                .position(|selection| selection.head == head)
-            {
-                self.selections.set_primary_index(index);
+            } else {
+                merged.push(selection);
+                merged_goals.push(goal);
+                0
+            };
+            if orig_index == target_index {
+                new_primary = merged_index;
             }
         }
+        self.selections = SelectionSet::from_selections(merged);
+        self.selections.set_primary_index(new_primary);
+        self.goal_columns = merged_goals;
     }
 
     fn add_cursors_vertical(&mut self, direction: i32) {
@@ -1233,28 +1399,58 @@ impl EditorState {
 
     fn add_next_occurrence(&mut self) {
         let primary = self.selection();
+        let text = self.buffer.text();
         if primary.is_empty() {
-            let (start, end) = self.word_range_at(primary.head);
+            let (start, end) = word_range_at(&text, primary.head);
             if start < end {
                 self.set_selection(Selection::new(start, end));
             }
             return;
         }
-        let needle = self.selected_text();
+        let primary_range = primary.range();
+        let needle = &text[primary_range.clone()];
         if needle.is_empty() {
             return;
         }
-        let text = self.buffer.text();
-        let search_from = primary.range().end;
-        let found = text[search_from..]
-            .find(&needle)
-            .map(|offset| search_from + offset)
-            .or_else(|| text.find(&needle));
-        if let Some(start) = found {
-            let candidate = Selection::new(start, start + needle.len());
-            if !self.selections.selections().contains(&candidate) {
-                self.add_selection(candidate);
+        let is_whole_word_at = |range: &Range<usize>| {
+            let left_ok = text[..range.start]
+                .chars()
+                .next_back()
+                .is_none_or(|ch| !is_word_char(ch));
+            let right_ok = text[range.end..]
+                .chars()
+                .next()
+                .is_none_or(|ch| !is_word_char(ch));
+            left_ok && right_ok
+        };
+        let require_word_boundary =
+            needle.chars().all(is_word_char) && is_whole_word_at(&primary_range);
+        let already_selected = |candidate_range: &Range<usize>| {
+            self.selections
+                .selections()
+                .iter()
+                .any(|existing| existing.range() == *candidate_range)
+        };
+        let find_next = |from: usize, limit: usize| -> Option<Range<usize>> {
+            let mut offset = from;
+            while offset < limit {
+                let rel = text[offset..limit].find(needle)?;
+                let start = offset + rel;
+                let end = start + needle.len();
+                let range = start..end;
+                if (!require_word_boundary || is_whole_word_at(&range)) && !already_selected(&range)
+                {
+                    return Some(range);
+                }
+                let step = text[start..].chars().next().map_or(1, char::len_utf8);
+                offset = start + step;
             }
+            None
+        };
+        if let Some(range) =
+            find_next(primary_range.end, text.len()).or_else(|| find_next(0, primary_range.start))
+        {
+            self.add_selection(Selection::new(range.start, range.end));
         }
     }
 
@@ -1288,6 +1484,7 @@ impl EditorState {
     }
 
     fn delete_word(&mut self, direction: i32) {
+        let text = self.buffer.text();
         let ranges: Vec<Range<usize>> = self
             .selections
             .selections()
@@ -1298,10 +1495,10 @@ impl EditorState {
                 }
                 let head = selection.head;
                 if direction < 0 {
-                    let start = self.word_boundary_before(head);
+                    let start = Self::word_boundary_before_in(&text, head);
                     (start < head).then_some(start..head)
                 } else {
-                    let end = self.word_boundary_after(head);
+                    let end = Self::word_boundary_after_in(&text, head);
                     (head < end).then_some(head..end)
                 }
             })
@@ -1316,15 +1513,18 @@ impl EditorState {
             .into_iter()
             .filter_map(|(start_line, end_line)| {
                 let start = self.buffer.line_range(start_line)?.start;
-                let end = self.buffer.line_range(end_line)?.end;
                 if end_line + 1 < total {
-                    // Ikut newline sesudahnya.
-                    Some(start..end + 1)
+                    // Ikut line ending sesudahnya (\n atau \r\n).
+                    let end = self.buffer.line_range_with_ending(end_line)?.end;
+                    Some(start..end)
                 } else if start_line > 0 {
-                    // Baris terakhir: ikut newline sebelumnya agar
-                    // tidak menyisakan baris kosong.
-                    Some(start - 1..end)
+                    // Baris terakhir: ikut line ending sebelumnya agar
+                    // tidak menyisakan baris kosong atau sisa '\r'.
+                    let prev_end = self.buffer.line_range(start_line - 1)?.end;
+                    let end = self.buffer.line_range(end_line)?.end;
+                    Some(prev_end..end)
                 } else {
+                    let end = self.buffer.line_range(end_line)?.end;
                     Some(start..end)
                 }
             })
@@ -1349,9 +1549,10 @@ impl EditorState {
                     if head < range.end {
                         Some(head..range.end)
                     } else if line + 1 < total {
-                        // Di akhir baris: hapus newline, baris
-                        // berikut bergabung.
-                        Some(head..head + 1)
+                        // Di akhir baris: hapus line ending (\n atau \r\n),
+                        // baris berikut bergabung tanpa menyisakan '\r'.
+                        let full_end = self.buffer.line_range_with_ending(line)?.end;
+                        Some(head..full_end)
                     } else {
                         None
                     }
@@ -1365,6 +1566,7 @@ impl EditorState {
 
     fn duplicate_lines(&mut self) {
         let text = self.buffer.text();
+        let eol = self.line_ending.as_str();
         let spans = self.selected_line_spans();
         let mut edits = Vec::new();
         // (awal rentang byte, akhir rentang byte, panjang salinan)
@@ -1376,7 +1578,7 @@ impl EditorState {
             ) else {
                 continue;
             };
-            let inserted = format!("\n{}", &text[first.start..last.end]);
+            let inserted = format!("{eol}{}", &text[first.start..last.end]);
             copies.push((first.start, last.end, inserted.len()));
             edits.push(Edit::insert(last.end, inserted));
         }
@@ -1410,6 +1612,8 @@ impl EditorState {
 
     fn move_lines(&mut self, direction: i32) {
         let text = self.buffer.text();
+        let eol = self.line_ending.as_str();
+        let eol_len = self.line_ending.len_bytes();
         let total = self.buffer.line_count();
         let spans = self.selected_line_spans();
         let mut edits = Vec::new();
@@ -1470,12 +1674,12 @@ impl EditorState {
                 span_start,
                 span_end,
                 if direction < 0 {
-                    (span_end - span_start + 1) as isize
+                    (span_end - span_start + eol_len) as isize
                 } else {
-                    -((span_end - span_start + 1) as isize)
+                    -((span_end - span_start + eol_len) as isize)
                 },
             ));
-            edits.push(Edit::replace(first.start..last.end, lines.join("\n")));
+            edits.push(Edit::replace(first.start..last.end, lines.join(eol)));
         }
         if edits.is_empty() {
             return;
@@ -1559,6 +1763,7 @@ impl EditorState {
 
     fn insert_line(&mut self, below: bool) {
         let text = self.buffer.text();
+        let eol = self.line_ending.as_str();
         let mut lines: Vec<usize> = self
             .selections
             .selections()
@@ -1577,12 +1782,12 @@ impl EditorState {
             let line_text = &text[range.clone()];
             let indent = &line_text[..line_text.len() - line_text.trim_start().len()];
             if below {
-                let inserted = format!("\n{indent}");
+                let inserted = format!("{eol}{indent}");
                 cursors.push((range.end as isize + shift) as usize + inserted.len());
                 shift += inserted.len() as isize;
                 edits.push(Edit::insert(range.end, inserted));
             } else {
-                let inserted = format!("{indent}\n");
+                let inserted = format!("{indent}{eol}");
                 cursors.push((range.start as isize + shift) as usize + indent.len());
                 shift += inserted.len() as isize;
                 edits.push(Edit::insert(range.start, inserted));
@@ -1673,8 +1878,7 @@ impl EditorState {
         let Some(range) = self.buffer.line_range(line) else {
             return;
         };
-        let text = self.buffer.text();
-        let line_text = &text[range.clone()];
+        let line_text = self.buffer.line_text(line).unwrap_or_default();
         let indent = line_text.len() - line_text.trim_start().len();
         let target = if indent == line_text.len() {
             range.start
@@ -1740,14 +1944,12 @@ impl EditorState {
     }
 
     fn select_line(&mut self) {
-        let total = self.buffer.line_count();
         let selections: Vec<Selection> = self
             .selected_line_spans()
             .into_iter()
             .filter_map(|(start_line, end_line)| {
                 let start = self.buffer.line_range(start_line)?.start;
-                let end = self.buffer.line_range(end_line)?.end;
-                let end = if end_line + 1 < total { end + 1 } else { end };
+                let end = self.buffer.line_range_with_ending(end_line)?.end;
                 Some(Selection::new(start, end))
             })
             .collect();
@@ -1808,20 +2010,20 @@ impl EditorState {
         let primary = self.selection();
         let text = self.buffer.text();
         let (needle, whole_word) = if primary.is_empty() {
-            let (start, end) = self.word_range_at(primary.head);
+            let (start, end) = word_range_at(&text, primary.head);
             if start >= end {
                 return;
             }
-            (text[start..end].to_owned(), true)
+            (&text[start..end], true)
         } else {
-            (self.selected_text(), false)
+            (&text[primary.range()], false)
         };
         if needle.is_empty() {
             return;
         }
         let mut selections = Vec::new();
         let mut from = 0_usize;
-        while let Some(found) = text[from..].find(&needle) {
+        while let Some(found) = text[from..].find(needle) {
             let start = from + found;
             let end = start + needle.len();
             let boundary_ok = !whole_word
@@ -1851,39 +2053,47 @@ impl EditorState {
             return;
         };
         let mut lines: Vec<usize> = Vec::new();
-        for selection in self.selections.selections() {
-            let range = selection.range();
-            let start = self.buffer.byte_to_position(range.start).line;
-            let mut end = self.buffer.byte_to_position(range.end).line;
-            if range.end > range.start
-                && self
-                    .buffer
-                    .line_range(end)
-                    .is_some_and(|line_range| range.end == line_range.start)
-                && end > start
-            {
-                end -= 1;
-            }
+        for (start, end) in self.selected_line_spans() {
             lines.extend(start..=end);
         }
-        lines.sort_unstable();
-        lines.dedup();
         let text = self.buffer.text();
+        let line_infos: Vec<(Range<usize>, usize, bool, bool)> = lines
+            .into_iter()
+            .filter_map(|line| {
+                let range = self.buffer.line_range(line)?;
+                let line_text = &text[range.clone()];
+                let trimmed = line_text.trim_start();
+                let is_empty = trimmed.is_empty();
+                let is_commented = trimmed.starts_with(&prefix);
+                let indent_len = line_text.len() - trimmed.len();
+                Some((range, indent_len, is_empty, is_commented))
+            })
+            .collect();
+        let has_non_empty = line_infos.iter().any(|(_, _, is_empty, _)| !is_empty);
+        if !has_non_empty {
+            return;
+        }
+        // Block-aware: bila semua baris non-kosong sudah berkomentar, uncomment semua;
+        // selain itu, beri komentar pada semua baris non-kosong.
+        let all_commented = line_infos
+            .iter()
+            .filter(|(_, _, is_empty, _)| !is_empty)
+            .all(|(_, _, _, is_commented)| *is_commented);
         let mut edits = Vec::new();
-        for line in lines {
-            let Some(range) = self.buffer.line_range(line) else {
+        for (range, indent_len, is_empty, is_commented) in line_infos {
+            if is_empty {
                 continue;
-            };
-            let line_text = &text[range.clone()];
-            let indent_len = line_text.len() - line_text.trim_start().len();
+            }
             let content_start = range.start + indent_len;
-            if line_text.trim_start().starts_with(&prefix) {
-                let mut delete_end = content_start + prefix.len();
-                if text[delete_end..].starts_with(' ') {
-                    delete_end += 1;
+            if all_commented {
+                if is_commented {
+                    let mut delete_end = content_start + prefix.len();
+                    if text[delete_end..].starts_with(' ') {
+                        delete_end += 1;
+                    }
+                    edits.push(Edit::delete(content_start..delete_end));
                 }
-                edits.push(Edit::delete(content_start..delete_end));
-            } else if !line_text.trim().is_empty() {
+            } else {
                 edits.push(Edit::insert(content_start, format!("{prefix} ")));
             }
         }
@@ -1918,6 +2128,14 @@ impl EditorState {
     }
 
     fn commit_edits(&mut self, edits: Vec<Edit>, after: Vec<Selection>) {
+        self.commit_edits_inner(edits, after, true);
+    }
+
+    fn commit_edits_without_find_refresh(&mut self, edits: Vec<Edit>, after: Vec<Selection>) {
+        self.commit_edits_inner(edits, after, false);
+    }
+
+    fn commit_edits_inner(&mut self, edits: Vec<Edit>, after: Vec<Selection>, refresh_find: bool) {
         if edits
             .iter()
             .all(|edit| edit.range.is_empty() && edit.inserted.is_empty())
@@ -1932,7 +2150,13 @@ impl EditorState {
             .is_ok()
         {
             self.set_selections(after);
-            self.mark_text_changed();
+            if refresh_find {
+                self.mark_text_changed();
+            } else {
+                self.highlights_dirty = true;
+                self.folds_dirty = true;
+                self.minimap_cache.invalidate();
+            }
         }
     }
 
@@ -1978,8 +2202,15 @@ impl EditorState {
             }
             return plain;
         }
-        if text == "\n" && self.settings.auto_indent {
-            return self.newline_plan(selection, document, config);
+        if text == "\n" {
+            if self.settings.auto_indent {
+                return self.newline_plan(selection, document, config);
+            }
+            let eol = self.line_ending.as_str();
+            return InsertPlan {
+                inserted: eol.to_owned(),
+                cursor_offset: eol.len(),
+            };
         }
         let mut chars = text.chars();
         let (Some(ch), None) = (chars.next(), chars.next()) else {
@@ -1992,8 +2223,15 @@ impl EditorState {
             return plain;
         };
         let selected = &document[range.clone()];
+        let next_is_ident = document[range.start..]
+            .chars()
+            .next()
+            .is_some_and(|next| next.is_alphanumeric() || next == '_');
         if let Some(close) = config.closing_bracket(ch) {
             if selection.is_empty() {
+                if next_is_ident {
+                    return plain;
+                }
                 return InsertPlan {
                     inserted: format!("{ch}{close}"),
                     cursor_offset: ch.len_utf8(),
@@ -2017,8 +2255,8 @@ impl EditorState {
                 let before_ok = document[..range.start]
                     .chars()
                     .next_back()
-                    .is_none_or(|previous| !previous.is_alphanumeric());
-                if before_ok {
+                    .is_none_or(|previous| !previous.is_alphanumeric() && previous != '_');
+                if before_ok && !next_is_ident {
                     return InsertPlan {
                         inserted: format!("{ch}{ch}"),
                         cursor_offset: ch.len_utf8(),
@@ -2041,10 +2279,11 @@ impl EditorState {
         config: Option<&LanguageConfig>,
     ) -> InsertPlan {
         let range = selection.range();
+        let eol = self.line_ending.as_str();
         if !selection.is_empty() {
             return InsertPlan {
-                inserted: "\n".to_owned(),
-                cursor_offset: 1,
+                inserted: eol.to_owned(),
+                cursor_offset: eol.len(),
             };
         }
         let indent = structure::line_indent_str(document, range.start);
@@ -2053,21 +2292,30 @@ impl EditorState {
             .map_or(0, |index| index + 1);
         let before = document[line_start..range.start].trim_end();
         let unit = config.map_or_else(|| "    ".to_owned(), |config| config.indent.unit());
-        let opens_block = before.ends_with(['{', '[', '('])
-            || (config.is_some_and(|config| config.line_comments.iter().any(|c| c == "#"))
-                && before.ends_with(':'));
+        let last_char = before.chars().next_back();
         let next_char = document[range.start..].chars().next();
-        let closes_block = next_char
-            .is_some_and(|ch| config.is_some_and(|config| config.opening_bracket(ch).is_some()));
-        if opens_block && closes_block {
-            let inserted = format!("\n{indent}{unit}\n{indent}");
+        let is_python = self.language_id.as_str() == "python";
+        let bracket_pair_match = match (last_char, next_char, config) {
+            (Some(open), Some(close), Some(cfg)) => cfg.closing_bracket(open) == Some(close),
+            (Some(open), Some(close), None) => {
+                matches!((open, close), ('{', '}') | ('[', ']') | ('(', ')'))
+            }
+            _ => false,
+        };
+        let opens_block = last_char.is_some_and(|ch| {
+            config.map_or(matches!(ch, '{' | '[' | '('), |cfg| {
+                cfg.closing_bracket(ch).is_some()
+            })
+        }) || (is_python && last_char == Some(':'));
+        if bracket_pair_match {
+            let inserted = format!("{eol}{indent}{unit}{eol}{indent}");
             return InsertPlan {
-                cursor_offset: 1 + indent.len() + unit.len(),
+                cursor_offset: eol.len() + indent.len() + unit.len(),
                 inserted,
             };
         }
         let extra = if opens_block { unit.as_str() } else { "" };
-        let inserted = format!("\n{indent}{extra}");
+        let inserted = format!("{eol}{indent}{extra}");
         InsertPlan {
             cursor_offset: inserted.len(),
             inserted,
@@ -2129,8 +2377,24 @@ impl EditorState {
                         let before = document[..head].chars().next_back();
                         let after = document[head..].chars().next();
                         if let (Some(open), Some(close)) = (before, after) {
-                            let pair = config.closing_bracket(open) == Some(close)
-                                || (config.auto_close_quotes.contains(&open) && open == close);
+                            let pair = if config.closing_bracket(open) == Some(close) {
+                                true
+                            } else if config.auto_close_quotes.contains(&open) && open == close {
+                                let line_start =
+                                    document[..head].rfind('\n').map_or(0, |index| index + 1);
+                                let line_end = document[head..]
+                                    .find('\n')
+                                    .map_or(document.len(), |index| head + index);
+                                let right_not_same = document[head + close.len_utf8()..]
+                                    .chars()
+                                    .next()
+                                    .is_none_or(|next| next != open);
+                                right_not_same
+                                    && count_unescaped_quotes(&document[line_start..line_end], open)
+                                        .is_multiple_of(2)
+                            } else {
+                                false
+                            };
                             if pair {
                                 return Some(head - open.len_utf8()..head + close.len_utf8());
                             }
@@ -2162,13 +2426,16 @@ impl EditorState {
         self.delete_ranges(ranges);
     }
 
-    fn word_boundary_before(&self, offset: usize) -> usize {
-        let text = self.buffer.text();
+    fn word_boundary_before_in(text: &str, offset: usize) -> usize {
         let mut index = offset.min(text.len());
+        while index > 0 && !text.is_char_boundary(index) {
+            index -= 1;
+        }
         let mut seen_word = false;
         while index > 0 {
-            let prev = self.buffer.prev_char_boundary(index);
-            let ch = text[prev..index].chars().next().unwrap_or('\0');
+            let Some((prev, ch)) = text[..index].char_indices().next_back() else {
+                break;
+            };
             if is_word_char(ch) {
                 seen_word = true;
                 index = prev;
@@ -2181,21 +2448,16 @@ impl EditorState {
         index
     }
 
-    /// Rentang kata persis di `offset` untuk SelectWord/Ctrl+D:
-    /// logika batas kata yang sama dengan klik ganda widget
-    /// ([`word_range_at`]), agar keduanya tidak pernah berbeda
-    /// pendapat tentang apa itu satu kata.
-    fn word_range_at(&self, offset: usize) -> (usize, usize) {
-        let text = self.buffer.text();
-        word_range_at(&text, offset)
-    }
-
-    fn word_boundary_after(&self, offset: usize) -> usize {
-        let text = self.buffer.text();
+    fn word_boundary_after_in(text: &str, offset: usize) -> usize {
         let mut index = offset.min(text.len());
+        while index > 0 && !text.is_char_boundary(index) {
+            index -= 1;
+        }
         let mut seen_word = false;
         while index < text.len() {
-            let ch = text[index..].chars().next().unwrap_or('\0');
+            let Some(ch) = text[index..].chars().next() else {
+                break;
+            };
             if is_word_char(ch) {
                 seen_word = true;
                 index += ch.len_utf8();
@@ -2207,6 +2469,23 @@ impl EditorState {
         }
         index
     }
+}
+
+fn count_unescaped_quotes(line: &str, quote: char) -> usize {
+    let mut count = 0_usize;
+    let mut escaped = false;
+    for ch in line.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+        } else if ch == quote {
+            count += 1;
+        }
+    }
+    count
 }
 
 struct InsertPlan {
@@ -2682,19 +2961,45 @@ impl Keymap {
         None
     }
 
+    fn normalize_event(event: KeyEvent) -> KeyEvent {
+        Self::secondary_equivalent(event).unwrap_or(event)
+    }
+
+    fn chord_prefix_matches(binding: &[KeyEvent], pending: &[KeyEvent], key: KeyEvent) -> bool {
+        let needed = pending.len() + 1;
+        if binding.len() < needed {
+            return false;
+        }
+        let exact = pending
+            .iter()
+            .zip(binding.iter())
+            .all(|(input, bound)| input == bound)
+            && key == binding[pending.len()];
+        if exact {
+            return true;
+        }
+        pending
+            .iter()
+            .zip(binding.iter())
+            .all(|(input, bound)| Self::normalize_event(*input) == *bound)
+            && Self::normalize_event(key) == binding[pending.len()]
+    }
+
     /// Action urutan tombol lengkap `keys`, bila terikat persis
     /// (termasuk padanan Ctrl untuk Meta).
     pub fn binding_for_chord(&self, keys: &[KeyEvent]) -> Option<&Action> {
         if let Some(binding) = self.chords.iter().find(|binding| binding.keys == keys) {
             return Some(&binding.action);
         }
-        let normalized: Vec<KeyEvent> = keys
-            .iter()
-            .map(|event| Self::secondary_equivalent(*event).unwrap_or(*event))
-            .collect();
         self.chords
             .iter()
-            .find(|binding| binding.keys == normalized)
+            .find(|binding| {
+                binding.keys.len() == keys.len()
+                    && keys
+                        .iter()
+                        .zip(binding.keys.iter())
+                        .all(|(input, bound)| Self::normalize_event(*input) == *bound)
+            })
             .map(|binding| &binding.action)
     }
 
@@ -2703,27 +3008,22 @@ impl Keymap {
     /// belum ada). Ikatan Meta dicocokkan juga lewat padanan
     /// Ctrl-nya, sama seperti ikatan tunggal.
     pub fn resolve_chord(&self, pending: &[KeyEvent], key: KeyEvent) -> ChordResolution {
-        let mut sequence: Vec<KeyEvent> = pending.to_vec();
-        sequence.push(key);
-        let normalized: Vec<KeyEvent> = sequence
-            .iter()
-            .map(|event| Self::secondary_equivalent(*event).unwrap_or(*event))
-            .collect();
-        let is_prefix = self.chords.iter().any(|binding| {
-            binding.keys.len() > sequence.len()
-                && (binding.keys[..sequence.len()] == sequence[..]
-                    || binding.keys[..normalized.len()] == normalized[..])
-        });
-        // Urutan yang lengkap tetapi juga awalan urutan yang lebih
-        // panjang harus menunggu tombol berikutnya; dulu urutan
-        // pendek selalu menang dan yang panjang tidak terjangkau.
-        // Bila tombol berikutnya menggagalkan urutan panjang,
-        // pemanggil menjalankan urutan pendek ini lewat
-        // [`Keymap::binding_for_chord`].
-        if is_prefix {
-            return ChordResolution::Pending;
+        let needed = pending.len() + 1;
+        let mut exact_match: Option<&Action> = None;
+        for binding in &self.chords {
+            if !Self::chord_prefix_matches(&binding.keys, pending, key) {
+                continue;
+            }
+            if binding.keys.len() > needed {
+                // Urutan yang lengkap tetapi juga awalan urutan yang lebih
+                // panjang harus menunggu tombol berikutnya.
+                return ChordResolution::Pending;
+            }
+            if exact_match.is_none() {
+                exact_match = Some(&binding.action);
+            }
         }
-        match self.binding_for_chord(&sequence) {
+        match exact_match {
             Some(action) => ChordResolution::Action(action.clone()),
             None => ChordResolution::None,
         }
@@ -3436,5 +3736,157 @@ mod tests {
             empty.resolve(KeyEvent::plain(KeyCode::Char('a'))),
             Some(Action::InsertChar('a'))
         );
+    }
+
+    #[test]
+    fn crlf_aksi_baris_dan_enter_tidak_merusak_eol() {
+        let mut state = editor("satu\r\ndua\r\ntiga");
+        assert_eq!(state.line_ending(), LineEnding::Crlf);
+
+        // SelectLine mencakup "\r\n".
+        state.set_selection(Selection::cursor(7));
+        state.apply(Action::SelectLine);
+        assert_eq!(state.selected_text(), "dua\r\n");
+
+        // DeleteLine menghapus "\r\n" tanpa sisa '\r'.
+        state.apply(Action::DeleteLine);
+        assert_eq!(state.text(), "satu\r\ntiga");
+
+        // DeleteLine pada baris terakhir ikut menghapus "\r\n" sebelumnya.
+        state.set_selection(Selection::cursor(8));
+        state.apply(Action::DeleteLine);
+        assert_eq!(state.text(), "satu");
+
+        // DeleteToLineEnd di ujung baris menghapus seluruh "\r\n".
+        let mut state = editor("satu\r\ndua");
+        state.set_selection(Selection::cursor(4));
+        state.apply(Action::DeleteToLineEnd);
+        assert_eq!(state.text(), "satudua");
+
+        // DuplicateLineOrSelection memakai "\r\n".
+        let mut state = editor("satu\r\ndua");
+        state.set_selection(Selection::cursor(1));
+        state.apply(Action::DuplicateLineOrSelection);
+        assert_eq!(state.text(), "satu\r\nsatu\r\ndua");
+
+        // MoveLineUp/Down memakai "\r\n".
+        let mut state = editor("satu\r\ndua\r\ntiga");
+        state.set_selection(Selection::cursor(7));
+        state.apply(Action::MoveLineUp);
+        assert_eq!(state.text(), "dua\r\nsatu\r\ntiga");
+        state.apply(Action::MoveLineDown);
+        assert_eq!(state.text(), "satu\r\ndua\r\ntiga");
+
+        // InsertLineBelow / Above memakai "\r\n".
+        let mut state = editor("    a\r\nb");
+        state.set_selection(Selection::cursor(5));
+        state.apply(Action::InsertLineBelow);
+        assert_eq!(state.text(), "    a\r\n    \r\nb");
+        state.apply(Action::InsertLineAbove);
+        assert_eq!(state.text(), "    a\r\n    \r\n    \r\nb");
+
+        // Enter (newline_plan) memakai "\r\n".
+        let mut state = editor("fn f() {\r\n}");
+        state.set_selection(Selection::cursor(8));
+        state.apply(Action::Insert("\n".to_owned()));
+        assert_eq!(state.text(), "fn f() {\r\n    \r\n}");
+    }
+
+    #[test]
+    fn multi_cursor_primary_index_dipertahankan() {
+        let mut state = editor("aa bb\ncc dd\nee ff");
+        // Dua kursor pada baris berbeda; jadikan yang kedua sebagai primer.
+        state.set_selection(Selection::cursor(1));
+        state.add_cursor(10);
+        assert_eq!(state.selection_set().primary_index(), 1);
+        assert_eq!(state.selection().head, 10);
+
+        // Gerak horizontal & word mempertahankan primary_index.
+        state.apply(Action::MoveLeft { extend: false });
+        assert_eq!(state.selection_set().primary_index(), 1);
+        assert_eq!(state.selection().head, 9);
+        state.apply(Action::MoveWordLeft { extend: false });
+        assert_eq!(state.selection_set().primary_index(), 1);
+        assert_eq!(state.selection().head, 6);
+
+        // Gerak vertikal mempertahankan primary_index.
+        state.apply(Action::MoveDown { extend: false });
+        assert_eq!(state.selection_set().primary_index(), 1);
+        assert_eq!(state.selection().head, 12);
+    }
+
+    #[test]
+    fn add_next_occurrence_reversed_dan_batas_kata() {
+        // Selection reversed tidak ditambahkan sebagai duplikat.
+        let mut state = editor("foo bar foo");
+        state.set_selection(Selection::new(3, 0));
+        state.apply(Action::AddNextOccurrence);
+        assert_eq!(state.cursor_count(), 2);
+        // Panggilan berikutnya melingkar dan TIDAK menduplikasi 0..3.
+        state.apply(Action::AddNextOccurrence);
+        assert_eq!(state.cursor_count(), 2);
+
+        // Bila selection adalah kata utuh, lewati substring di dalam kata lebih panjang.
+        let mut state = editor("foo foobar foo");
+        state.set_selection(Selection::new(0, 3));
+        state.apply(Action::AddNextOccurrence);
+        assert_eq!(state.cursor_count(), 2);
+        assert_eq!(state.selections()[1].range(), 11..14);
+    }
+
+    #[test]
+    fn toggle_line_comment_block_aware() {
+        // Campuran berkomentar & belum -> comment semua baris non-kosong.
+        let mut state = editor("// a\nb\n\nc");
+        state.set_selection(Selection::new(0, state.buffer().len_bytes()));
+        state.apply(Action::ToggleLineComment);
+        assert_eq!(state.text(), "// // a\n// b\n\n// c");
+
+        // Semua non-kosong berkomentar -> uncomment semua baris non-kosong.
+        state.set_selection(Selection::new(0, state.buffer().len_bytes()));
+        state.apply(Action::ToggleLineComment);
+        assert_eq!(state.text(), "// a\nb\n\nc");
+    }
+
+    #[test]
+    fn auto_close_dan_newline_plan_ketat() {
+        // Tidak auto-close tepat sebelum identifier.
+        let mut state = editor("foo");
+        state.set_selection(Selection::cursor(0));
+        state.apply(Action::InsertChar('('));
+        assert_eq!(state.text(), "(foo");
+        let mut state = editor("foo");
+        state.set_selection(Selection::cursor(0));
+        state.apply(Action::InsertChar('"'));
+        assert_eq!(state.text(), "\"foo");
+
+        // Tidak hapus kedua kutip bila ada kutip ekstra/tidak seimbang.
+        let mut state = editor("\"\"\"");
+        state.set_selection(Selection::cursor(1));
+        state.apply(Action::DeleteBackward);
+        assert_eq!(state.text(), "\"\"");
+
+        // Pasangan bracket tidak cocok `(}` tidak dipecah jadi 3 baris.
+        let mut state = editor("(}");
+        state.set_selection(Selection::cursor(1));
+        state.apply(Action::Insert("\n".to_owned()));
+        assert_eq!(state.text(), "(\n    }");
+
+        // YAML (komentar `#`, bukan Python) tidak auto-indent sesudah `:`.
+        let mut yaml = EditorState::with_text("kunci:", Language::Yaml);
+        yaml.set_selection(Selection::cursor(6));
+        yaml.apply(Action::Insert("\n".to_owned()));
+        assert_eq!(yaml.text(), "kunci:\n");
+    }
+
+    #[test]
+    fn minimap_cache_diinvalidasi_oleh_capture_override_dan_style() {
+        let mut state = editor("fn main() {}");
+        let _ = state.minimap_texture();
+        state.set_capture_override("keyword", Color::rgb(10, 20, 30));
+        assert!(state.minimap_cache.texture().is_none());
+        let _ = state.minimap_texture();
+        state.set_capture_style("keyword", TokenStyle::default());
+        assert!(state.minimap_cache.texture().is_none());
     }
 }

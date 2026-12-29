@@ -23,7 +23,7 @@
 
 use std::ops::Range;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub mod builtin;
 mod capture;
@@ -42,6 +42,11 @@ pub use definition::{
 };
 pub use nyawit_editor_theme::TokenKind;
 pub use registry::{Injection, LanguageRegistry, RegistryError};
+
+fn default_registry() -> &'static Arc<LanguageRegistry> {
+    static DEFAULT_REGISTRY: OnceLock<Arc<LanguageRegistry>> = OnceLock::new();
+    DEFAULT_REGISTRY.get_or_init(|| Arc::new(LanguageRegistry::with_builtins()))
+}
 
 /// Bahasa bawaan yang dikenali highlighter.
 ///
@@ -122,7 +127,19 @@ impl Language {
 
     /// Bahasa bawaan dari identitas registry, bila dikenal.
     pub fn from_id(id: &LanguageId) -> Option<Self> {
-        Self::ALL.into_iter().find(|language| &language.id() == id)
+        match id.as_str() {
+            "rust" => Some(Self::Rust),
+            "json" => Some(Self::Json),
+            "kotlin" => Some(Self::Kotlin),
+            "typescript" | "tsx" => Some(Self::TypeScript),
+            "javascript" => Some(Self::JavaScript),
+            "python" => Some(Self::Python),
+            "markdown" => Some(Self::Markdown),
+            "yaml" => Some(Self::Yaml),
+            "toml" => Some(Self::Toml),
+            "plain-text" => Some(Self::PlainText),
+            _ => None,
+        }
     }
 
     /// Definisi bahasa ini dari registry bawaan.
@@ -143,8 +160,7 @@ impl Language {
 
     /// Bahasa dari ekstensi berkas tanpa titik.
     pub fn from_extension(extension: &str) -> Self {
-        let registry = LanguageRegistry::with_builtins();
-        registry
+        default_registry()
             .find_by_extension(extension)
             .and_then(|definition| Self::from_id(definition.id()))
             .unwrap_or(Self::PlainText)
@@ -152,8 +168,7 @@ impl Language {
 
     /// Bahasa dari nama atau path berkas.
     pub fn from_path(path: &Path) -> Self {
-        let registry = LanguageRegistry::with_builtins();
-        registry
+        default_registry()
             .detect_for_path(path)
             .and_then(|definition| Self::from_id(definition.id()))
             .unwrap_or(Self::PlainText)
@@ -161,8 +176,7 @@ impl Language {
 
     /// Bahasa dari nama bebas seperti `"rust"`, `"kt"`, atau `"md"`.
     pub fn from_name(name: &str) -> Self {
-        let registry = LanguageRegistry::with_builtins();
-        registry
+        default_registry()
             .find_by_name(name)
             .and_then(|definition| Self::from_id(definition.id()))
             .unwrap_or(Self::PlainText)
@@ -220,9 +234,9 @@ impl Default for Highlighter {
 }
 
 impl Highlighter {
-    /// Membuat highlighter bahasa bawaan dengan registry bawaan.
+    /// Membuat highlighter bahasa bawaan dengan registry bawaan yang di-cache.
     pub fn new(language: Language) -> Self {
-        Self::with_registry(Arc::new(LanguageRegistry::with_builtins()), language.id())
+        Self::with_registry(Arc::clone(default_registry()), language.id())
     }
 
     /// Membuat highlighter dari registry dan identitas bahasa apa pun,
@@ -304,23 +318,86 @@ pub fn highlight_tree_sitter(text: &str, language: Language) -> Option<Vec<Highl
     tree_sitter_backend::highlight(text, &definition)
 }
 
+fn span_priority(span: &HighlightSpan) -> u8 {
+    let name = span.capture.as_str();
+    let head = name.split('.').next().unwrap_or(name);
+    let base: u8 = match head {
+        "text" => 0,
+        "variable" => 1,
+        "punctuation" | "operator" => 2,
+        "string" | "character" => 3,
+        "comment" | "attribute" | "tag" => 5,
+        _ => 4,
+    };
+    if name.contains('.') {
+        base.saturating_add(1)
+    } else {
+        base
+    }
+}
+
+fn span_cmp(a: &HighlightSpan, b: &HighlightSpan) -> std::cmp::Ordering {
+    a.range
+        .start
+        .cmp(&b.range.start)
+        .then_with(|| span_priority(b).cmp(&span_priority(a)))
+        .then_with(|| b.range.end.cmp(&a.range.end))
+}
+
+fn push_deferred(deferred: &mut Vec<HighlightSpan>, span: HighlightSpan) {
+    if span.range.start >= span.range.end {
+        return;
+    }
+    let pos = deferred
+        .iter()
+        .position(|existing| span_cmp(&span, existing).is_gt())
+        .unwrap_or(deferred.len());
+    deferred.insert(pos, span);
+}
+
 pub(crate) fn normalize_spans(spans: &mut Vec<HighlightSpan>, text_len: usize) {
     spans.retain(|span| span.range.start < span.range.end && span.range.end <= text_len);
-    spans.sort_by(|a, b| {
-        a.range
-            .start
-            .cmp(&b.range.start)
-            .then_with(|| b.range.end.cmp(&a.range.end))
-    });
-    let mut kept: Vec<HighlightSpan> = Vec::with_capacity(spans.len());
-    for span in spans.drain(..) {
-        if kept
-            .last()
-            .is_some_and(|last: &HighlightSpan| span.range.start < last.range.end)
-        {
-            continue;
+    spans.sort_by(span_cmp);
+    let mut source = std::mem::take(spans);
+    source.reverse();
+    let mut kept: Vec<HighlightSpan> = Vec::with_capacity(source.len());
+    let mut deferred: Vec<HighlightSpan> = Vec::new();
+    while !source.is_empty() || !deferred.is_empty() {
+        let take_deferred = match (source.last(), deferred.last()) {
+            (Some(s), Some(d)) => span_cmp(d, s).is_lt(),
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        let mut span = if take_deferred {
+            deferred.pop().unwrap()
+        } else {
+            source.pop().unwrap()
+        };
+        if let Some(mut outer) = kept.pop_if(|last| {
+            span.range.start < last.range.end && span_priority(&span) > span_priority(last)
+        }) {
+            if outer.range.end > span.range.end {
+                let mut suffix = outer.clone();
+                suffix.range.start = span.range.end;
+                push_deferred(&mut deferred, suffix);
+            }
+            if span.range.start > outer.range.start {
+                outer.range.end = span.range.start;
+                kept.push(outer);
+            }
+        } else if let Some(last) = kept.last() {
+            if span.range.start < last.range.end {
+                if span.range.end > last.range.end {
+                    let mut tail = span;
+                    tail.range.start = last.range.end;
+                    push_deferred(&mut deferred, tail);
+                }
+                span = HighlightSpan::with_capture(0..0, CaptureName::from_static("text"));
+            }
         }
-        kept.push(span);
+        if span.range.start < span.range.end {
+            kept.push(span);
+        }
     }
     *spans = kept;
 }
@@ -647,5 +724,323 @@ mod tests {
         let toml = "nama = \"nyawit\"\n";
         let spans = registry.highlight(toml, &Language::Toml.id());
         assert!(!spans.is_empty(), "toml tree-sitter kosong");
+        let tsx_def = registry
+            .detect_for_path(Path::new("App.tsx"))
+            .expect("tsx terdaftar");
+        assert_eq!(tsx_def.id().as_str(), "tsx");
+        let tsx_code = "const view = <div className=\"a\">{42}</div>;\n";
+        let tsx_spans = registry.highlight(tsx_code, tsx_def.id());
+        assert!(kinds_for(tsx_code, &tsx_spans, TokenKind::Keyword).contains(&"const"));
+        assert!(kinds_for(tsx_code, &tsx_spans, TokenKind::Number).contains(&"42"));
+    }
+
+    #[test]
+    fn p0_unclosed_utf8_interpolation_does_not_panic() {
+        for (language, text) in [
+            (Language::TypeScript, "`${a🌴"),
+            (Language::JavaScript, "`${🌴"),
+            (Language::TypeScript, "`${"),
+            (Language::Kotlin, "\"${a🌴"),
+            (Language::Kotlin, "\"halo ${x} dunia"),
+        ] {
+            let spans = Highlighter::new(language).highlight_fallback(text);
+            let mut prev_end = 0;
+            for span in &spans {
+                assert!(span.range.start >= prev_end, "{language:?} {span:?}");
+                assert!(text.is_char_boundary(span.range.start));
+                assert!(text.is_char_boundary(span.range.end));
+                prev_end = span.range.end;
+            }
+        }
+    }
+
+    #[test]
+    fn p0_empty_and_non_bracket_attribute_prefixes_do_not_underflow() {
+        let config = LanguageConfig {
+            attribute_prefixes: vec![String::new(), "#".to_owned(), "#[".to_owned()],
+            ..LanguageConfig::default()
+        };
+        let def = LanguageDefinition::new("attr-test", "AttrTest").with_config(config);
+        let text = "#tag #[foo] bar\n";
+        let spans = tokenizer::tokenize(&def, text);
+        assert!(kinds_for(text, &spans, TokenKind::Attribute).contains(&"#"));
+        assert!(kinds_for(text, &spans, TokenKind::Attribute).contains(&"#[foo]"));
+    }
+
+    #[test]
+    fn p0_custom_language_empty_delimiters_do_not_loop() {
+        let mut registry = LanguageRegistry::new();
+        let config = LanguageConfig {
+            line_comments: vec![String::new(), "--".to_owned()],
+            block_comments: vec![
+                BlockComment::new("", "*/", false),
+                BlockComment::new("/*", "", false),
+                BlockComment::new("/*", "*/", true),
+            ],
+            attribute_prefixes: vec![String::new()],
+            ..LanguageConfig::default()
+        };
+        let id = registry
+            .register(
+                LanguageDefinition::new("custom-empty", "CustomEmpty")
+                    .with_config(config)
+                    .with_rule(TokenRule::line_prefix("", "comment"))
+                    .with_rule(TokenRule::delimited("", ">>", "string"))
+                    .with_rule(TokenRule::delimited("<<", "", "string"))
+                    .with_injection(InjectionRule::delimited("", "", "rust"))
+                    .with_injection(InjectionRule::delimited("<x>", "", "rust")),
+            )
+            .unwrap();
+        let def = registry.get(&id).unwrap();
+        assert_eq!(def.config().line_comments, vec!["--"]);
+        assert_eq!(def.config().block_comments.len(), 1);
+        assert!(def.config().attribute_prefixes.is_empty());
+        assert!(def.rules().is_empty());
+        assert!(def.injections().is_empty());
+        let spans = registry.highlight("halo /* ok */ -- komen\n", &id);
+        assert!(
+            kinds_for("halo /* ok */ -- komen\n", &spans, TokenKind::Comment).contains(&"/* ok */")
+        );
+
+        // Direct tokenizer invocation with unsanitized empty delimiters must also terminate.
+        let raw_def = LanguageDefinition::new("raw-empty", "RawEmpty")
+            .with_config(LanguageConfig {
+                line_comments: vec![String::new()],
+                block_comments: vec![BlockComment::new("", "", false)],
+                attribute_prefixes: vec![String::new()],
+                ..LanguageConfig::default()
+            })
+            .with_rule(TokenRule::line_prefix("", "comment"))
+            .with_rule(TokenRule::delimited("", "", "string"));
+        let _ = tokenizer::tokenize(&raw_def, "abc + - def\n");
+    }
+
+    #[test]
+    fn p1_default_registry_is_cached_and_reused() {
+        let a = Highlighter::new(Language::Rust);
+        let b = Highlighter::new(Language::Json);
+        assert!(Arc::ptr_eq(a.registry(), b.registry()));
+        assert_eq!(
+            Language::from_id(&LanguageId::new("tsx")),
+            Some(Language::TypeScript)
+        );
+        assert_eq!(Language::from_id(&LanguageId::new("nonexistent")), None);
+    }
+
+    #[test]
+    fn p1_normalize_spans_respects_priority_and_preserves_tails() {
+        let mut spans = vec![
+            HighlightSpan::with_capture(0..10, CaptureName::new("text")),
+            HighlightSpan::with_capture(2..5, CaptureName::new("keyword")),
+        ];
+        normalize_spans(&mut spans, 10);
+        assert_eq!(
+            spans
+                .iter()
+                .map(|s| (s.range.clone(), s.capture.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(0..2, "text"), (2..5, "keyword"), (5..10, "text")]
+        );
+
+        let mut same_range = vec![
+            HighlightSpan::with_capture(0..6, CaptureName::new("keyword")),
+            HighlightSpan::with_capture(0..6, CaptureName::new("keyword.control")),
+        ];
+        normalize_spans(&mut same_range, 10);
+        assert_eq!(same_range.len(), 1);
+        assert_eq!(same_range[0].capture.as_str(), "keyword.control");
+
+        let mut attr = vec![
+            HighlightSpan::with_capture(0..16, CaptureName::new("attribute")),
+            HighlightSpan::with_capture(2..8, CaptureName::new("variable")),
+        ];
+        normalize_spans(&mut attr, 16);
+        assert_eq!(attr.len(), 1);
+        assert_eq!(attr[0].capture.as_str(), "attribute");
+
+        let mut esc = vec![
+            HighlightSpan::with_capture(0..10, CaptureName::new("string")),
+            HighlightSpan::with_capture(2..4, CaptureName::new("string.escape")),
+        ];
+        normalize_spans(&mut esc, 10);
+        assert_eq!(
+            esc.iter()
+                .map(|s| (s.range.clone(), s.capture.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(0..2, "string"), (2..4, "string.escape"), (4..10, "string")]
+        );
+
+        let mut partial = vec![
+            HighlightSpan::with_capture(0..5, CaptureName::new("keyword")),
+            HighlightSpan::with_capture(3..8, CaptureName::new("variable")),
+        ];
+        normalize_spans(&mut partial, 10);
+        assert_eq!(
+            partial
+                .iter()
+                .map(|s| (s.range.clone(), s.capture.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(0..5, "keyword"), (5..8, "variable")]
+        );
+    }
+
+    #[test]
+    fn p1_markdown_fences_follow_commonmark_rules() {
+        let registry = LanguageRegistry::with_builtins();
+        // `~~~` must not close ```` ``` ````.
+        let mismatched = "```rust\nlet a = 1;\n~~~\nlet b = 2;\n```\n";
+        let injections = registry.injections(mismatched, &Language::Markdown.id());
+        assert_eq!(injections.len(), 1);
+        let content = &mismatched[injections[0].content_range.clone()];
+        assert!(content.contains("let a = 1;"));
+        assert!(content.contains("let b = 2;"));
+
+        // Unclosed fence extends to EOF.
+        let unclosed = "```rust\nfn main() {}\n";
+        let injections = registry.injections(unclosed, &Language::Markdown.id());
+        assert_eq!(injections.len(), 1);
+        assert_eq!(
+            &unclosed[injections[0].content_range.clone()],
+            "fn main() {}\n"
+        );
+
+        // 4-space indented fence is not a fence.
+        let indented = "    ```rust\n    fn main() {}\n    ```\n";
+        assert!(registry
+            .injections(indented, &Language::Markdown.id())
+            .is_empty());
+
+        // Unknown language fence is safely ignored.
+        let unknown = "```bahasatidakada\nhello\n```\n";
+        assert!(registry
+            .injections(unknown, &Language::Markdown.id())
+            .is_empty());
+        let _ = registry.highlight(unknown, &Language::Markdown.id());
+
+        // Backtick in backtick fence info string is not a fence.
+        let bad_info = "```rust`bad\nfn main() {}\n```\n";
+        assert!(registry
+            .injections(bad_info, &Language::Markdown.id())
+            .is_empty());
+    }
+
+    #[test]
+    fn p1_grammar_and_tokenizer_accuracy() {
+        // JSONC comments in fallback tokenizer.
+        let jsonc = "// header\n{ /* block */ \"a\": 1 }\n";
+        let json_spans = Highlighter::new(Language::Json).highlight_fallback(jsonc);
+        assert_eq!(
+            kinds_for(jsonc, &json_spans, TokenKind::Comment),
+            vec!["// header", "/* block */"]
+        );
+
+        // Kotlin null is constant and control keywords classified properly.
+        let kt = "val x = null\nwhen (x) { else -> try { do { } catch (e: Exception) { throw e } finally {} } }\n";
+        let kt_spans = Highlighter::new(Language::Kotlin).highlight_fallback(kt);
+        assert_eq!(kinds_for(kt, &kt_spans, TokenKind::Constant), vec!["null"]);
+        assert!(!kinds_for(kt, &kt_spans, TokenKind::Keyword).contains(&"null"));
+        for kw in ["when", "try", "do", "catch", "throw", "finally"] {
+            assert!(
+                captures_for(kt, &kt_spans, "keyword.control").contains(&kw),
+                "missing control keyword: {kw}"
+            );
+        }
+
+        // YAML `~` is Constant, not Operator.
+        let yaml = "kosong: ~\n";
+        let yaml_spans = Highlighter::new(Language::Yaml).highlight_fallback(yaml);
+        assert_eq!(kinds_for(yaml, &yaml_spans, TokenKind::Constant), vec!["~"]);
+
+        // CaptureName::is_within case-insensitive and markup.bold/italic mapping.
+        assert!(CaptureName::new("keyword.control").is_within("@KEYWORD"));
+        assert!(CaptureName::new("keyword.control").is_within("Keyword.Control"));
+        assert!(!CaptureName::new("keywording").is_within("keyword"));
+        assert_eq!(
+            CaptureName::new("markup.bold").token_kind(),
+            TokenKind::Constant
+        );
+        assert_eq!(
+            CaptureName::new("markup.italic").token_kind(),
+            TokenKind::Attribute
+        );
+
+        // SyntaxOverrides inherits unset fields from parent.
+        let mut overrides = SyntaxOverrides::new();
+        overrides.set_style(
+            "keyword",
+            TokenStyle::colored(Color::rgb(10, 20, 30)).bold(),
+        );
+        overrides.set_style("keyword.control", TokenStyle::default().italic());
+        let resolved = overrides
+            .style_for(&CaptureName::new("keyword.control"))
+            .unwrap();
+        assert_eq!(resolved.color, Some(Color::rgb(10, 20, 30)));
+        assert!(resolved.bold);
+        assert!(resolved.italic);
+
+        // LanguageDefinition builders extend instead of overwriting.
+        let def = LanguageDefinition::new("ext-test", "ExtTest")
+            .with_extensions(["a"])
+            .with_extensions(["b", ".C"])
+            .with_file_names(["Foo"])
+            .with_file_names(["Bar"])
+            .with_aliases(["one"])
+            .with_aliases(["TWO"]);
+        assert_eq!(def.extensions(), &["a", "b", "c"]);
+        assert_eq!(def.file_names(), &["Foo", "Bar"]);
+        assert_eq!(def.aliases(), &["one", "two"]);
+
+        // Rust byte/c strings and SCREAMING_SNAKE_CASE.
+        let rs = "const MAX_SIZE: usize = 1; let a = b\"hi\"; let c = c\"z\"; let d = cr#\"r\"#; let e = b'x'; struct Pohon<T>(T);\n";
+        let rs_spans = Highlighter::new(Language::Rust).highlight_fallback(rs);
+        let rs_strings = kinds_for(rs, &rs_spans, TokenKind::String);
+        for lit in ["b\"hi\"", "c\"z\"", "cr#\"r\"#", "b'x'"] {
+            assert!(
+                rs_strings.contains(&lit),
+                "missing rust string {lit}: {rs_strings:?}"
+            );
+        }
+        assert!(kinds_for(rs, &rs_spans, TokenKind::Constant).contains(&"MAX_SIZE"));
+        assert!(!kinds_for(rs, &rs_spans, TokenKind::Type).contains(&"MAX_SIZE"));
+        assert!(kinds_for(rs, &rs_spans, TokenKind::Type).contains(&"Pohon"));
+        assert!(kinds_for(rs, &rs_spans, TokenKind::Type).contains(&"T"));
+
+        // Python prefixed strings.
+        let py = "a = f'hi'\nb = r'raw'\nc = rb\"bytes\"\nd = fr\"\"\"multi\"\"\"\n";
+        let py_spans = Highlighter::new(Language::Python).highlight_fallback(py);
+        let py_strings = kinds_for(py, &py_spans, TokenKind::String);
+        for lit in ["f'hi'", "r'raw'", "rb\"bytes\"", "fr\"\"\"multi\"\"\""] {
+            assert!(
+                py_strings.contains(&lit),
+                "missing py string {lit}: {py_strings:?}"
+            );
+        }
+
+        // Case-insensitive find_by_name and empty handling.
+        let registry = LanguageRegistry::with_builtins();
+        assert_eq!(
+            registry.find_by_name("RUST").map(|d| d.id().as_str()),
+            Some("rust")
+        );
+        assert_eq!(
+            registry.find_by_name("TypeScript").map(|d| d.id().as_str()),
+            Some("typescript")
+        );
+        assert_eq!(
+            registry.find_by_name("TSX").map(|d| d.id().as_str()),
+            Some("tsx")
+        );
+        assert!(registry.find_by_name("   ").is_none());
+
+        // Indentation-tracked headings and table headers.
+        let md = "  # Heading\ntext # NotHeading\n";
+        let md_spans = Highlighter::new(Language::Markdown).highlight_fallback(md);
+        assert_eq!(
+            captures_for(md, &md_spans, "markup.heading"),
+            vec!["# Heading"]
+        );
+        let toml = "# c\n[tbl]\na = [1, 2]\n";
+        let toml_spans = Highlighter::new(Language::Toml).highlight_fallback(toml);
+        assert_eq!(kinds_for(toml, &toml_spans, TokenKind::Tag), vec!["[tbl]"]);
     }
 }

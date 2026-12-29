@@ -35,8 +35,8 @@ Input Native ──▶ Keymap ──▶ Action ──▶ EditorState (entity)
 
 ### 3. Syntax Highlighting (`nyawit-editor-highlight`)
 - Output seragam berupa `Vec<HighlightSpan>` terurut dan bebas tumpang tindih di batas karakter.
-- Mendukung fitur opsional `tree-sitter` untuk grammar Rust & JSON serta tokenizer fallback bawaan agar workspace selalu dapat dikompilasi tanpa toolchain C.
+- Mendukung fitur opsional `tree-sitter` (Rust & JSON) dan `tree-sitter-all` (Rust, JSON, Python, JavaScript, TypeScript, YAML, TOML), serta tokenizer fallback bawaan (termasuk untuk Kotlin & bahasa custom) agar workspace selalu dapat dikompilasi tanpa toolchain C.
 
-### 4. Katalog 76 Komponen iced Native & Showcase (`nyawit-components`)
-- 76 komponen iced native dengan field publik dan metode transisi state teruji.
-- Showcase iced menyajikan seluruh 76 komponen secara interaktif beserta `CodeEditor` dan fitur pemuat contoh kode Rust (`</>`) per komponen.
+### 4. Katalog 76 Komponen iced Native & Showcase (`nyawit-components` / `examples/showcase`)
+- 76 komponen iced native dengan field publik dan metode transisi state teruji di crate `nyawit-components`.
+- Aplikasi sampel `nyawit-showcase` (`examples/showcase`) menyajikan seluruh 76 komponen secara interaktif beserta `CodeEditor` dan fitur pemuat contoh kode Rust (`</>`) per komponen.

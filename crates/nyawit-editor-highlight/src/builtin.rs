@@ -43,10 +43,12 @@ pub fn rust() -> LanguageDefinition {
     definition
 }
 
-/// Definisi JSON.
+/// Definisi JSON (juga mendukung komentar `//` dan `/* */` untuk `.jsonc`).
 pub fn json() -> LanguageDefinition {
     let mut config = base();
     config.constants = words("true false null");
+    config.line_comments = vec!["//".to_owned()];
+    config.block_comments = vec![BlockComment::new("/*", "*/", false)];
     config.string_quotes = vec!['"'];
     config.key_value_pairs = true;
     config.auto_close_quotes = vec!['"'];
@@ -66,9 +68,10 @@ pub fn json() -> LanguageDefinition {
 pub fn kotlin() -> LanguageDefinition {
     let mut config = base();
     config.keywords = words(
-        "abstract actual annotation as by catch class companion const constructor data do dynamic enum expect external final finally fun get import in infix init inline inner interface internal is lateinit native noinline null object open operator out override package private protected public reified sealed set static super suspend tailrec this throw try typealias typeof val var vararg virtual volatile when where",
+        "abstract actual annotation as by class companion const constructor data dynamic enum expect external final fun get import in infix init inline inner interface internal is lateinit native noinline object open operator out override package private protected public reified sealed set static super suspend tailrec this typealias typeof val var vararg virtual volatile where",
     );
-    config.control_keywords = words("break continue else for if return while");
+    config.control_keywords =
+        words("break catch continue do else finally for if return throw try when while");
     config.constants = words("true false null");
     config.builtin_types = words(
         "Any Boolean Byte Char Double Float Int Long Nothing Number Short String UInt ULong Unit List Map Set MutableList MutableMap",
@@ -85,8 +88,9 @@ pub fn kotlin() -> LanguageDefinition {
         .with_config(config)
 }
 
-/// Definisi TypeScript.
-pub fn typescript() -> LanguageDefinition {
+const TYPESCRIPT_HIGHLIGHTS_QUERY: &str = "(comment) @comment\n(string) @string\n(template_string) @string\n(number) @number\n[(true) (false) (null) (undefined)] @constant\n(type_identifier) @type\n(predefined_type) @type\n(property_identifier) @property\n(function_declaration name: (identifier) @function)\n(call_expression function: (identifier) @function.call)\n[\"const\" \"let\" \"var\" \"function\" \"class\" \"extends\" \"new\" \"import\" \"from\" \"export\" \"default\" \"interface\" \"type\" \"enum\" \"implements\" \"public\" \"private\" \"protected\" \"readonly\" \"abstract\" \"declare\" \"namespace\" \"async\" \"await\" \"typeof\" \"instanceof\" \"in\" \"of\" \"delete\" \"void\" \"yield\" \"static\" \"get\" \"set\"] @keyword\n[\"if\" \"else\" \"for\" \"while\" \"do\" \"switch\" \"case\" \"return\" \"break\" \"continue\" \"throw\" \"try\" \"catch\" \"finally\"] @keyword.control\n(identifier) @variable\n";
+
+fn typescript_config() -> LanguageConfig {
     let mut config = javascript_config();
     config.keywords.extend(words(
         "abstract declare enum implements interface namespace private protected public readonly type keyof infer is satisfies",
@@ -94,15 +98,32 @@ pub fn typescript() -> LanguageDefinition {
     config.builtin_types = words(
         "string number boolean object symbol bigint undefined never unknown any void Promise Array Record Map Set Date",
     );
+    config
+}
+
+/// Definisi TypeScript.
+pub fn typescript() -> LanguageDefinition {
     let definition = LanguageDefinition::new("typescript", "TypeScript")
-        .with_extensions(["ts", "mts", "cts", "tsx"])
-        .with_aliases(["ts", "tsx"])
-        .with_config(config)
-        .with_highlights_query(
-            "(comment) @comment\n(string) @string\n(template_string) @string\n(number) @number\n[(true) (false) (null) (undefined)] @constant\n(type_identifier) @type\n(predefined_type) @type\n(property_identifier) @property\n(function_declaration name: (identifier) @function)\n(call_expression function: (identifier) @function.call)\n[\"const\" \"let\" \"var\" \"function\" \"class\" \"extends\" \"new\" \"import\" \"from\" \"export\" \"default\" \"interface\" \"type\" \"enum\" \"implements\" \"public\" \"private\" \"protected\" \"readonly\" \"abstract\" \"declare\" \"namespace\" \"async\" \"await\" \"typeof\" \"instanceof\" \"in\" \"of\" \"delete\" \"void\" \"yield\" \"static\" \"get\" \"set\"] @keyword\n[\"if\" \"else\" \"for\" \"while\" \"do\" \"switch\" \"case\" \"return\" \"break\" \"continue\" \"throw\" \"try\" \"catch\" \"finally\"] @keyword.control\n(identifier) @variable\n",
-        );
+        .with_extensions(["ts", "mts", "cts"])
+        .with_aliases(["ts"])
+        .with_config(typescript_config())
+        .with_highlights_query(TYPESCRIPT_HIGHLIGHTS_QUERY);
     #[cfg(feature = "tree-sitter-typescript")]
     let definition = definition.with_grammar(|| tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into());
+    definition
+}
+
+/// Definisi TSX (TypeScript dengan JSX; memakai `LANGUAGE_TSX`).
+pub fn tsx() -> LanguageDefinition {
+    let mut config = typescript_config();
+    config.markup_tags = true;
+    let definition = LanguageDefinition::new("tsx", "TSX")
+        .with_extensions(["tsx"])
+        .with_aliases(["tsx"])
+        .with_config(config)
+        .with_highlights_query(TYPESCRIPT_HIGHLIGHTS_QUERY);
+    #[cfg(feature = "tree-sitter-typescript")]
+    let definition = definition.with_grammar(|| tree_sitter_typescript::LANGUAGE_TSX.into());
     definition
 }
 
@@ -247,6 +268,7 @@ pub fn builtin_definitions() -> Vec<LanguageDefinition> {
         json(),
         kotlin(),
         typescript(),
+        tsx(),
         javascript(),
         python(),
         markdown(),

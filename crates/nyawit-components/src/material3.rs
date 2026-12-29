@@ -15,9 +15,9 @@ use crate::native::{
 use crate::style::ComponentState;
 use crate::{Avatar, Tone};
 use iced::widget::{
-    button, column, container, progress_bar, row, space, stack, text, text_input, Space,
+    button, canvas, column, container, progress_bar, row, space, stack, text, text_input, Space,
 };
-use iced::{Background, Border, Center, Font, Length, Shadow, Vector};
+use iced::{Background, Border, Center, Font, Length, Point, Shadow, Vector};
 
 /// Teks tebal/semibold bertema.
 fn bold_text<'a>(content: impl Into<String>, size: f32, color: Color, semibold: bool) -> El<'a> {
@@ -1814,14 +1814,24 @@ impl NavigationDrawer {
         }
         for (index, item) in self.items.iter().enumerate() {
             let active = index == self.selected && !item.disabled;
+            let text_fg = if item.disabled {
+                faint(theme)
+            } else {
+                theme.foreground
+            };
+            let icon_fg = if item.disabled {
+                faint(theme)
+            } else {
+                muted(theme)
+            };
             let mut row_parts: Vec<El<'_>> = vec![
-                glyph(&item.icon, 17.0, muted(theme)),
-                themed_text(item.label.clone(), 13.0, theme.foreground),
+                glyph(&item.icon, 17.0, icon_fg),
+                themed_text(item.label.clone(), 13.0, text_fg),
             ];
             if let Some(badge) = &item.badge {
                 row_parts.push(badge.view(theme));
             }
-            let mut style = Btn::text(theme.foreground);
+            let mut style = Btn::text(text_fg);
             style.radius = self.item_radius();
             style.bg = Some(if active {
                 accent_bg(theme)
@@ -2047,10 +2057,16 @@ impl SearchView {
         if !self.active {
             return bar;
         }
+        const MAX_SUGGESTIONS: usize = 24;
         let query = self.bar.query.to_lowercase();
         let mut suggestions: Vec<El<'_>> = Vec::new();
+        let mut hidden = 0usize;
         for (index, suggestion) in self.suggestions.iter().enumerate() {
             if !query.is_empty() && !suggestion.to_lowercase().contains(&query) {
+                continue;
+            }
+            if suggestions.len() >= MAX_SUGGESTIONS {
+                hidden += 1;
                 continue;
             }
             suggestions.push(small_button(
@@ -2060,12 +2076,15 @@ impl SearchView {
                 ComponentEvent::Selected(suggestion.clone(), index),
             ));
         }
+        if hidden > 0 {
+            suggestions.push(muted_text(format!("+{hidden} lainnya"), 12.0, theme));
+        }
         if suggestions.is_empty() {
             suggestions.push(muted_text("Tidak ada saran", 13.0, theme));
         }
         column(vec![
             bar,
-            row(suggestions).spacing(8.0).align_y(Center).into(),
+            row(suggestions).spacing(8.0).align_y(Center).wrap().into(),
         ])
         .spacing(8.0)
         .width(Length::Fill)
@@ -2134,8 +2153,11 @@ impl Dialog {
 
 impl BottomSheet {
     /// Lembar lama: padding 16, radius atas 28, `raised` bayangan,
-    /// jarak 10, gagang 32x4 redup di tengah, judul tebal 14, isi
-    /// redup 12.5 rata tengah. Tertutup label + tombol buka.
+    /// jarak 10, gagang seret di tengah (lebar/status mengikuti
+    /// `expanded_fraction`), judul tebal 14 + tombol tutup "×"
+    /// (`Dismissed(identity)`), isi redup 12.5 rata tengah. Tinggi
+    /// minimum lembar mencerminkan `expanded_fraction` (0.0..=1.0).
+    /// Tertutup label + tombol buka.
     pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
         let identity = self
             .title
@@ -2149,30 +2171,61 @@ impl BottomSheet {
                 ComponentEvent::Pressed(identity),
             );
         }
+        let fraction = if self.expanded_fraction.is_finite() {
+            self.expanded_fraction.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        let (handle_w, handle_h) = self.drag_handle();
+        let handle_color = if fraction >= 0.9 {
+            theme.accent
+        } else {
+            muted(theme)
+        };
         let handle = row(vec![
             space::horizontal().into(),
             boxed(
-                Space::new().width(32.0).height(4.0).into(),
-                muted(theme),
-                muted(theme),
+                Space::new().width(handle_w).height(handle_h).into(),
+                handle_color,
+                handle_color,
                 None,
-                2.0,
+                handle_h / 2.0,
             )
-            .width(32.0)
-            .height(4.0)
+            .width(handle_w)
+            .height(handle_h)
             .into(),
             space::horizontal().into(),
         ])
         .align_y(Center);
-        let mut parts: Vec<El<'_>> = vec![handle.into()];
+        let close_btn = m3_button(
+            centered(themed_text("×", 15.0, muted(theme))),
+            Btn::text(muted(theme)),
+            hover(theme),
+            Some(ComponentEvent::Dismissed(identity.clone())),
+        )
+        .width(24.0)
+        .height(24.0);
+        let mut header_parts: Vec<El<'_>> = vec![
+            muted_text(
+                format!("{}%", (fraction * 100.0).round() as i32),
+                11.0,
+                theme,
+            ),
+            space::horizontal().into(),
+        ];
         if let Some(title) = &self.title {
-            parts.push(
-                container(bold_text(title.clone(), 14.0, theme.foreground, false))
-                    .width(Length::Fill)
-                    .align_x(Center)
-                    .into(),
-            );
+            header_parts.push(bold_text(title.clone(), 14.0, theme.foreground, false));
+            header_parts.push(space::horizontal().into());
         }
+        header_parts.push(close_btn.into());
+        let mut parts: Vec<El<'_>> = vec![
+            handle.into(),
+            row(header_parts)
+                .spacing(8.0)
+                .width(Length::Fill)
+                .align_y(Center)
+                .into(),
+        ];
         if !self.body.is_empty() {
             parts.push(
                 container(themed_text(self.body.clone(), 12.5, muted(theme)))
@@ -2181,10 +2234,12 @@ impl BottomSheet {
                     .into(),
             );
         }
+        let target_height = 104.0 + fraction * 140.0;
         let theme = theme.clone();
         container(column(parts).spacing(10.0).width(Length::Fill))
             .padding(16.0)
             .width(Length::Fill)
+            .height(Length::Fixed(target_height))
             .style(move |_| container::Style {
                 text_color: Some(iced_color(theme.foreground)),
                 background: Some(Background::Color(iced_color(raised(&theme)))),
@@ -2364,25 +2419,85 @@ impl DatePicker {
 }
 
 impl TimePicker {
-    /// Jam lama: lingkaran 180 `raised` teks tebal 30 di tengah.
+    /// Jam interaktif M3: lingkaran dial `raised` menampilkan waktu
+    /// saat ini, lengkap tombol −/+ jam (`ValueChanged("TimePicker:hour", h)`),
+    /// −/+ menit (`ValueChanged("TimePicker:minute", m)`), dan tombol
+    /// toggle AM/PM saat format 12 jam (`Toggled("TimePicker:pm", is_pm)`).
     pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
-        boxed(
-            centered(bold_text(self.text(), 30.0, theme.foreground, false)),
+        let hour = self.hour % 24;
+        let minute = self.minute % 60;
+        let prev_hour = (hour + 23) % 24;
+        let next_hour = (hour + 1) % 24;
+        let prev_minute = (minute + 59) % 60;
+        let next_minute = (minute + 1) % 60;
+        let display = boxed(
+            centered(bold_text(self.text(), 28.0, theme.foreground, false)),
             theme.foreground,
             raised(theme),
-            None,
-            90.0,
+            Some(theme.border),
+            80.0,
         )
-        .width(180.0)
-        .height(180.0)
+        .width(160.0)
+        .height(160.0);
+        let hour_controls = row(vec![
+            small_button(
+                "−",
+                false,
+                theme,
+                ComponentEvent::ValueChanged("TimePicker:hour".to_owned(), prev_hour as f32),
+            ),
+            themed_text(format!("{hour:02} j"), 12.0, muted(theme)),
+            small_button(
+                "+",
+                false,
+                theme,
+                ComponentEvent::ValueChanged("TimePicker:hour".to_owned(), next_hour as f32),
+            ),
+        ])
+        .spacing(6.0)
+        .align_y(Center);
+        let minute_controls = row(vec![
+            small_button(
+                "−",
+                false,
+                theme,
+                ComponentEvent::ValueChanged("TimePicker:minute".to_owned(), prev_minute as f32),
+            ),
+            themed_text(format!("{minute:02} m"), 12.0, muted(theme)),
+            small_button(
+                "+",
+                false,
+                theme,
+                ComponentEvent::ValueChanged("TimePicker:minute".to_owned(), next_minute as f32),
+            ),
+        ])
+        .spacing(6.0)
+        .align_y(Center);
+        let mut controls: Vec<El<'_>> = vec![hour_controls.into(), minute_controls.into()];
+        if !self.use_24_hour {
+            let is_pm = hour >= 12;
+            controls.push(small_button(
+                if is_pm { "PM" } else { "AM" },
+                is_pm,
+                theme,
+                ComponentEvent::Toggled("TimePicker:pm".to_owned(), !is_pm),
+            ));
+        }
+        column(vec![
+            display.into(),
+            row(controls).spacing(10.0).align_y(Center).into(),
+        ])
+        .spacing(10.0)
+        .align_x(Center)
         .into()
     }
 }
 
 impl Carousel {
     /// Carousel lama: kartu utama 220x140 padding 14 radius 20 aksen
-    /// lembut judul tebal 17 kiri-bawah, intipan 44x140 radius 20
-    /// `raised`; bawah tombol kecil ‹ Sebelumnya, "1 / 3" redup 12,
+    /// lembut judul tebal 17 (plus subjudul redup bila ada) kiri-bawah,
+    /// intipan 56x140 radius 20 `raised` berisi cuplikan judul kartu
+    /// berikutnya; bawah tombol kecil ‹ Sebelumnya, "1 / 3" redup 12,
     /// Berikutnya ›. Klik melaporkan `Selected(judul tujuan, indeks)`.
     pub fn view(&self, theme: &Theme) -> iced::Element<'_, ComponentEvent> {
         if self.items.is_empty() {
@@ -2393,18 +2508,24 @@ impl Carousel {
         let len = self.items.len();
         let previous = if index == 0 { len - 1 } else { index - 1 };
         let next = (index + 1) % len;
+        let mut card_lines: Vec<El<'_>> = vec![bold_text(
+            current.title.clone(),
+            17.0,
+            theme.foreground,
+            false,
+        )];
+        if let Some(subtitle) = &current.subtitle {
+            if !subtitle.trim().is_empty() {
+                card_lines.push(themed_text(subtitle.clone(), 12.0, muted(theme)));
+            }
+        }
         let main = m3_button(
-            container(bold_text(
-                current.title.clone(),
-                17.0,
-                theme.foreground,
-                false,
-            ))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(iced::alignment::Horizontal::Left)
-            .align_y(iced::alignment::Vertical::Bottom)
-            .into(),
+            container(column(card_lines).spacing(4.0))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Left)
+                .align_y(iced::alignment::Vertical::Bottom)
+                .into(),
             Btn::filled(tone_bg(theme, theme.accent), theme.foreground, 20.0),
             hover(theme),
             Some(ComponentEvent::Selected(current.title.clone(), index)),
@@ -2414,15 +2535,29 @@ impl Carousel {
         .height(140.0);
         let mut top: Vec<El<'_>> = vec![main.into()];
         if len > 1 {
+            let next_item = &self.items[next];
+            let peek_label: String = next_item.title.chars().take(6).collect();
             top.push(
-                boxed(
-                    Space::new().width(44.0).height(140.0).into(),
-                    theme.foreground,
-                    raised(theme),
-                    None,
-                    20.0,
+                m3_button(
+                    container(
+                        column(vec![
+                            themed_text("›", 14.0, muted(theme)),
+                            themed_text(peek_label, 11.0, muted(theme)),
+                        ])
+                        .spacing(4.0)
+                        .align_x(Center),
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .into(),
+                    Btn::filled(raised(theme), theme.foreground, 20.0),
+                    hover(theme),
+                    Some(ComponentEvent::Selected(next_item.title.clone(), next)),
                 )
-                .width(44.0)
+                .padding(6.0)
+                .width(56.0)
                 .height(140.0)
                 .into(),
             );
@@ -2450,6 +2585,64 @@ impl Carousel {
         ])
         .spacing(8.0)
         .into()
+    }
+}
+
+struct CircularProgressProgram {
+    fraction: f32,
+    track: iced::Color,
+    bar: iced::Color,
+}
+
+impl canvas::Program<ComponentEvent> for CircularProgressProgram {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: iced::Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let side = bounds.width.min(bounds.height).max(8.0);
+        let stroke_width = 4.0;
+        let radius = (side / 2.0 - stroke_width).max(2.0);
+        let center = Point::new(bounds.width / 2.0, bounds.height / 2.0);
+        let track_path = canvas::Path::circle(center, radius);
+        frame.stroke(
+            &track_path,
+            canvas::Stroke::default()
+                .with_color(self.track)
+                .with_width(stroke_width),
+        );
+        let fraction = if self.fraction.is_finite() {
+            self.fraction.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if fraction > 0.0 {
+            let sweep = fraction * std::f32::consts::TAU;
+            let start = -std::f32::consts::FRAC_PI_2;
+            let end = start + sweep;
+            let arc_path = canvas::Path::new(|builder| {
+                builder.arc(canvas::path::Arc {
+                    center,
+                    radius,
+                    start_angle: iced::Radians(start),
+                    end_angle: iced::Radians(end),
+                });
+            });
+            frame.stroke(
+                &arc_path,
+                canvas::Stroke::default()
+                    .with_color(self.bar)
+                    .with_width(stroke_width)
+                    .with_line_cap(canvas::LineCap::Round),
+            );
+        }
+        vec![frame.into_geometry()]
     }
 }
 
@@ -2512,13 +2705,22 @@ impl ProgressIndicator {
             }
             ProgressKind::Circular => {
                 let circle: iced::Element<'_, ComponentEvent> = match self.value {
-                    Some(_) => boxed(
-                        centered(themed_text(format!("{percent}%"), 14.0, theme.accent)),
-                        theme.accent,
-                        theme.background.with_alpha(0),
-                        Some(theme.accent),
-                        28.0,
-                    )
+                    Some(_) => stack(vec![
+                        canvas(CircularProgressProgram {
+                            fraction,
+                            track: iced_color(hover(theme)),
+                            bar: iced_color(theme.accent),
+                        })
+                        .width(56.0)
+                        .height(56.0)
+                        .into(),
+                        container(themed_text(format!("{percent}%"), 13.0, theme.accent))
+                            .width(56.0)
+                            .height(56.0)
+                            .center_x(56.0)
+                            .center_y(56.0)
+                            .into(),
+                    ])
                     .width(56.0)
                     .height(56.0)
                     .into(),
@@ -2676,6 +2878,21 @@ mod tests {
         let mut progress = ProgressIndicator::circular(0.5);
         progress.set_value(2.0);
         assert_eq!(progress.fraction(), 1.0);
+        let theme = Theme::hutan_malam();
+        let _ = progress.view(&theme);
         assert_eq!(MATERIAL3_CATALOG.len(), 18);
+    }
+
+    #[test]
+    fn time_picker_view_interactive_and_bottom_sheet_fraction() {
+        let theme = Theme::hutan_malam();
+        let mut time = TimePicker::new(9, 15);
+        let _ = time.view(&theme);
+        time.use_24_hour = false;
+        let _ = time.view(&theme);
+        let mut sheet = BottomSheet::new("Isi lembar");
+        sheet.title = Some("Judul".to_owned());
+        sheet.expanded_fraction = f32::NAN;
+        let _ = sheet.view(&theme);
     }
 }

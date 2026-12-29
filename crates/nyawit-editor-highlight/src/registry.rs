@@ -113,14 +113,17 @@ impl LanguageRegistry {
     /// Mendaftarkan definisi bahasa baru.
     ///
     /// Mengembalikan kesalahan bila identitasnya sudah terdaftar.
+    /// Delimiter kosong pada konfigurasi/aturan/injection disanitasi
+    /// agar tidak memicu panic atau loop tak terbatas.
     pub fn register(
         &mut self,
-        definition: LanguageDefinition,
+        mut definition: LanguageDefinition,
     ) -> Result<LanguageId, RegistryError> {
         let id = definition.id().clone();
         if self.definitions.contains_key(&id) {
             return Err(RegistryError::DuplicateLanguage { id });
         }
+        definition.sanitize_delimiters();
         self.definitions.insert(id.clone(), Arc::new(definition));
         Ok(id)
     }
@@ -129,9 +132,10 @@ impl LanguageRegistry {
     /// Mengembalikan definisi lama bila ada.
     pub fn register_or_replace(
         &mut self,
-        definition: LanguageDefinition,
+        mut definition: LanguageDefinition,
     ) -> Option<Arc<LanguageDefinition>> {
         let id = definition.id().clone();
+        definition.sanitize_delimiters();
         self.definitions.insert(id, Arc::new(definition))
     }
 
@@ -168,24 +172,36 @@ impl LanguageRegistry {
     /// Mencari bahasa menurut identitas, alias, atau nama tampilan,
     /// tanpa peka huruf besar/kecil.
     pub fn find_by_name(&self, name: &str) -> Option<&Arc<LanguageDefinition>> {
-        let wanted = name.trim().to_ascii_lowercase();
+        let wanted = name.trim();
+        if wanted.is_empty() {
+            return None;
+        }
         self.definitions.values().find(|definition| {
-            definition.id().as_str() == wanted
-                || definition.name().to_ascii_lowercase() == wanted
-                || definition.aliases().iter().any(|alias| alias == &wanted)
-                || definition.extensions().iter().any(|ext| ext == &wanted)
+            definition.id().as_str().eq_ignore_ascii_case(wanted)
+                || definition.name().eq_ignore_ascii_case(wanted)
+                || definition
+                    .aliases()
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(wanted))
+                || definition
+                    .extensions()
+                    .iter()
+                    .any(|ext| ext.eq_ignore_ascii_case(wanted))
         })
     }
 
     /// Mencari bahasa menurut ekstensi berkas tanpa titik.
     pub fn find_by_extension(&self, extension: &str) -> Option<&Arc<LanguageDefinition>> {
-        let wanted = extension
-            .trim()
-            .trim_start_matches('.')
-            .to_ascii_lowercase();
-        self.definitions
-            .values()
-            .find(|definition| definition.extensions().iter().any(|ext| ext == &wanted))
+        let wanted = extension.trim().trim_start_matches('.');
+        if wanted.is_empty() {
+            return None;
+        }
+        self.definitions.values().find(|definition| {
+            definition
+                .extensions()
+                .iter()
+                .any(|ext| ext.eq_ignore_ascii_case(wanted))
+        })
     }
 
     /// Mendeteksi bahasa dari path berkas: nama berkas persis lebih
@@ -326,26 +342,38 @@ impl LanguageRegistry {
             normalize_spans(&mut spans, text.len());
             return spans;
         }
-        let mut merged: Vec<HighlightSpan> = spans
-            .into_iter()
-            .filter(|span| {
-                !injections.iter().any(|injection| {
+        let mut spans = spans;
+        spans.sort_by_key(|span| span.range.start);
+        let mut inj_idx = 0;
+        let mut merged: Vec<HighlightSpan> = Vec::with_capacity(spans.len());
+        for span in spans {
+            while inj_idx < injections.len()
+                && injections[inj_idx].content_range.end <= span.range.start
+            {
+                inj_idx += 1;
+            }
+            let overlaps = injections[inj_idx..]
+                .iter()
+                .take_while(|injection| injection.content_range.start < span.range.end)
+                .any(|injection| {
                     span.range.start < injection.content_range.end
                         && span.range.end > injection.content_range.start
-                })
-            })
-            .collect();
+                });
+            if !overlaps {
+                merged.push(span);
+            }
+        }
         for injection in &injections {
             if injection.range.start < injection.content_range.start {
                 merged.push(HighlightSpan::with_capture(
                     injection.range.start..injection.content_range.start,
-                    CaptureName::new("punctuation.special"),
+                    CaptureName::from_static("punctuation.special"),
                 ));
             }
             if injection.content_range.end < injection.range.end {
                 merged.push(HighlightSpan::with_capture(
                     injection.content_range.end..injection.range.end,
-                    CaptureName::new("punctuation.special"),
+                    CaptureName::from_static("punctuation.special"),
                 ));
             }
             if let Some(inner) = self.get(&injection.language) {
@@ -379,6 +407,9 @@ impl LanguageRegistry {
                     end,
                     language,
                 } => {
+                    if start.is_empty() || end.is_empty() {
+                        continue;
+                    }
                     let mut cursor = 0;
                     while let Some(open_offset) = text[cursor..].find(start.as_str()) {
                         let open = cursor + open_offset;
@@ -398,41 +429,45 @@ impl LanguageRegistry {
                 }
             }
         }
-        injections.sort_by_key(|injection| injection.range.start);
+        injections
+            .sort_by_key(|injection| (injection.content_range.start, injection.content_range.end));
         injections
     }
 
     fn find_markdown_fences(&self, text: &str) -> Vec<Injection> {
         let mut injections = Vec::new();
         let mut offset = 0;
-        let mut open: Option<(usize, usize, String, usize)> = None;
+        let mut open: Option<(usize, usize, String, char, usize)> = None;
         for line in text.split_inclusive('\n') {
             let line_start = offset;
             let line_end = offset + line.len();
-            let trimmed = line.trim();
-            let fence_len = trimmed
-                .chars()
-                .take_while(|ch| *ch == '`' || *ch == '~')
-                .count();
-            let fence_char = trimmed.chars().next().unwrap_or('\0');
-            let is_fence =
-                fence_len >= 3 && trimmed.chars().take(fence_len).all(|ch| ch == fence_char);
-            if is_fence {
+            if let Some((fence_char, fence_len, info_rest)) = parse_fence_line(line) {
                 match &open {
                     None => {
-                        let info = trimmed[fence_len..].trim().to_owned();
-                        open = Some((line_start, line_end, info, fence_len));
+                        let info = info_rest.trim();
+                        if !(fence_char == '`' && info.contains('`')) {
+                            open = Some((
+                                line_start,
+                                line_end,
+                                info.to_owned(),
+                                fence_char,
+                                fence_len,
+                            ));
+                        }
                     }
-                    Some((range_start, content_start, info, open_len)) => {
-                        if fence_len >= *open_len && trimmed[fence_len..].trim().is_empty() {
-                            let language_name =
-                                info.split_whitespace().next().unwrap_or("").to_owned();
-                            if let Some(inner) = self.find_by_name(&language_name) {
-                                injections.push(Injection {
-                                    range: *range_start..line_end,
-                                    content_range: *content_start..line_start,
-                                    language: inner.id().clone(),
-                                });
+                    Some((range_start, content_start, info, open_char, open_len)) => {
+                        if fence_char == *open_char
+                            && fence_len >= *open_len
+                            && info_rest.trim().is_empty()
+                        {
+                            if let Some(language_name) = info.split_whitespace().next() {
+                                if let Some(inner) = self.find_by_name(language_name) {
+                                    injections.push(Injection {
+                                        range: *range_start..line_end,
+                                        content_range: *content_start..line_start,
+                                        language: inner.id().clone(),
+                                    });
+                                }
                             }
                             open = None;
                         }
@@ -441,6 +476,36 @@ impl LanguageRegistry {
             }
             offset = line_end;
         }
+        if let Some((range_start, content_start, info, _, _)) = open {
+            if let Some(language_name) = info.split_whitespace().next() {
+                if let Some(inner) = self.find_by_name(language_name) {
+                    let content_start = content_start.min(text.len());
+                    injections.push(Injection {
+                        range: range_start..text.len(),
+                        content_range: content_start..text.len(),
+                        language: inner.id().clone(),
+                    });
+                }
+            }
+        }
         injections
     }
+}
+
+fn parse_fence_line(line: &str) -> Option<(char, usize, &str)> {
+    let line = line.trim_end_matches(['\r', '\n']);
+    let leading_spaces = line.bytes().take_while(|b| *b == b' ').count();
+    if leading_spaces >= 4 {
+        return None;
+    }
+    let rest = &line[leading_spaces..];
+    let first = rest.chars().next()?;
+    if first != '`' && first != '~' {
+        return None;
+    }
+    let fence_len = rest.bytes().take_while(|b| *b == first as u8).count();
+    if fence_len < 3 {
+        return None;
+    }
+    Some((first, fence_len, &rest[fence_len..]))
 }
