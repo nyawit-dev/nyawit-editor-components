@@ -109,7 +109,7 @@ use iced::{
     Size,
 };
 
-use crate::wrap::{char_cells, visual_column, VisualLineMap};
+use crate::wrap::{char_cells, is_zero_width, visual_column, VisualLineMap};
 use crate::{
     compute_fold_ranges, sticky_headers, sticky_scopes, Action, BracketPair, Color,
     DiagnosticSeverity, EditorState, FoldRange, HighlightSpan, KeyCode, KeyEvent, Keymap,
@@ -973,41 +973,67 @@ fn is_hidden_line(doc: &Document<'_>, folded: &BTreeSet<usize>, line: usize) -> 
         .any(|range| range.hides(line))
 }
 
-/// Rentang kata persis di `offset` untuk klik ganda: kelas karakter
-/// yang disentuh (kata, spasi sebaris, tanda baca) diperluas sejauh
-/// kelas yang sama. Klik ganda pada spasi memilih spasi itu saja,
-/// bukan kata sebelum dan sesudahnya sekaligus. Offset tepat di
-/// akhir kata tetap memilih kata itu.
-fn word_range_at(doc: &Document<'_>, offset: usize) -> (usize, usize) {
-    let text: &str = &doc.text;
+/// Kelas karakter untuk seleksi kata (klik ganda, SelectWord,
+/// Ctrl+D): kata, spasi sebaris, bracket, kutip, atau tanda baca
+/// lain. Rangkaian sekelas dipilih utuh, kecuali bracket yang
+/// selalu satu karakter.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum WordClass {
+    Word,
+    Space,
+    Bracket,
+    Quote,
+    Punct,
+}
+
+/// Benar bila `ch` bagian dari kata: huruf/angka Unicode,
+/// underscore, dan tanda gabung yang menempel pada karakter
+/// dasarnya (mis. aksen gabungan pada "cafe\u{301}"), supaya
+/// identifier Unicode tidak terbelah di tanda gabungnya.
+pub(crate) fn is_word_char(ch: char) -> bool {
+    ch == '_'
+        || ch.is_alphanumeric()
+        || (is_zero_width(ch) && !ch.is_control() && ch != '\u{200b}' && ch != '\u{feff}')
+}
+
+fn word_class_of(ch: char) -> WordClass {
+    if is_word_char(ch) {
+        WordClass::Word
+    } else if ch == ' ' || ch == '\t' {
+        WordClass::Space
+    } else if matches!(ch, '(' | ')' | '[' | ']' | '{' | '}') {
+        WordClass::Bracket
+    } else if matches!(ch, '"' | '\'' | '`') {
+        WordClass::Quote
+    } else {
+        WordClass::Punct
+    }
+}
+
+fn snap_offset(text: &str, offset: usize) -> usize {
     let mut offset = offset.min(text.len());
     while offset > 0 && !text.is_char_boundary(offset) {
         offset -= 1;
     }
-    #[derive(PartialEq, Clone, Copy)]
-    enum Class {
-        Word,
-        Space,
-        Other,
-    }
-    let class_of = |ch: char| {
-        if ch == '_' || ch.is_alphanumeric() {
-            Class::Word
-        } else if ch == ' ' || ch == '\t' {
-            Class::Space
-        } else {
-            Class::Other
+    offset
+}
+
+/// Memperluas rentang sekelas `class` yang memuat `offset`
+/// (offset boleh di tengah rentang atau tepat di tepinya).
+fn expand_class_run(text: &str, offset: usize, class: WordClass) -> (usize, usize) {
+    if class == WordClass::Bracket {
+        // Bracket selalu satu karakter: klik ganda pada "(" tidak
+        // ikut memilih ")" atau ";" di sebelahnya.
+        let after = text[offset..].chars().next();
+        if after.is_some_and(|ch| word_class_of(ch) == WordClass::Bracket) {
+            return (offset, offset + after.map_or(0, char::len_utf8));
         }
-    };
-    let before = text[..offset].chars().next_back();
-    let after = text[offset..].chars().next();
-    let class = match (before, after) {
-        (_, Some(ch)) if class_of(ch) == Class::Word => Class::Word,
-        (Some(ch), _) if class_of(ch) == Class::Word => Class::Word,
-        (_, Some(ch)) if ch != '\n' && ch != '\r' => class_of(ch),
-        (Some(ch), _) if ch != '\n' && ch != '\r' => class_of(ch),
-        _ => return (offset, offset),
-    };
+        let before = text[..offset].chars().next_back();
+        if let Some(ch) = before.filter(|ch| word_class_of(*ch) == WordClass::Bracket) {
+            return (offset - ch.len_utf8(), offset);
+        }
+        return (offset, offset);
+    }
     let mut start = offset;
     while start > 0 {
         let prev = text[..start]
@@ -1015,7 +1041,7 @@ fn word_range_at(doc: &Document<'_>, offset: usize) -> (usize, usize) {
             .next_back()
             .map_or(0, |(index, _)| index);
         let ch = text[prev..start].chars().next().unwrap_or('\0');
-        if class_of(ch) != class {
+        if word_class_of(ch) != class {
             break;
         }
         start = prev;
@@ -1023,12 +1049,146 @@ fn word_range_at(doc: &Document<'_>, offset: usize) -> (usize, usize) {
     let mut end = offset;
     while end < text.len() {
         let ch = text[end..].chars().next().unwrap_or('\0');
-        if class_of(ch) != class {
+        if word_class_of(ch) != class {
             break;
         }
         end += ch.len_utf8();
     }
     (start, end)
+}
+
+/// Token angka yang memuat `offset`, bila ada: "3.14", "1.2.3",
+/// dan "1.5e-3" dipilih utuh dari klik di bagian mana pun
+/// (termasuk titik, huruf eksponen, dan tanda eksponennya).
+/// Identifier yang mengandung angka ("abc123", "123abc") bukan
+/// token angka dan dikembalikan `None` agar dipilih sebagai kata.
+fn numeric_token_at(text: &str, offset: usize, allow_end: bool) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    if offset > text.len() {
+        return None;
+    }
+    let in_window =
+        |byte: u8| byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'e' | b'E' | b'+' | b'-');
+    let mut window_start = offset.min(text.len());
+    while window_start > 0 && in_window(bytes[window_start - 1]) {
+        window_start -= 1;
+    }
+    let mut window_end = offset.min(text.len());
+    while window_end < text.len() && in_window(bytes[window_end]) {
+        window_end += 1;
+    }
+    // Menempel pada identifier: ini kata, bukan angka lepas.
+    if window_start > 0
+        && text[..window_start]
+            .chars()
+            .next_back()
+            .is_some_and(is_word_char)
+    {
+        return None;
+    }
+    if window_end < text.len() && text[window_end..].chars().next().is_some_and(is_word_char) {
+        return None;
+    }
+    let is_digit = |index: usize| bytes.get(index).is_some_and(u8::is_ascii_digit);
+    let mut index = window_start;
+    while index < window_end {
+        if !is_digit(index) {
+            index += 1;
+            continue;
+        }
+        let token_start = index;
+        while is_digit(index) || bytes.get(index) == Some(&b'_') {
+            index += 1;
+        }
+        // Bagian desimal berulang: "3.14", "1.2.3".
+        while bytes.get(index) == Some(&b'.') && is_digit(index + 1) {
+            index += 1;
+            while is_digit(index) || bytes.get(index) == Some(&b'_') {
+                index += 1;
+            }
+        }
+        // Eksponen opsional: "1.5e-3", "2e10".
+        if matches!(bytes.get(index), Some(b'e' | b'E')) {
+            let mut probe = index + 1;
+            if matches!(bytes.get(probe), Some(b'+' | b'-')) {
+                probe += 1;
+            }
+            if is_digit(probe) {
+                index = probe;
+                while is_digit(index) || bytes.get(index) == Some(&b'_') {
+                    index += 1;
+                }
+            }
+        }
+        if token_start <= offset && (offset < index || (allow_end && offset == index)) {
+            return Some((token_start, index));
+        }
+    }
+    None
+}
+
+/// Rentang kata persis di `offset` untuk SelectWord/Ctrl+D dan
+/// perluasan seret per kata: kelas karakter yang disentuh
+/// diperluas sejauh kelas yang sama, tidak melompat ke kata
+/// tetangga. Kata di kedua sisi offset menang atas tanda baca
+/// atau spasi, sehingga kursor tepat di akhir kata tetap memilih
+/// kata itu. Angka desimal dipilih utuh (lihat
+/// token angka utuh).
+pub fn word_range_at(text: &str, offset: usize) -> (usize, usize) {
+    let offset = snap_offset(text, offset);
+    if let Some(token) = numeric_token_at(text, offset, true) {
+        return token;
+    }
+    let before = text[..offset].chars().next_back();
+    let after = text[offset..].chars().next();
+    let class = match (before, after) {
+        (_, Some(ch)) if word_class_of(ch) == WordClass::Word => WordClass::Word,
+        (Some(ch), _) if word_class_of(ch) == WordClass::Word => WordClass::Word,
+        (_, Some(ch)) if ch != '\n' && ch != '\r' => word_class_of(ch),
+        (Some(ch), _) if ch != '\n' && ch != '\r' => word_class_of(ch),
+        _ => return (offset, offset),
+    };
+    expand_class_run(text, offset, class)
+}
+
+/// Rentang seleksi klik ganda pada glyph yang dimulai di
+/// `glyph_offset`: kelas glyph yang benar-benar diklik yang
+/// dipilih, bukan kata tetangganya. Klik ganda pada "+" di
+/// "a+b" memilih "+", pada spasi memilih rangkaian spasi itu,
+/// pada bracket memilih bracket itu saja, dan pada titik
+/// desimal memilih angka utuhnya. `fallback_offset` (offset
+/// kursor hasil pembulatan klik) dipakai bila glyph yang diklik
+/// adalah newline atau di luar teks (klik area kosong sesudah
+/// akhir baris).
+fn word_range_clicked(text: &str, glyph_offset: usize, fallback_offset: usize) -> (usize, usize) {
+    let glyph_offset = snap_offset(text, glyph_offset);
+    let Some(ch) = text[glyph_offset..].chars().next() else {
+        return word_range_at(text, fallback_offset);
+    };
+    if ch == '\n' || ch == '\r' {
+        return word_range_at(text, fallback_offset);
+    }
+    if let Some(token) = numeric_token_at(text, glyph_offset, false) {
+        return token;
+    }
+    let class = word_class_of(ch);
+    expand_class_run(text, glyph_offset, class)
+}
+
+fn next_click_count(last: Option<(Instant, Point, u8)>, now: Instant, point: Point) -> u8 {
+    match last {
+        Some((last_time, last_point, count))
+            if now.duration_since(last_time).as_millis() < 400
+                && point.distance(last_point) < 5.0 =>
+        {
+            if count >= 3 {
+                1
+            } else {
+                count + 1
+            }
+        }
+        _ => 1,
+    }
 }
 
 fn line_selection_bounds(doc: &Document<'_>, offset: usize) -> (usize, usize) {
@@ -1320,6 +1480,33 @@ impl CodeEditor<'_> {
         bounds: Rectangle,
         point: Point,
     ) -> (usize, usize) {
+        self.offset_at_impl(doc, internal, bounds, point, true)
+    }
+
+    /// Offset awal glyph yang benar-benar diklik (kolom sel
+    /// dibulatkan ke bawah, bukan ke batas terdekat), untuk
+    /// seleksi klik ganda: glyph di sel yang diklik itulah yang
+    /// dipilih, juga saat teks panjang sedang tergulir atau
+    /// terputus soft-wrap, karena pemetaan baris visualnya sama
+    /// dengan yang digambar.
+    fn glyph_offset_at(
+        &self,
+        doc: &Document<'_>,
+        internal: &Internal,
+        bounds: Rectangle,
+        point: Point,
+    ) -> usize {
+        self.offset_at_impl(doc, internal, bounds, point, false).1
+    }
+
+    fn offset_at_impl(
+        &self,
+        doc: &Document<'_>,
+        internal: &Internal,
+        bounds: Rectangle,
+        point: Point,
+        round_to_boundary: bool,
+    ) -> (usize, usize) {
         let metrics = self.metrics();
         let map = self.visual_map(doc, internal, bounds, &metrics);
         let rows = self.visible_visual_rows(&map, bounds, &metrics, internal);
@@ -1345,8 +1532,12 @@ impl CodeEditor<'_> {
         } else {
             internal.h_offset
         };
-        let target_column =
-            ((rel_x / metrics.char_width) + 0.5).floor().max(0.0) as usize + h_offset;
+        let column = rel_x / metrics.char_width;
+        let target_column = if round_to_boundary {
+            (column + 0.5).floor().max(0.0) as usize + h_offset
+        } else {
+            column.floor().max(0.0) as usize + h_offset
+        };
         let offset = map
             .offset_at(&doc.text, row_index, target_column)
             .unwrap_or(visual.range.start);
@@ -1461,10 +1652,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     })
                     .then(|| {
                         let range = doc.line_range(line);
-                        visual_column(
-                            doc.line_text(line),
-                            cursor.min(range.end) - range.start,
-                        )
+                        visual_column(doc.line_text(line), cursor.min(range.end) - range.start)
                     });
                 drop(map);
                 drop(doc);
@@ -2320,12 +2508,13 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     }
                 }
                 let (line, offset) = self.offset_at(&doc, internal, bounds, point);
+                let glyph_offset = self.glyph_offset_at(&doc, internal, bounds, point);
                 let fold_range = doc
                     .folds
                     .iter()
                     .find(|fold| fold.start_line == line)
                     .cloned();
-                let word_bounds = word_range_at(&doc, offset);
+                let word_bounds = word_range_clicked(&doc.text, glyph_offset, offset);
                 let line_bounds = line_selection_bounds(&doc, offset);
                 // Klik di area kosong bawah baris terakhir tidak
                 // boleh melipat baris terakhir yang dijepit offset_at.
@@ -2373,21 +2562,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 internal.focused = true;
                 internal.goal_column = None;
                 let now = Instant::now();
-                let click_count = match internal.last_click {
-                    Some((last_time, last_point, count))
-                        if now.duration_since(last_time).as_millis() < 400
-                            && point.distance(last_point) < 5.0 =>
-                    {
-                        // Klik keempat mulai lagi dari satu, bukan
-                        // selamanya memilih baris.
-                        if count >= 3 {
-                            1
-                        } else {
-                            count + 1
-                        }
-                    }
-                    _ => 1,
-                };
+                let click_count = next_click_count(internal.last_click, now, point);
                 internal.last_click = Some((now, point, click_count));
                 match click_count {
                     3 => {
@@ -2446,6 +2621,14 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 let Some(mode) = internal.dragging else {
                     return;
                 };
+                // Seret yang berpindah jauh membatalkan rangkaian
+                // klik: klik tunggal berikutnya adalah kursor
+                // biasa, bukan klik ketiga dari rangkaian lama.
+                if let Some((_, click_point, _)) = internal.last_click {
+                    if position.distance(click_point) >= 5.0 {
+                        internal.last_click = None;
+                    }
+                }
                 let metrics = self.metrics();
                 // Menyeret seleksi melewati tepi atas/bawah
                 // menggulir tampilan satu baris visual per gerakan,
@@ -2479,7 +2662,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                         anchor_start,
                         anchor_end,
                     } => {
-                        let (word_start, word_end) = word_range_at(&doc, offset);
+                        let (word_start, word_end) = word_range_at(&doc.text, offset);
                         if offset >= anchor_start {
                             Selection::new(anchor_start, word_end.max(anchor_end))
                         } else {
@@ -3447,5 +3630,199 @@ mod tests {
         assert_eq!(page_rows(20), 19);
         assert_eq!(page_rows(1), 1);
         assert_eq!(page_rows(0), 1);
+    }
+
+    #[test]
+    fn batas_kata_identifier_dan_unicode() {
+        let text = "let nyawit_editor2 = cafe\u{301} + \u{65e5}\u{672c}\u{8a9e}2;";
+        // Identifier huruf/angka/underscore utuh dari tengah,
+        // awal, dan akhir kata.
+        let start = text.find("nyawit").unwrap();
+        for offset in [start, start + 3, start + "nyawit_editor2".len()] {
+            let (s, e) = word_range_at(text, offset);
+            assert_eq!(&text[s..e], "nyawit_editor2", "offset {offset}");
+        }
+        // Tanda gabung tidak membelah kata.
+        let cafe = text.find("cafe").unwrap();
+        let (s, e) = word_range_clicked(text, cafe + 2, cafe + 2);
+        assert_eq!(&text[s..e], "cafe\u{301}");
+        // Identifier Unicode (CJK + angka) utuh.
+        let cjk = text.find('\u{65e5}').unwrap();
+        let (s, e) = word_range_clicked(text, cjk, cjk);
+        assert_eq!(&text[s..e], "\u{65e5}\u{672c}\u{8a9e}2");
+        // Awal dan akhir dokumen/baris.
+        let (s, e) = word_range_at("kata", 0);
+        assert_eq!(&"kata"[s..e], "kata");
+        let (s, e) = word_range_at("kata", 4);
+        assert_eq!(&"kata"[s..e], "kata");
+        let text = "satu\ndua";
+        let (s, e) = word_range_at(text, 5);
+        assert_eq!(&text[s..e], "dua");
+    }
+
+    #[test]
+    fn batas_kata_angka_desimal() {
+        let text = "harga 3.14 dan 1.2.3 serta 1.5e-3 selesai.";
+        for (needle, expected) in [
+            ("3", "3.14"),
+            (".14", "3.14"),
+            ("14", "3.14"),
+            ("1.2.3", "1.2.3"),
+            ("1.5e-3", "1.5e-3"),
+            ("-3", "1.5e-3"),
+        ] {
+            let at = text.find(needle).unwrap();
+            let (s, e) = word_range_clicked(text, at, at);
+            assert_eq!(&text[s..e], expected, "klik {needle}");
+        }
+        // Titik akhir kalimat bukan bagian kata sebelumnya.
+        let selesai = text.find("selesai").unwrap();
+        let (s, e) = word_range_clicked(text, selesai + 2, selesai + 2);
+        assert_eq!(&text[s..e], "selesai");
+        let dot = text.rfind('.').unwrap();
+        let (s, e) = word_range_clicked(text, dot, dot);
+        assert_eq!(&text[s..e], ".");
+    }
+
+    #[test]
+    fn batas_kata_tanda_baca_dan_spasi() {
+        let text = "a+b -> c::d();  e";
+        // Tanda baca yang diklik yang dipilih, bukan kata tetangga.
+        let plus = text.find('+').unwrap();
+        let (s, e) = word_range_clicked(text, plus, plus);
+        assert_eq!(&text[s..e], "+");
+        // Rangkaian tanda baca sejenis utuh.
+        let arrow = text.find("->").unwrap();
+        let (s, e) = word_range_clicked(text, arrow, arrow);
+        assert_eq!(&text[s..e], "->");
+        let colon = text.find("::").unwrap();
+        let (s, e) = word_range_clicked(text, colon + 1, colon + 1);
+        assert_eq!(&text[s..e], "::");
+        // Bracket satu karakter, tidak ikut memilih tetangganya.
+        let paren = text.find('(').unwrap();
+        let (s, e) = word_range_clicked(text, paren, paren);
+        assert_eq!(&text[s..e], "(");
+        let semi = text.find(';').unwrap();
+        let (s, e) = word_range_clicked(text, semi, semi);
+        assert_eq!(&text[s..e], ";");
+        // Spasi memilih rangkaian spasi itu saja secara konsisten.
+        let spaces = text.find("  ").unwrap();
+        let (s, e) = word_range_clicked(text, spaces, spaces);
+        assert_eq!(&text[s..e], "  ");
+        // Kutip kosong dipilih berpasangan.
+        let text = "let s = \"\";";
+        let quote = text.find("\"\"").unwrap();
+        let (s, e) = word_range_clicked(text, quote, quote);
+        assert_eq!(&text[s..e], "\"\"");
+    }
+
+    #[test]
+    fn hitungan_klik_ganda_triple_dan_tunggal_lagi() {
+        use std::time::Duration;
+        let t0 = Instant::now();
+        let point = Point::new(100.0, 50.0);
+        assert_eq!(next_click_count(None, t0, point), 1);
+        let last = Some((t0, point, 1));
+        assert_eq!(
+            next_click_count(last, t0 + Duration::from_millis(200), point),
+            2
+        );
+        let last = Some((t0, point, 2));
+        assert_eq!(
+            next_click_count(last, t0 + Duration::from_millis(200), point),
+            3
+        );
+        // Klik keempat mulai lagi dari kursor biasa.
+        let last = Some((t0, point, 3));
+        assert_eq!(
+            next_click_count(last, t0 + Duration::from_millis(200), point),
+            1
+        );
+        // Sesudah jeda atau berpindah tempat: klik tunggal.
+        let last = Some((t0, point, 2));
+        assert_eq!(
+            next_click_count(last, t0 + Duration::from_millis(500), point),
+            1
+        );
+        assert_eq!(
+            next_click_count(
+                last,
+                t0 + Duration::from_millis(100),
+                Point::new(200.0, 50.0)
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn seleksi_klik_ganda_bisa_disalin_dan_diganti_ketik() {
+        let mut state = EditorState::with_text("halo dunia sawit", Language::PlainText);
+        let text = state.text();
+        let at = text.find("dunia").unwrap() + 2;
+        let (start, end) = word_range_clicked(&text, at, at);
+        state.set_selection(Selection::new(start, end));
+        // Inilah teks yang disalin Ctrl+C untuk seleksi tak kosong.
+        assert_eq!(state.selected_text(), "dunia");
+        // Mengetik mengganti kata terseleksi utuh.
+        state.apply(Action::InsertChar('x'));
+        assert_eq!(state.text(), "halo x sawit");
+    }
+
+    #[test]
+    fn klik_triple_memilih_baris_utuh() {
+        let state = EditorState::with_text("satu\ndua tiga\nempat", Language::PlainText);
+        let editor = CodeEditor::new(&state);
+        let doc = editor.document(None);
+        let offset = doc.text.find("tiga").unwrap();
+        let (start, end) = line_selection_bounds(&doc, offset);
+        assert_eq!(&doc.text[start..end], "dua tiga\n");
+    }
+
+    #[test]
+    fn klik_ganda_pada_teks_panjang_tergulir() {
+        // 5000 baris tergulir ke baris 4000: klik ganda pada kata
+        // di baris layar kelima memilih kata di baris 4005.
+        let text: String = (0..5000).map(|i| format!("baris{i} kata{i}\n")).collect();
+        let state = EditorState::with_text(&text, Language::PlainText);
+        let editor = CodeEditor::new(&state).scroll_line(4000);
+        let internal = Internal::default();
+        let doc = editor.document(None);
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(520.0, 600.0));
+        let metrics = editor.metrics();
+        // "baris4005 kata4005": kata mulai kolom 10.
+        let point = Point::new(
+            metrics.text_x + 10.5 * metrics.char_width,
+            metrics.pad_top + 5.0 * metrics.line_height + metrics.line_height / 2.0,
+        );
+        let glyph = editor.glyph_offset_at(&doc, &internal, bounds, point);
+        let (start, end) = word_range_clicked(&doc.text, glyph, glyph);
+        assert_eq!(&doc.text[start..end], "kata4005");
+    }
+
+    #[test]
+    fn klik_ganda_dengan_soft_wrap() {
+        // Kata di tengah satu baris sangat panjang yang terputus
+        // soft-wrap: pemetaan glyph mengikuti baris visual yang
+        // digambar, kata utuh terpilih.
+        let text = format!("{} kata {} kata2", "x".repeat(300), "y".repeat(300));
+        let state = EditorState::with_text(&text, Language::PlainText);
+        let map = VisualLineMap::build(&text, Some(50), |_| false);
+        let kata = text.find("kata").unwrap();
+        let (row, column) = map.display_position(&text, kata).unwrap();
+        assert!(row > 0, "kata harus di baris lanjutan, baris {row}");
+        let editor = CodeEditor::new(&state)
+            .soft_wrap(SoftWrap::PreferredLineLength(50))
+            .scroll_row(row);
+        let internal = Internal::default();
+        let doc = editor.document(None);
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(520.0, 600.0));
+        let metrics = editor.metrics();
+        let point = Point::new(
+            metrics.text_x + (column as f32 + 0.5) * metrics.char_width,
+            metrics.pad_top + metrics.line_height / 2.0,
+        );
+        let glyph = editor.glyph_offset_at(&doc, &internal, bounds, point);
+        let (start, end) = word_range_clicked(&doc.text, glyph, glyph);
+        assert_eq!(&doc.text[start..end], "kata");
     }
 }

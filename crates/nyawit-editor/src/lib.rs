@@ -22,9 +22,11 @@ pub mod minimap;
 pub mod structure;
 pub mod wrap;
 
+use code_editor::is_word_char;
+
 pub use code_editor::{
     apply_scroll_delta, ensure_visible_scroll, ensure_visible_scroll_row, max_scroll_line,
-    CodeEditor, CodeEditorEvent, CompletionKey, EditorDiagnostic,
+    word_range_at, CodeEditor, CodeEditorEvent, CompletionKey, EditorDiagnostic,
 };
 
 pub use find::{expand_replacement, find_all, FindError, FindMatch, FindQuery, FindState};
@@ -1411,56 +1413,13 @@ impl EditorState {
         index
     }
 
-    /// Rentang kata persis di `offset` untuk SelectWord/klik ganda:
-    /// kelas karakter yang disentuh (kata, spasi sebaris, atau tanda
-    /// baca) diperluas sejauh kelas yang sama, tidak melompat ke kata
-    /// tetangga seperti batas gerak kata. Offset tepat di akhir kata
-    /// tetap memilih kata itu.
+    /// Rentang kata persis di `offset` untuk SelectWord/Ctrl+D:
+    /// logika batas kata yang sama dengan klik ganda widget
+    /// ([`word_range_at`]), agar keduanya tidak pernah berbeda
+    /// pendapat tentang apa itu satu kata.
     fn word_range_at(&self, offset: usize) -> (usize, usize) {
         let text = self.buffer.text();
-        let offset = self.buffer.snap_char_boundary(offset.min(text.len()));
-        #[derive(PartialEq, Clone, Copy)]
-        enum Class {
-            Word,
-            Space,
-            Other,
-        }
-        let class_of = |ch: char| {
-            if is_word_char(ch) {
-                Class::Word
-            } else if ch == ' ' || ch == '\t' {
-                Class::Space
-            } else {
-                Class::Other
-            }
-        };
-        let before = text[..offset].chars().next_back();
-        let after = text[offset..].chars().next();
-        let class = match (before, after) {
-            (_, Some(ch)) if is_word_char(ch) => Class::Word,
-            (Some(ch), _) if is_word_char(ch) => Class::Word,
-            (_, Some(ch)) if ch != '\n' && ch != '\r' => class_of(ch),
-            (Some(ch), _) if ch != '\n' && ch != '\r' => class_of(ch),
-            _ => return (offset, offset),
-        };
-        let mut start = offset;
-        while start > 0 {
-            let prev = self.buffer.prev_char_boundary(start);
-            let ch = text[prev..start].chars().next().unwrap_or('\0');
-            if class_of(ch) != class {
-                break;
-            }
-            start = prev;
-        }
-        let mut end = offset;
-        while end < text.len() {
-            let ch = text[end..].chars().next().unwrap_or('\0');
-            if class_of(ch) != class {
-                break;
-            }
-            end += ch.len_utf8();
-        }
-        (start, end)
+        word_range_at(&text, offset)
     }
 
     fn word_boundary_after(&self, offset: usize) -> usize {
@@ -1485,10 +1444,6 @@ impl EditorState {
 struct InsertPlan {
     inserted: String,
     cursor_offset: usize,
-}
-
-fn is_word_char(ch: char) -> bool {
-    ch == '_' || ch.is_alphanumeric()
 }
 
 /// Tombol logis yang dikenali keymap, bebas dari toolkit UI.
