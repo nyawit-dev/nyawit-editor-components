@@ -31,12 +31,13 @@ pub use code_editor::{CodeEditor, CodeEditorEvent, CompletionKey, EditorDiagnost
 
 pub use find::{expand_replacement, find_all, FindError, FindMatch, FindQuery, FindState};
 pub use lsp::{
-    read_message, write_message, CodeActionTriggerKind, CompletionKind as LspCompletionKind,
-    DiagnosticSeverity, InlayHintKind, InlayHintLabelPart, LspChangeAnnotation, LspClient,
-    LspCodeAction, LspCommand, LspCompletionItem, LspDiagnostic, LspDocumentChange, LspError,
-    LspHover, LspInlayHint, LspLocation, LspParameterInformation, LspPosition, LspRange,
-    LspSignatureHelp, LspSignatureHelpContext, LspSignatureInformation, LspTextEdit, LspTransport,
-    LspWorkspaceEdit, MemoryTransport, ParameterLabel, SignatureHelpTriggerKind, StdioTransport,
+    read_message, write_message, ApplyEditHandler, CodeActionTriggerKind,
+    CompletionKind as LspCompletionKind, DiagnosticSeverity, InlayHintKind, InlayHintLabelPart,
+    LspChangeAnnotation, LspClient, LspCodeAction, LspCommand, LspCompletionItem, LspDiagnostic,
+    LspDocumentChange, LspError, LspHover, LspInlayHint, LspLocation, LspParameterInformation,
+    LspPosition, LspRange, LspSignatureHelp, LspSignatureHelpContext, LspSignatureInformation,
+    LspTextEdit, LspTransport, LspWorkspaceEdit, MemoryTransport, ParameterLabel,
+    SignatureHelpTriggerKind, StdioTransport,
 };
 pub use minimap::{MinimapCache, MinimapSegment, MinimapTexture};
 pub use nyawit_editor_core::{Buffer, Edit, EditError, Position, Selection, SelectionSet};

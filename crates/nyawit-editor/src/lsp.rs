@@ -985,7 +985,7 @@ impl ParameterLabel {
     pub fn text(&self, signature_label: &str) -> String {
         match self {
             Self::Text(text) => text.clone(),
-            Self::Offsets(start, end) => self
+            Self::Offsets(..) => self
                 .byte_range(signature_label)
                 .map(|range| signature_label[range].to_owned())
                 .unwrap_or_default(),
@@ -1618,6 +1618,11 @@ impl LspTransport for MemoryTransport {
     }
 }
 
+/// Penangan permintaan `workspace/applyEdit` dari server:
+/// menerima edit yang diminta dan mengembalikan apakah edit
+/// berhasil diterapkan.
+pub type ApplyEditHandler = Box<dyn FnMut(&LspWorkspaceEdit) -> bool>;
+
 /// Klien LSP dasar di atas satu transport.
 pub struct LspClient<T: LspTransport> {
     transport: T,
@@ -1625,7 +1630,7 @@ pub struct LspClient<T: LspTransport> {
     diagnostics: BTreeMap<String, Vec<LspDiagnostic>>,
     notifications: Vec<Value>,
     server_capabilities: Option<Value>,
-    apply_edit_handler: Option<Box<dyn FnMut(&LspWorkspaceEdit) -> bool>>,
+    apply_edit_handler: Option<ApplyEditHandler>,
 }
 
 impl<T: LspTransport> LspClient<T> {

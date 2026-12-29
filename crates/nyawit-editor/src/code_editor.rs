@@ -1140,11 +1140,13 @@ fn popup_bounds(
     let x = anchor.x.clamp(left, (code_right - width).max(left));
     let above_y = anchor.y - height;
     let below_y = anchor.y + metrics.line_height;
-    let y = if prefer_above && above_y >= bounds.y {
-        above_y
-    } else if !prefer_above && below_y + height <= bounds.y + bounds.height {
-        below_y
-    } else if prefer_above {
+    let y = if prefer_above {
+        if above_y >= bounds.y {
+            above_y
+        } else {
+            below_y
+        }
+    } else if below_y + height <= bounds.y + bounds.height {
         below_y
     } else {
         above_y

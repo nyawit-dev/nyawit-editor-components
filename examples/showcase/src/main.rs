@@ -70,7 +70,7 @@ use nyawit_editor::{
     Action, CodeActionMenu, CodeEditor, CodeEditorEvent, CompletionKey, DiagnosticSeverity,
     EditorDiagnostic, EditorInlayHint, EditorState, InlayHintKind, Language, LspCodeAction,
     LspCommand, LspParameterInformation, LspRange, LspSignatureHelp, LspSignatureInformation,
-    LspTextEdit, LspWorkspaceEdit, ParameterLabel, SignatureHelpPopup,
+    LspTextEdit, LspWorkspaceEdit, ParameterLabel, SignatureHelpPopup, SoftWrap,
 };
 use nyawit_editor_theme::{Color, Density, Theme};
 
@@ -455,6 +455,7 @@ struct App {
     editor_find_open: bool,
     editor_completion_open: bool,
     editor_show_minimap: bool,
+    editor_soft_wrap: bool,
     editor_scroll_line: usize,
     editor_base_lines: Vec<String>,
     nav_bar: NavigationBar,
@@ -1045,6 +1046,7 @@ impl App {
             editor_find_open: false,
             editor_completion_open: false,
             editor_show_minimap: true,
+            editor_soft_wrap: false,
             editor_scroll_line: 0,
             editor_base_lines: SAMPLE_MAIN.lines().map(str::to_owned).collect(),
             nav_bar: NavigationBar::new(vec![
@@ -1646,7 +1648,7 @@ impl App {
             // menerima tombolnya sendiri lewat widget-nya; di sini
             // hanya tombol navigasi yang diteruskan.
             let named = match key.as_ref() {
-                iced::keyboard::Key::Named(named) => Some(*named),
+                iced::keyboard::Key::Named(named) => Some(named),
                 _ => None,
             };
             if let Some(named) = named {
@@ -2151,6 +2153,17 @@ impl App {
             "editor-minimap" => {
                 self.editor_show_minimap = !self.editor_show_minimap;
                 self.checkbox.checked = self.editor_show_minimap;
+            }
+            "editor-wrap" => {
+                self.editor_soft_wrap = !self.editor_soft_wrap;
+                self.status = format!(
+                    "Soft-wrap + sticky scroll: {} (inlay hint ikut menentukan putus baris)",
+                    if self.editor_soft_wrap {
+                        "nyala"
+                    } else {
+                        "mati"
+                    }
+                );
             }
             "font-minus" => {
                 self.editor_font_size = (self.editor_font_size - 1.0).clamp(11.0, 18.0);
@@ -3989,6 +4002,12 @@ fn editor_panel<'a>(app: &'a App, theme: &Theme, pal: Pal) -> Element<'a, Messag
                 app.editor_show_minimap,
                 Message::Act("editor-minimap"),
             ),
+            small_btn(
+                "Wrap",
+                pal,
+                app.editor_soft_wrap,
+                Message::Act("editor-wrap"),
+            ),
             small_btn("A-", pal, false, Message::Act("font-minus")),
             small_btn("A+", pal, false, Message::Act("font-plus")),
             small_btn("↶", pal, false, Message::Act("editor-undo")),
@@ -4023,6 +4042,12 @@ fn editor_panel<'a>(app: &'a App, theme: &Theme, pal: Pal) -> Element<'a, Messag
         .inlay_hints(&app.editor_inlay_hints)
         .signature_help(&app.signature_popup)
         .code_action_menu(&app.code_action_menu)
+        .soft_wrap(if app.editor_soft_wrap {
+            SoftWrap::EditorWidth
+        } else {
+            SoftWrap::None
+        })
+        .sticky_scroll(app.editor_soft_wrap)
         .autofocus(true);
     if app.tab_bar.active == 0 {
         editor = editor.diagnostics(&app.editor_diagnostics);

@@ -204,7 +204,7 @@ impl FocusOrder {
     }
 
     /// Tab: fokus berikutnya, berputar ke awal. Mengembalikan id baru.
-    pub fn next(&mut self) -> Option<&str> {
+    pub fn focus_next(&mut self) -> Option<&str> {
         if self.ids.is_empty() {
             self.current = None;
             return None;
@@ -217,7 +217,7 @@ impl FocusOrder {
     }
 
     /// Shift+Tab: fokus sebelumnya, berputar ke akhir.
-    pub fn previous(&mut self) -> Option<&str> {
+    pub fn focus_previous(&mut self) -> Option<&str> {
         if self.ids.is_empty() {
             self.current = None;
             return None;
@@ -237,8 +237,8 @@ impl FocusOrder {
     /// Tangani Tab/BackTab; `true` bila fokus berpindah.
     pub fn handle_key(&mut self, key: Key) -> bool {
         match key {
-            Key::Tab => self.next().is_some(),
-            Key::BackTab => self.previous().is_some(),
+            Key::Tab => self.focus_next().is_some(),
+            Key::BackTab => self.focus_previous().is_some(),
             _ => false,
         }
     }
@@ -2938,7 +2938,7 @@ mod tests {
         assert_eq!(range.low, range.high);
 
         let mut order = FocusOrder::new(["Select", "NumberInput", "ColorPicker"]);
-        assert_eq!(order.next(), Some("Select"));
+        assert_eq!(order.focus_next(), Some("Select"));
         assert!(order.handle_key(Key::Tab));
         assert_eq!(order.focused_id(), Some("NumberInput"));
         assert!(order.handle_key(Key::BackTab));

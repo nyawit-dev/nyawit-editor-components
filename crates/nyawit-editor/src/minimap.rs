@@ -88,7 +88,7 @@ impl MinimapTexture {
                     .iter()
                     .take_while(|span| span.range.start <= offset)
                     .find(|span| offset < span.range.end)
-                    .map_or(foreground, |span| resolve_color(span));
+                    .map_or(foreground, &resolve_color);
                 match open {
                     Some(mut segment) if segment.color == color && segment.end_column == column => {
                         segment.end_column = segment.end_column.max(column + cells);

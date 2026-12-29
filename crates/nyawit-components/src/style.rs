@@ -2800,7 +2800,7 @@ mod tests {
         assert!((Scale::xy(4.0, 1.0).render_factor() - 2.0).abs() < 0.001);
         // Transformasi dari pivot tengah: pivot tetap, sudut bergerak
         // sejauh faktor scale dari pivot, layout tidak berubah.
-        let bounds = Rectangle::new(Point::new(10.0, 20.0), Size::new(100.0, 40.0));
+        let bounds = Rectangle::new(Point::new(10.0, 20.0), iced::Size::new(100.0, 40.0));
         let transformation = Scale::uniform(2.0).transformation(bounds);
         assert_eq!(
             Point::new(60.0, 40.0) * transformation,
@@ -2839,12 +2839,12 @@ mod tests {
                 );
                 assert_eq!(context.apply_to_font_size(base), base * 1.5);
                 assert_eq!(context.foreground(), Some(putih));
-                let _element = komponen
+                let styled = komponen
                     .styled()
                     .foreground(putih)
                     .font_size(base * 1.5)
-                    .scale(1.25)
-                    .view(&theme);
+                    .scale(1.25);
+                let _element = styled.view(&theme);
             }};
         }
         cek!(Button::filled("Simpan"));
@@ -2857,21 +2857,22 @@ mod tests {
         cek!(Dialog::basic("Judul", "Isi"));
         // Tiga komponen yang sebelumnya belum punya ComponentStyle
         // kini ikut bisa dioverride dan di-view lewat Styled.
-        let _utas = AgentThread::new("utas-1", "Judul")
+        let utas = AgentThread::new("utas-1", "Judul")
             .styled()
             .foreground(putih)
-            .scale(1.1)
-            .view(&theme);
-        let _ringkasan = DiagnosticSummary {
+            .scale(1.1);
+        let _utas = utas.view(&theme);
+        let ringkasan = DiagnosticSummary {
             errors: 1,
             warnings: 2,
             infos: 0,
             hints: 0,
         }
         .styled()
-        .font_size(18.0)
-        .view(&theme);
-        let _grafik = GitLogGraph::new(&[]).styled().scale(0.9).view(&theme);
+        .font_size(18.0);
+        let _ringkasan = ringkasan.view(&theme);
+        let grafik = GitLogGraph::new(&[]).styled().scale(0.9);
+        let _grafik = grafik.view(&theme);
     }
 
     #[test]
