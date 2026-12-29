@@ -212,6 +212,9 @@ enum Message {
     /// Pintasan aplikasi yang diteruskan editor (Ctrl+F/H/S/Space,
     /// Ctrl+=/-, Escape) — hanya event yang tidak ditangkap widget.
     Key(iced::keyboard::Event),
+    /// Tinggi jendela berubah; dipakai memperkirakan tinggi panel
+    /// editor untuk menjaga kursor tetap terlihat.
+    WindowResized(f32),
 }
 
 /// Palet showcase, pemetaan sama seperti `Pal::from_theme` versi GPUI.
@@ -455,6 +458,7 @@ struct App {
     editor_show_minimap: bool,
     editor_soft_wrap: bool,
     editor_scroll_line: usize,
+    editor_window_height: f32,
     editor_base_lines: Vec<String>,
     nav_bar: NavigationBar,
     nav_rail: NavigationRail,
@@ -1046,6 +1050,7 @@ impl App {
             editor_show_minimap: true,
             editor_soft_wrap: false,
             editor_scroll_line: 0,
+            editor_window_height: 860.0,
             editor_base_lines: SAMPLE_MAIN.lines().map(str::to_owned).collect(),
             nav_bar: NavigationBar::new(vec![
                 NavigationItem::new("⌂", "Beranda"),
@@ -1378,7 +1383,23 @@ impl App {
     }
 
     fn ensure_cursor_visible(&mut self) {
-        let visible = CodeEditor::visible_rows(640.0, self.editor_font_size);
+        // Tinggi editor diperkirakan dari tinggi jendela sebenarnya
+        // dikurangi header, toolbar, dan status bar (plus bilah
+        // cari/penyelesaian bila terbuka). Angka tetap 640px yang
+        // lama membuat kursor hilang di bawah viewport pada
+        // jendela kecil: ensure mengira 31 baris terlihat padahal
+        // hanya sekitar 20 yang muat. Widget sendiri juga
+        // mengikuti kursor dari tinggi sebenarnya, ini lapisan
+        // kedua di sisi aplikasi.
+        let mut chrome = 124.0;
+        if self.editor_find_open {
+            chrome += 64.0;
+        }
+        if self.editor_completion_open {
+            chrome += 64.0;
+        }
+        let editor_height = (self.editor_window_height - chrome).max(120.0);
+        let visible = CodeEditor::visible_rows(editor_height, self.editor_font_size);
         self.editor_scroll_line = nyawit_editor::code_editor::ensure_visible_scroll(
             self.editor_scroll_line,
             self.editor.cursor_position().line,
@@ -1406,9 +1427,11 @@ impl App {
                     self.ensure_cursor_visible();
                 }
                 CodeEditorEvent::Scroll(delta) => {
-                    let max = self.editor.buffer().line_count().saturating_sub(1);
-                    self.editor_scroll_line =
-                        ((self.editor_scroll_line as f32 + delta).max(0.0) as usize).min(max);
+                    self.editor_scroll_line = nyawit_editor::apply_scroll_delta(
+                        self.editor_scroll_line,
+                        delta,
+                        self.editor.buffer().line_count(),
+                    );
                 }
                 CodeEditorEvent::CompletionKey(key) => match key {
                     CompletionKey::Previous => {
@@ -1481,6 +1504,10 @@ impl App {
                 self.editor.set_theme(self.effective_theme());
             }
             Message::Key(event) => self.handle_app_key(event),
+            Message::WindowResized(height) => {
+                self.editor_window_height = height;
+                self.ensure_cursor_visible();
+            }
         }
     }
 
@@ -2776,8 +2803,13 @@ impl App {
 fn subscription(_app: &App) -> Subscription<Message> {
     // Spinner dan indikator tak tentu beranimasi sendiri lewat
     // canvas motion (meminta redraw berikutnya); host tidak perlu
-    // timer tick lagi.
-    iced::keyboard::listen().map(Message::Key)
+    // timer tick lagi. Resize jendela tetap didengarkan agar
+    // perkiraan tinggi editor untuk ensure kursor mengikuti
+    // tinggi sebenarnya.
+    let keyboard = iced::keyboard::listen().map(Message::Key);
+    let resized =
+        iced::window::resize_events().map(|(_id, size)| Message::WindowResized(size.height));
+    Subscription::batch([keyboard, resized])
 }
 
 fn col<'a>(children: Vec<Element<'a, Message>>) -> Element<'a, Message> {

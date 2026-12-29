@@ -12,7 +12,11 @@
 //!     CodeEditorEvent::Action(action) => { state.apply(action); }
 //!     CodeEditorEvent::SetSelection(selection) => state.set_selection(selection),
 //!     CodeEditorEvent::Scroll(delta) => {
-//!         scroll_line = (scroll_line as f32 + delta).max(0.0) as usize;
+//!         scroll_line = apply_scroll_delta(
+//!             scroll_line,
+//!             delta,
+//!             state.buffer().line_count(),
+//!         );
 //!     }
 //! }
 //! ```
@@ -22,26 +26,56 @@
 //! tinggi baris `font * 1.55`, gutter selebar 66px berisi batang git,
 //! titik diagnostik, nomor baris 11px, dan penanda lipatan `▾`/`▸`,
 //! padding teks 10px, kursor 2px setinggi `font + 3`, chip `…` pada
-//! baris terlipat, chip pesan diagnostik di ujung baris, smart-home,
-//! Tab/Shift+Tab indent-outdent, Ctrl+Shift+D duplikat baris,
-//! Ctrl+Shift+K hapus baris, salin/potong baris penuh saat selection
-//! kosong, klik ganda pilih kata, klik tiga kali pilih baris, drag
-//! per karakter/kata/baris, dan roda mouse 3 baris per takik.
+//! baris terlipat, chip pesan diagnostik di ujung baris, salin/potong
+//! baris penuh saat selection kosong, klik ganda pilih kata, klik
+//! tiga kali pilih baris, Alt+klik tambah kursor, Shift+klik perluas
+//! selection, drag per karakter/kata/baris, dan roda mouse 3 baris
+//! per takik.
+//!
+//! Kontrol keyboard sepenuhnya dari [`Keymap`] yang bisa
+//! dikustomisasi aplikasi lewat [`CodeEditor::with_keymap`]: ikat
+//! ulang action apa pun, hapus ikatan, atau buat urutan tombol
+//! (chord, mis. Ctrl+K Ctrl+0 melipat semua). Keymap bawaan
+//! bergaya editor modern: gerak kata/baris/dokumen/halaman dengan
+//! Shift untuk selection, smart-home, Tab/Shift+Tab
+//! indent-outdent, hapus kata/baris/tepi baris, duplikat/pindah/
+//! gabung/sisip baris, Ctrl+/ komentar, fold/unfold di kursor dan
+//! semua, lompat/pilih isi bracket, Ctrl+D kemunculan berikutnya,
+//! multi-kursor atas/bawah dan akhir baris, pisah selection per
+//! baris. Ikatan Ctrl berlaku juga untuk Cmd/Meta. Yang tetap di
+//! widget hanya salin/potong/tempel clipboard dan penerusan tombol
+//! aplikasi; keduanya kalah bila aplikasi mengikat tombol itu
+//! sendiri di keymap.
 //!
 //! `scroll_line` bersifat terkendali (controlled) seperti adapter
-//! lama: widget tidak menggesernya sendiri, melainkan menerbitkan
-//! [`CodeEditorEvent::Scroll`]. Sesudah menerapkan
-//! [`CodeEditorEvent::Action`] atau [`CodeEditorEvent::SetSelection`],
-//! aplikasi wajib menjaga kursor tetap terlihat, persis
-//! `ensure_cursor_visible` adapter lama; pakai
-//! [`ensure_visible_scroll`] dengan jumlah baris dari
-//! [`CodeEditor::visible_rows`].
+//! lama: widget menerbitkan [`CodeEditorEvent::Scroll`] dan aplikasi
+//! menerapkannya (jepit dengan [`apply_scroll_delta`]). Tetapi
+//! tampilan tidak lagi bergantung penuh pada aplikasi: widget
+//! melacak baris visual pertama yang efektif di dalam dirinya,
+//! sehingga roda mouse, seret bilah gulir, minimap, dan kepala
+//! sticky tetap menggulir sampai baris visual terakhir walaupun
+//! aplikasi mengabaikan event gulir atau menjepitnya per baris
+//! buffer (yang tidak bisa menyatakan baris lanjutan soft-wrap).
+//! Begitu kursor berpindah (Enter, tempel, Ctrl+End, PageDown,
+//! klik) dan jatuh di luar viewport, widget menggeser tampilan
+//! mengikuti kursor berdasarkan tinggi widget yang sebenarnya,
+//! bukan perkiraan aplikasi. Aplikasi yang menerapkan event gulir
+//! dan menjaga kursor terlihat dengan [`ensure_visible_scroll`]
+//! (jumlah baris dari [`CodeEditor::visible_rows`] pada tinggi
+//! editor sebenarnya) tetap menjadi sumber kebenaran: perubahan
+//! `scroll_line`/`scroll_row` dari luar yang bukan hasil event
+//! widget selalu menang atas pelacakan internal. Menggulir dengan
+//! roda menjauhi kursor tidak dibatalkan selama kursor tidak
+//! berpindah, dan roda yang sudah mentok di tepi dokumen tidak
+//! ditangkap widget, sehingga halaman induk yang bisa digulir
+//! tetap menerima gulirnya.
 //!
 //! Bantuan LSP digambar widget dari model yang dipasok aplikasi:
 //! inlay hint ([`CodeEditor::inlay_hints`]) sebagai teks sisipan
 //! non-buffer yang menggeser teks sesudahnya (kolom kursor, seleksi,
 //! dan klik mouse memperhitungkannya; klik pada hint mendarat di
-//! offset sisipannya), popup bantuan tanda tangan
+//! offset sisipannya, klik ganda pada hint memilih kata yang
+//! dianotasinya), popup bantuan tanda tangan
 //! ([`CodeEditor::signature_help`]) di atas baris jangkar dengan
 //! parameter aktif disorot, dan menu code action
 //! ([`CodeEditor::code_action_menu`]) di bawah baris jangkar.
@@ -53,16 +87,21 @@
 //! menutupnya lewat [`CodeEditorEvent::SignatureHelpDismissed`].
 //! Ctrl+. menerbitkan [`CodeEditorEvent::CodeActionRequested`], dan
 //! selagi menu code action terbuka ↑/↓/Enter/Tab/Escape diteruskan
-//! sebagai [`CodeEditorEvent::CodeActionKey`]. Aplikasi yang
+//! sebagai [`CodeEditorEvent::CodeActionKey`]. Popup yang terbuka
+//! mengambil tombol navigasinya mendahului chord dan ikatan
+//! keymap; sisipan/hapus dari ikatan keymap menerbitkan event
+//! bantuan tanda tangan yang sama seperti mengetiknya. Aplikasi yang
 //! berbicara ke server bahasa dan memperbarui model-model itu;
 //! widget tidak pernah mengubah buffer untuk bantuan ini.
 //!
 //! Yang tidak bisa sama persis dengan panel lama, karena widget ini
 //! hanya area kode (bukan panel showcase utuh): bilah tab, toolbar,
-//! bilah cari/ganti, popup penyelesaian, dan bilah status adalah
-//! tanggung jawab aplikasi; Ctrl+S/Ctrl+F/Ctrl+H/Ctrl+Space dan
-//! Ctrl+=/Ctrl+- diteruskan tanpa ditangkap supaya aplikasi yang
-//! menanganinya. Minimap tersedia lewat
+//! bilah cari/ganti, popup penyelesaian, masukan go-to-line, dan
+//! bilah status adalah tanggung jawab aplikasi;
+//! Ctrl+S/Ctrl+F/Ctrl+H/Ctrl+G/Ctrl+Space dan Ctrl+=/Ctrl+-
+//! diteruskan tanpa ditangkap supaya aplikasi yang menanganinya
+//! (action-nya tersedia: [`Action::GoToLine`],
+//! [`Action::FindNext`], dan pencarian di [`EditorState`]). Minimap tersedia lewat
 //! [`CodeEditor::show_minimap`] (bawaan mati). Kursor digambar
 //! sebagai overlay, bukan menyisip di aliran teks seperti GPUI lama
 //! (teks sesudah kursor tidak bergeser 2px), dan tidak berkedip,
@@ -71,11 +110,9 @@
 //! mesin sehingga fallback proporsional membuat teks renggang);
 //! lebar karakter tetap `0.6 * font_size`, bukan shaping per glyph, jadi
 //! karakter lebar ganda dihitung 2 sel dan emoji/karakter gabungan
-//! bisa meleset satu sel. Keadaan terlipat dilacak internal dari
-//! klik penanda lipatan karena [`EditorState::fold_state`] hanya
-//! bisa diakses dengan `&mut`; melipat lewat jalur lain (menu,
-//! `Action::FoldAll` dari aplikasi) tidak terlihat widget sampai
-//! ada akses baca `&self` untuk keadaan lipatan.
+//! bisa meleset satu sel. Keadaan terlipat disamakan dari
+//! [`EditorState::folded_lines_snapshot`], jadi melipat lewat
+//! action/menu aplikasi ikut terlihat widget.
 //!
 //! Soft-wrap ([`SoftWrap`], dari state atau
 //! [`CodeEditor::soft_wrap`]) memutus baris panjang menjadi baris
@@ -111,13 +148,13 @@ use iced::{
     Size,
 };
 
-use crate::wrap::{char_cells, visual_column, VisualLineMap};
+use crate::wrap::{char_cells, is_zero_width, visual_column, VisualLineMap};
 use crate::{
     compute_fold_ranges, signature_context_for_char, sticky_headers, sticky_scopes, Action,
-    BracketPair, CodeActionMenu, Color, DiagnosticSeverity, EditorInlayHint, EditorState,
-    FoldRange, HighlightSpan, InlayHintKind, KeyCode, KeyEvent, Keymap, LanguageRegistry,
-    MinimapTexture, Modifiers, Selection, SignatureHelpPopup, SoftWrap, StickyScope, Theme,
-    DEFAULT_SIGNATURE_TRIGGER_CHARS,
+    BracketPair, ChordResolution, CodeActionMenu, Color, DiagnosticSeverity, EditorInlayHint,
+    EditorState, FoldRange, HighlightSpan, InlayHintKind, KeyCode, KeyEvent, Keymap,
+    LanguageRegistry, MinimapTexture, Modifiers, Selection, SignatureHelpPopup, SoftWrap,
+    StickyScope, Theme, DEFAULT_SIGNATURE_TRIGGER_CHARS,
 };
 
 /// Peristiwa yang diterbitkan [`CodeEditor`] ke aplikasi.
@@ -611,6 +648,203 @@ pub fn ensure_visible_scroll_row(
     ensure_visible_scroll(scroll_row, cursor_row, visible_rows)
 }
 
+/// Nilai gulir terbesar untuk dokumen dengan `total_units` satuan
+/// gulir (baris buffer untuk `scroll_line`, baris visual untuk
+/// [`CodeEditor::scroll_row`]): baris terakhir boleh menjadi baris
+/// pertama yang ditampilkan, jadi batasnya `total_units - 1`.
+pub fn max_scroll_line(total_units: usize) -> usize {
+    total_units.saturating_sub(1)
+}
+
+/// Menerapkan delta [`CodeEditorEvent::Scroll`] ke nilai gulir
+/// aplikasi, dijepit ke `0..=max_scroll_line(total_units)` di kedua
+/// ujung. Inilah penjepitan yang benar di sisi aplikasi: menjepit
+/// hanya ke bawah (`.max(0.0)`) membiarkan nilai lari melewati
+/// akhir dokumen, dan menjepit per baris buffer saat soft-wrap
+/// aktif tidak bisa menyatakan baris lanjutan (widget tetap
+/// menggulir tampilannya sendiri dalam kasus itu).
+pub fn apply_scroll_delta(current: usize, delta: f32, total_units: usize) -> usize {
+    if !delta.is_finite() {
+        return current.min(max_scroll_line(total_units));
+    }
+    (current as f32 + delta)
+        .clamp(0.0, max_scroll_line(total_units) as f32)
+        .round() as usize
+}
+
+/// Jumlah baris yang digerakkan PageUp/PageDown pada viewport
+/// berkapasitas `capacity_rows` baris penuh: satu halaman penuh
+/// dikurangi satu baris tumpang tindih sebagai konteks, tidak
+/// pernah nol.
+fn page_rows(capacity_rows: usize) -> usize {
+    capacity_rows.saturating_sub(1).max(1)
+}
+
+/// Baris visual tujuan gulir roda dari `start_row` sebesar
+/// `whole_delta` baris (positif ke bawah), dijepit ke
+/// `0..=baris_terakhir`. `None` bila sudah mentok di tepi itu:
+/// pemanggil tidak boleh menangkap event rodanya, agar halaman
+/// induk yang bisa digulir tetap bisa bergerak.
+fn wheel_scroll_target(start_row: usize, whole_delta: isize, row_count: usize) -> Option<usize> {
+    if whole_delta == 0 || row_count == 0 {
+        return None;
+    }
+    let target = (start_row as isize + whole_delta).clamp(0, row_count as isize - 1) as usize;
+    (target != start_row).then_some(target)
+}
+
+/// Kolom geser mendatar tujuan dari `h_offset` sebesar
+/// `whole_delta` kolom (positif ke kanan), dijepit ke
+/// `0..=max_column`. `None` bila sudah mentok, sama seperti
+/// [`wheel_scroll_target`].
+fn horizontal_scroll_target(
+    h_offset: usize,
+    whole_delta: isize,
+    max_column: usize,
+) -> Option<usize> {
+    if whole_delta == 0 {
+        return None;
+    }
+    let target = (h_offset as isize + whole_delta).clamp(0, max_column as isize) as usize;
+    (target != h_offset).then_some(target)
+}
+
+/// Geometri thumb bilah gulir: `(offset_y, tinggi)` di dalam trek
+/// setinggi `track_height`. Tinggi thumb sebanding kapasitas
+/// viewport terhadap seluruh baris visual (tetap selama menggulir,
+/// tidak menyusut saat baris terakhir mendekat), dan posisinya
+/// sebanding `start_row / (total_rows - 1)`, persis kebalikan
+/// pemetaan klik/seret [`scrollbar_target`], sehingga thumb
+/// mencapai dasar trek tepat saat baris terakhir menjadi baris
+/// pertama yang ditampilkan.
+fn scrollbar_thumb(
+    track_height: f32,
+    capacity_rows: usize,
+    total_rows: usize,
+    start_row: usize,
+    min_thumb_height: f32,
+) -> (f32, f32) {
+    if track_height <= 0.0 || total_rows == 0 {
+        return (0.0, 0.0);
+    }
+    let ratio = (capacity_rows.max(1) as f32 / total_rows as f32).clamp(0.0, 1.0);
+    let thumb_height = (track_height * ratio)
+        .max(min_thumb_height)
+        .min(track_height);
+    let position = if total_rows <= 1 {
+        0.0
+    } else {
+        (start_row.min(total_rows - 1) as f32 / (total_rows - 1) as f32).clamp(0.0, 1.0)
+    };
+    (
+        position * (track_height - thumb_height).max(0.0),
+        thumb_height,
+    )
+}
+
+/// Nilai gulir yang dikendalikan aplikasi: `(scroll_row,
+/// scroll_line)` persis seperti diberikan ke widget.
+type HostScroll = (Option<usize>, usize);
+
+/// Pelacak gulir internal widget di atas nilai terkendali
+/// aplikasi.
+///
+/// `override_row` adalah baris visual pertama pilihan widget
+/// sendiri (roda, bilah gulir, minimap, sticky, seret seleksi,
+/// atau mengikuti kursor). Ia dipakai selama aplikasi belum
+/// menyusulnya: bila aplikasi menerapkan [`CodeEditorEvent::Scroll`]
+/// persis seperti yang diterbitkan widget (`predicted_host`),
+/// tampilan sudah sama dan override boleh bertahan; bila aplikasi
+/// mengubah nilai gulirnya ke nilai lain (lompat ke hasil cari,
+/// membuka dokumen lain), perubahan luar itu menang dan override
+/// dibuang. Tanpa pelacak ini, satu baris buffer yang terputus
+/// soft-wrap menjadi seratus baris visual tidak pernah bisa
+/// digulir turun lewat `scroll_line`, karena satuan aplikasi
+/// menjepitnya ke jumlah baris buffer.
+#[derive(Debug, Default)]
+struct ScrollTracker {
+    override_row: Option<usize>,
+    last_host: Option<HostScroll>,
+    predicted_host: Option<HostScroll>,
+    last_cursor_head: Option<usize>,
+    last_cursor_row: Option<usize>,
+    last_capacity: Option<usize>,
+}
+
+impl ScrollTracker {
+    /// Menyamakan pelacak dengan nilai gulir aplikasi pada layout
+    /// ini. Perubahan luar yang bukan hasil event widget membuang
+    /// override; nilai yang sama seperti sebelumnya berarti
+    /// aplikasi mengabaikan atau menjepit event gulir widget,
+    /// sehingga override tetap berlaku.
+    fn sync_host(&mut self, host: HostScroll) {
+        if let Some(last) = self.last_host {
+            if host != last && Some(host) != self.predicted_host {
+                self.override_row = None;
+            }
+        }
+        self.last_host = Some(host);
+        self.predicted_host = None;
+    }
+
+    /// Baris visual pertama yang efektif ditampilkan.
+    fn effective_start(&self, host_row: usize, row_count: usize) -> usize {
+        let last = row_count.saturating_sub(1);
+        self.override_row
+            .map_or(host_row.min(last), |row| row.min(last))
+    }
+
+    /// Mencatat gulir pilihan widget beserta nilai aplikasi yang
+    /// diharapkan bila aplikasi menerapkan event-nya.
+    fn set_override(&mut self, row: usize, predicted_host: HostScroll) {
+        self.override_row = Some(row);
+        self.predicted_host = Some(predicted_host);
+    }
+
+    /// Menggeser tampilan mengikuti kursor bila kursor berpindah
+    /// (atau viewport menyusut) dan baris visual kursor jatuh di
+    /// luar `capacity_rows` baris penuh yang terlihat. Baris
+    /// visual kursor yang berubah tanpa kursor berpindah juga
+    /// diikuti: inlay hint yang datang/pergi atau soft-wrap yang
+    /// berubah lebarnya memutus ulang baris dan bisa mendorong
+    /// kursor keluar viewport. Layout pertama hanya mencatat
+    /// posisi, agar gulir awal pilihan aplikasi dihormati.
+    /// Menggulir menjauhi kursor tidak dibatalkan: tanpa
+    /// perpindahan kursor maupun baris visualnya, fungsi ini diam.
+    fn reveal_cursor(
+        &mut self,
+        cursor_head: usize,
+        cursor_row: Option<usize>,
+        capacity_rows: usize,
+        host_row: usize,
+        row_count: usize,
+    ) {
+        let cursor_moved = self
+            .last_cursor_head
+            .is_some_and(|last| last != cursor_head);
+        let cursor_row_moved = self
+            .last_cursor_row
+            .is_some_and(|last| Some(last) != cursor_row);
+        let viewport_shrank = self.last_capacity.is_some_and(|last| capacity_rows < last);
+        self.last_cursor_head = Some(cursor_head);
+        if cursor_row.is_some() {
+            self.last_cursor_row = cursor_row;
+        }
+        self.last_capacity = Some(capacity_rows);
+        if !cursor_moved && !cursor_row_moved && !viewport_shrank {
+            return;
+        }
+        let Some(cursor_row) = cursor_row else {
+            return;
+        };
+        let capacity = capacity_rows.max(1);
+        let start = self.effective_start(host_row, row_count);
+        if cursor_row < start || cursor_row >= start + capacity {
+            self.override_row = Some(ensure_visible_scroll(start, cursor_row, capacity));
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Metrics {
     font_size: f32,
@@ -639,6 +873,19 @@ impl Metrics {
 
     fn rows_for_height(&self, height: f32) -> usize {
         (((height - self.pad_top * 2.0) / self.line_height).ceil() as usize).max(1)
+    }
+
+    /// Baris yang muat penuh (tidak terpotong tepi bawah) pada
+    /// tinggi ini: kapasitas yang dipakai mengikuti kursor,
+    /// PageUp/PageDown, dan rasio thumb bilah gulir. Baris
+    /// sebagian di tepi bawah tetap digambar oleh
+    /// [`Metrics::rows_for_height`], tetapi kursor tidak boleh
+    /// berhenti di baris yang hanya terlihat separuh.
+    fn full_rows_for_height(&self, height: f32) -> usize {
+        if !height.is_finite() || self.line_height <= 0.0 {
+            return 1;
+        }
+        (((height - self.pad_top) / self.line_height).floor() as usize).max(1)
     }
 
     fn code_right(&self, bounds: Rectangle) -> f32 {
@@ -728,6 +975,9 @@ struct Internal {
     scrollbar_dragging: bool,
     goal_column: Option<usize>,
     visual_cache: Option<VisualCache>,
+    scroll: ScrollTracker,
+    pending_chord: Vec<KeyEvent>,
+    last_state_folded: Option<BTreeSet<usize>>,
 }
 
 /// Peta baris visual tersimpan beserta kunci keabsahannya: versi
@@ -760,6 +1010,9 @@ impl Default for Internal {
             scrollbar_dragging: false,
             goal_column: None,
             visual_cache: None,
+            scroll: ScrollTracker::default(),
+            pending_chord: Vec::new(),
+            last_state_folded: None,
         }
     }
 }
@@ -903,41 +1156,67 @@ fn is_hidden_line(doc: &Document<'_>, folded: &BTreeSet<usize>, line: usize) -> 
         .any(|range| range.hides(line))
 }
 
-/// Rentang kata persis di `offset` untuk klik ganda: kelas karakter
-/// yang disentuh (kata, spasi sebaris, tanda baca) diperluas sejauh
-/// kelas yang sama. Klik ganda pada spasi memilih spasi itu saja,
-/// bukan kata sebelum dan sesudahnya sekaligus. Offset tepat di
-/// akhir kata tetap memilih kata itu.
-fn word_range_at(doc: &Document<'_>, offset: usize) -> (usize, usize) {
-    let text: &str = &doc.text;
+/// Kelas karakter untuk seleksi kata (klik ganda, SelectWord,
+/// Ctrl+D): kata, spasi sebaris, bracket, kutip, atau tanda baca
+/// lain. Rangkaian sekelas dipilih utuh, kecuali bracket yang
+/// selalu satu karakter.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum WordClass {
+    Word,
+    Space,
+    Bracket,
+    Quote,
+    Punct,
+}
+
+/// Benar bila `ch` bagian dari kata: huruf/angka Unicode,
+/// underscore, dan tanda gabung yang menempel pada karakter
+/// dasarnya (mis. aksen gabungan pada "cafe\u{301}"), supaya
+/// identifier Unicode tidak terbelah di tanda gabungnya.
+pub(crate) fn is_word_char(ch: char) -> bool {
+    ch == '_'
+        || ch.is_alphanumeric()
+        || (is_zero_width(ch) && !ch.is_control() && ch != '\u{200b}' && ch != '\u{feff}')
+}
+
+fn word_class_of(ch: char) -> WordClass {
+    if is_word_char(ch) {
+        WordClass::Word
+    } else if ch == ' ' || ch == '\t' {
+        WordClass::Space
+    } else if matches!(ch, '(' | ')' | '[' | ']' | '{' | '}') {
+        WordClass::Bracket
+    } else if matches!(ch, '"' | '\'' | '`') {
+        WordClass::Quote
+    } else {
+        WordClass::Punct
+    }
+}
+
+fn snap_offset(text: &str, offset: usize) -> usize {
     let mut offset = offset.min(text.len());
     while offset > 0 && !text.is_char_boundary(offset) {
         offset -= 1;
     }
-    #[derive(PartialEq, Clone, Copy)]
-    enum Class {
-        Word,
-        Space,
-        Other,
-    }
-    let class_of = |ch: char| {
-        if ch == '_' || ch.is_alphanumeric() {
-            Class::Word
-        } else if ch == ' ' || ch == '\t' {
-            Class::Space
-        } else {
-            Class::Other
+    offset
+}
+
+/// Memperluas rentang sekelas `class` yang memuat `offset`
+/// (offset boleh di tengah rentang atau tepat di tepinya).
+fn expand_class_run(text: &str, offset: usize, class: WordClass) -> (usize, usize) {
+    if class == WordClass::Bracket {
+        // Bracket selalu satu karakter: klik ganda pada "(" tidak
+        // ikut memilih ")" atau ";" di sebelahnya.
+        let after = text[offset..].chars().next();
+        if after.is_some_and(|ch| word_class_of(ch) == WordClass::Bracket) {
+            return (offset, offset + after.map_or(0, char::len_utf8));
         }
-    };
-    let before = text[..offset].chars().next_back();
-    let after = text[offset..].chars().next();
-    let class = match (before, after) {
-        (_, Some(ch)) if class_of(ch) == Class::Word => Class::Word,
-        (Some(ch), _) if class_of(ch) == Class::Word => Class::Word,
-        (_, Some(ch)) if ch != '\n' && ch != '\r' => class_of(ch),
-        (Some(ch), _) if ch != '\n' && ch != '\r' => class_of(ch),
-        _ => return (offset, offset),
-    };
+        let before = text[..offset].chars().next_back();
+        if let Some(ch) = before.filter(|ch| word_class_of(*ch) == WordClass::Bracket) {
+            return (offset - ch.len_utf8(), offset);
+        }
+        return (offset, offset);
+    }
     let mut start = offset;
     while start > 0 {
         let prev = text[..start]
@@ -945,7 +1224,7 @@ fn word_range_at(doc: &Document<'_>, offset: usize) -> (usize, usize) {
             .next_back()
             .map_or(0, |(index, _)| index);
         let ch = text[prev..start].chars().next().unwrap_or('\0');
-        if class_of(ch) != class {
+        if word_class_of(ch) != class {
             break;
         }
         start = prev;
@@ -953,12 +1232,146 @@ fn word_range_at(doc: &Document<'_>, offset: usize) -> (usize, usize) {
     let mut end = offset;
     while end < text.len() {
         let ch = text[end..].chars().next().unwrap_or('\0');
-        if class_of(ch) != class {
+        if word_class_of(ch) != class {
             break;
         }
         end += ch.len_utf8();
     }
     (start, end)
+}
+
+/// Token angka yang memuat `offset`, bila ada: "3.14", "1.2.3",
+/// dan "1.5e-3" dipilih utuh dari klik di bagian mana pun
+/// (termasuk titik, huruf eksponen, dan tanda eksponennya).
+/// Identifier yang mengandung angka ("abc123", "123abc") bukan
+/// token angka dan dikembalikan `None` agar dipilih sebagai kata.
+fn numeric_token_at(text: &str, offset: usize, allow_end: bool) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    if offset > text.len() {
+        return None;
+    }
+    let in_window =
+        |byte: u8| byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'e' | b'E' | b'+' | b'-');
+    let mut window_start = offset.min(text.len());
+    while window_start > 0 && in_window(bytes[window_start - 1]) {
+        window_start -= 1;
+    }
+    let mut window_end = offset.min(text.len());
+    while window_end < text.len() && in_window(bytes[window_end]) {
+        window_end += 1;
+    }
+    // Menempel pada identifier: ini kata, bukan angka lepas.
+    if window_start > 0
+        && text[..window_start]
+            .chars()
+            .next_back()
+            .is_some_and(is_word_char)
+    {
+        return None;
+    }
+    if window_end < text.len() && text[window_end..].chars().next().is_some_and(is_word_char) {
+        return None;
+    }
+    let is_digit = |index: usize| bytes.get(index).is_some_and(u8::is_ascii_digit);
+    let mut index = window_start;
+    while index < window_end {
+        if !is_digit(index) {
+            index += 1;
+            continue;
+        }
+        let token_start = index;
+        while is_digit(index) || bytes.get(index) == Some(&b'_') {
+            index += 1;
+        }
+        // Bagian desimal berulang: "3.14", "1.2.3".
+        while bytes.get(index) == Some(&b'.') && is_digit(index + 1) {
+            index += 1;
+            while is_digit(index) || bytes.get(index) == Some(&b'_') {
+                index += 1;
+            }
+        }
+        // Eksponen opsional: "1.5e-3", "2e10".
+        if matches!(bytes.get(index), Some(b'e' | b'E')) {
+            let mut probe = index + 1;
+            if matches!(bytes.get(probe), Some(b'+' | b'-')) {
+                probe += 1;
+            }
+            if is_digit(probe) {
+                index = probe;
+                while is_digit(index) || bytes.get(index) == Some(&b'_') {
+                    index += 1;
+                }
+            }
+        }
+        if token_start <= offset && (offset < index || (allow_end && offset == index)) {
+            return Some((token_start, index));
+        }
+    }
+    None
+}
+
+/// Rentang kata persis di `offset` untuk SelectWord/Ctrl+D dan
+/// perluasan seret per kata: kelas karakter yang disentuh
+/// diperluas sejauh kelas yang sama, tidak melompat ke kata
+/// tetangga. Kata di kedua sisi offset menang atas tanda baca
+/// atau spasi, sehingga kursor tepat di akhir kata tetap memilih
+/// kata itu. Angka desimal dipilih utuh (lihat
+/// token angka utuh).
+pub fn word_range_at(text: &str, offset: usize) -> (usize, usize) {
+    let offset = snap_offset(text, offset);
+    if let Some(token) = numeric_token_at(text, offset, true) {
+        return token;
+    }
+    let before = text[..offset].chars().next_back();
+    let after = text[offset..].chars().next();
+    let class = match (before, after) {
+        (_, Some(ch)) if word_class_of(ch) == WordClass::Word => WordClass::Word,
+        (Some(ch), _) if word_class_of(ch) == WordClass::Word => WordClass::Word,
+        (_, Some(ch)) if ch != '\n' && ch != '\r' => word_class_of(ch),
+        (Some(ch), _) if ch != '\n' && ch != '\r' => word_class_of(ch),
+        _ => return (offset, offset),
+    };
+    expand_class_run(text, offset, class)
+}
+
+/// Rentang seleksi klik ganda pada glyph yang dimulai di
+/// `glyph_offset`: kelas glyph yang benar-benar diklik yang
+/// dipilih, bukan kata tetangganya. Klik ganda pada "+" di
+/// "a+b" memilih "+", pada spasi memilih rangkaian spasi itu,
+/// pada bracket memilih bracket itu saja, dan pada titik
+/// desimal memilih angka utuhnya. `fallback_offset` (offset
+/// kursor hasil pembulatan klik) dipakai bila glyph yang diklik
+/// adalah newline atau di luar teks (klik area kosong sesudah
+/// akhir baris).
+fn word_range_clicked(text: &str, glyph_offset: usize, fallback_offset: usize) -> (usize, usize) {
+    let glyph_offset = snap_offset(text, glyph_offset);
+    let Some(ch) = text[glyph_offset..].chars().next() else {
+        return word_range_at(text, fallback_offset);
+    };
+    if ch == '\n' || ch == '\r' {
+        return word_range_at(text, fallback_offset);
+    }
+    if let Some(token) = numeric_token_at(text, glyph_offset, false) {
+        return token;
+    }
+    let class = word_class_of(ch);
+    expand_class_run(text, glyph_offset, class)
+}
+
+fn next_click_count(last: Option<(Instant, Point, u8)>, now: Instant, point: Point) -> u8 {
+    match last {
+        Some((last_time, last_point, count))
+            if now.duration_since(last_time).as_millis() < 400
+                && point.distance(last_point) < 5.0 =>
+        {
+            if count >= 3 {
+                1
+            } else {
+                count + 1
+            }
+        }
+        _ => 1,
+    }
 }
 
 fn line_selection_bounds(doc: &Document<'_>, offset: usize) -> (usize, usize) {
@@ -1458,10 +1871,15 @@ impl CodeEditor<'_> {
         }
     }
 
-    /// Indeks baris visual pertama yang ditampilkan menurut satuan
-    /// gulir host (`scroll_row` bila diberikan, selain itu baris
-    /// buffer `scroll_line`).
-    fn start_row(&self, map: &VisualLineMap) -> usize {
+    /// Nilai gulir terkendali aplikasi saat ini.
+    fn host_scroll(&self) -> HostScroll {
+        (self.scroll_row, self.scroll_line)
+    }
+
+    /// Indeks baris visual pertama menurut satuan gulir aplikasi
+    /// saja (`scroll_row` bila diberikan, selain itu baris buffer
+    /// `scroll_line`), tanpa pelacakan internal widget.
+    fn host_start_row(&self, map: &VisualLineMap) -> usize {
         if let Some(scroll_row) = self.scroll_row {
             return scroll_row.min(map.row_count().saturating_sub(1));
         }
@@ -1478,52 +1896,68 @@ impl CodeEditor<'_> {
         }
     }
 
+    /// Indeks baris visual pertama yang benar-benar ditampilkan:
+    /// pilihan internal widget selama aplikasi belum menyusulnya,
+    /// selain itu nilai aplikasi. Semua gambar, klik, roda, dan
+    /// bilah gulir memakai baris ini agar konsisten.
+    fn start_row(&self, map: &VisualLineMap, internal: &Internal) -> usize {
+        internal
+            .scroll
+            .effective_start(self.host_start_row(map), map.row_count())
+    }
+
     /// Indeks baris visual yang terlihat pada tinggi ini.
     fn visible_visual_rows(
         &self,
         map: &VisualLineMap,
         bounds: Rectangle,
         metrics: &Metrics,
+        internal: &Internal,
     ) -> Vec<usize> {
-        let start = self.start_row(map);
+        let start = self.start_row(map, internal);
         let max_rows = metrics.rows_for_height(bounds.height);
         (start..(start + max_rows).min(map.row_count())).collect()
     }
 
-    /// Satuan gulir host saat ini dan jumlah satuannya: baris
-    /// visual bila `scroll_row` dipakai, selain itu baris buffer.
-    fn scroll_units(&self, map: &VisualLineMap, doc: &Document<'_>) -> (usize, usize) {
+    /// Rencana menggulir tampilan ke baris visual `target_row`:
+    /// delta [`CodeEditorEvent::Scroll`] dalam satuan aplikasi
+    /// (relatif terhadap nilai aplikasi saat ini, agar aplikasi
+    /// yang menerapkannya mendarat di satuan tujuan) dan nilai
+    /// aplikasi yang diharapkan sesudahnya. Satuan aplikasi
+    /// `scroll_line` tidak bisa menyatakan baris lanjutan
+    /// soft-wrap; delta-nya berhenti di baris buffer pemiliknya
+    /// dan pelacak internal yang membawa baris persisnya.
+    fn scroll_publish_plan(&self, map: &VisualLineMap, target_row: usize) -> (f32, HostScroll) {
+        let target_row = target_row.min(map.row_count().saturating_sub(1));
         if self.scroll_row.is_some() {
-            (self.start_row(map), map.row_count().max(1))
-        } else {
+            let current = self.scroll_row.unwrap_or(0);
             (
-                self.scroll_line.min(doc.line_count().saturating_sub(1)),
-                doc.line_count().max(1),
+                target_row as f32 - current as f32,
+                (Some(target_row), self.scroll_line),
+            )
+        } else {
+            let target_line = map
+                .row(target_row)
+                .map_or(self.scroll_line, |row| row.buffer_line);
+            (
+                target_line as f32 - self.scroll_line as f32,
+                (None, target_line),
             )
         }
     }
 
-    /// Delta [`CodeEditorEvent::Scroll`] untuk menggulir ke baris
-    /// buffer `line`, dalam satuan gulir host.
-    fn scroll_delta_to_line(&self, map: &VisualLineMap, doc: &Document<'_>, line: usize) -> f32 {
-        if self.scroll_row.is_some() {
-            let target = map
-                .first_row_of_line(line)
-                .unwrap_or_else(|| self.start_row(map));
-            target as f32 - self.start_row(map) as f32
-        } else {
-            let current = self.scroll_line.min(doc.line_count().saturating_sub(1));
-            line.min(doc.line_count().saturating_sub(1)) as f32 - current as f32
-        }
-    }
-
     /// Kepala scope menempel untuk viewport ini, bila sticky aktif.
-    fn sticky_headers_for(&self, doc: &Document<'_>, map: &VisualLineMap) -> Vec<StickyScope> {
+    fn sticky_headers_for(
+        &self,
+        doc: &Document<'_>,
+        map: &VisualLineMap,
+        internal: &Internal,
+    ) -> Vec<StickyScope> {
         if !self.sticky_scroll || self.sticky_max_headers == 0 {
             return Vec::new();
         }
         let first_line = map
-            .row(self.start_row(map))
+            .row(self.start_row(map, internal))
             .map_or(0, |row| row.buffer_line);
         let scopes = sticky_scopes(&doc.text, &doc.folds);
         sticky_headers(&scopes, first_line, self.sticky_max_headers)
@@ -1539,9 +1973,104 @@ impl CodeEditor<'_> {
         bounds: Rectangle,
         point: Point,
     ) -> (usize, usize) {
+        self.offset_at_impl(doc, internal, bounds, point, true)
+    }
+
+    /// Offset awal glyph yang benar-benar diklik (kolom sel
+    /// dibulatkan ke bawah, bukan ke batas terdekat), untuk
+    /// seleksi klik ganda: glyph di sel yang diklik itulah yang
+    /// dipilih, juga saat teks panjang sedang tergulir atau
+    /// terputus soft-wrap, karena pemetaan baris visualnya sama
+    /// dengan yang digambar.
+    fn glyph_offset_at(
+        &self,
+        doc: &Document<'_>,
+        internal: &Internal,
+        bounds: Rectangle,
+        point: Point,
+    ) -> usize {
+        self.offset_at_impl(doc, internal, bounds, point, false).1
+    }
+
+    /// Offset sisipan inlay hint yang benar-benar diklik, bila
+    /// titik mouse jatuh di lebar sel hint itu. Klik tunggal pada
+    /// hint mendarat di offset sisipannya lewat [`Self::offset_at`];
+    /// klik ganda perlu tahu ia mengklik hint, bukan glyph buffer
+    /// sesudahnya, agar kata yang dipilih adalah kata yang
+    /// dianotasi hint (identifier sebelum hint tipe, argumen
+    /// sesudah hint parameter), bukan spasi/tanda baca tetangga.
+    fn inlay_hint_offset_at(
+        &self,
+        doc: &Document<'_>,
+        internal: &Internal,
+        bounds: Rectangle,
+        point: Point,
+    ) -> Option<usize> {
+        if self.inlay_hints.is_empty() {
+            return None;
+        }
         let metrics = self.metrics();
         let map = self.visual_map(doc, internal, bounds, &metrics);
-        let rows = self.visible_visual_rows(&map, bounds, &metrics);
+        let rows = self.visible_visual_rows(&map, bounds, &metrics, internal);
+        let rel_y = point.y - bounds.y - metrics.pad_top;
+        if rel_y < 0.0 {
+            return None;
+        }
+        let row = (rel_y / metrics.line_height).floor() as usize;
+        let row_index = rows.get(row).copied()?;
+        let rel_x = point.x - bounds.x - metrics.text_x;
+        if rel_x < 0.0 {
+            return None;
+        }
+        let h_offset = if self.wrap_enabled() {
+            0
+        } else {
+            internal.h_offset
+        };
+        let target_column = (rel_x / metrics.char_width).floor().max(0.0) as usize + h_offset;
+        for hint in self.inlay_hints {
+            if hint.offset > doc.text.len() || !doc.text.is_char_boundary(hint.offset) {
+                continue;
+            }
+            // Hint-hint pada offset yang sama digambar berurutan dan
+            // berakhir tepat di kolom tampilan offset itu; rentang
+            // kliknya adalah lebar gabungan mereka.
+            let cells: usize = self
+                .inlay_hints
+                .iter()
+                .filter(|other| other.offset == hint.offset)
+                .map(hint_cells)
+                .sum();
+            let Some((hint_row, column_after)) = map.display_position(&doc.text, hint.offset)
+            else {
+                continue;
+            };
+            // Hint di baris tersembunyi lipatan tidak digambar;
+            // row_for_offset menjepitnya ke baris terlihat, jadi
+            // baris buffernya harus cocok dengan baris yang diklik.
+            if hint_row == row_index
+                && map.row(hint_row).map(|visual| visual.buffer_line)
+                    == Some(doc.line_of(hint.offset))
+                && target_column + cells >= column_after
+                && target_column < column_after
+            {
+                return Some(hint.offset);
+            }
+        }
+        None
+    }
+
+    fn offset_at_impl(
+        &self,
+        doc: &Document<'_>,
+        internal: &Internal,
+        bounds: Rectangle,
+        point: Point,
+        round_to_boundary: bool,
+    ) -> (usize, usize) {
+        let metrics = self.metrics();
+        let map = self.visual_map(doc, internal, bounds, &metrics);
+        let rows = self.visible_visual_rows(&map, bounds, &metrics, internal);
         let rel_y = point.y - bounds.y - metrics.pad_top;
         let row = if rel_y <= 0.0 {
             0
@@ -1551,7 +2080,7 @@ impl CodeEditor<'_> {
         let row_index = rows
             .get(row.min(rows.len().saturating_sub(1)))
             .copied()
-            .unwrap_or_else(|| self.start_row(&map));
+            .unwrap_or_else(|| self.start_row(&map, internal));
         let Some(visual) = map.row(row_index) else {
             return (0, 0);
         };
@@ -1564,8 +2093,12 @@ impl CodeEditor<'_> {
         } else {
             internal.h_offset
         };
-        let target_column =
-            ((rel_x / metrics.char_width) + 0.5).floor().max(0.0) as usize + h_offset;
+        let column = rel_x / metrics.char_width;
+        let target_column = if round_to_boundary {
+            (column + 0.5).floor().max(0.0) as usize + h_offset
+        } else {
+            column.floor().max(0.0) as usize + h_offset
+        };
         let offset = map
             .offset_at(&doc.text, row_index, target_column)
             .unwrap_or(visual.range.start);
@@ -1579,10 +2112,11 @@ impl CodeEditor<'_> {
         map: &VisualLineMap,
         bounds: Rectangle,
         metrics: &Metrics,
+        internal: &Internal,
         offset: usize,
     ) -> Option<usize> {
         let row = map.row_for_offset(offset)?;
-        let start = self.start_row(map);
+        let start = self.start_row(map, internal);
         let max_rows = metrics.rows_for_height(bounds.height);
         if row >= start && row < start + max_rows {
             Some(row - start)
@@ -1620,9 +2154,51 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
         let internal = tree.state.downcast_mut::<Internal>();
         self.refresh_cache(internal);
         let metrics = self.metrics();
-        let max = limits.max();
+        // Ukuran widget sebenarnya, bukan batas ruang yang
+        // tersedia: tinggi/lebar tetap yang lebih kecil dari ruang
+        // induk harus menentukan kapasitas viewport dan kolom
+        // putus soft-wrap, bukan ruang induknya.
+        let node = layout::atomic(limits, self.width, self.height);
+        let max = node.size();
         if max.width.is_finite() && max.height.is_finite() {
+            // Lipatan yang diubah aplikasi lewat action
+            // (FoldAll, ToggleFoldAtCursor, dan sebagainya)
+            // diadopsi tampilan; klik penanda lipatan widget
+            // sendiri sudah tercermin di sana sesudah aplikasi
+            // menerapkan ToggleFold-nya.
+            let state_folded: BTreeSet<usize> =
+                self.state.folded_lines_snapshot().into_iter().collect();
+            if internal.last_state_folded.as_ref() != Some(&state_folded) {
+                if internal.last_state_folded.is_some() {
+                    internal.folded = state_folded.clone();
+                    internal.visual_cache = None;
+                }
+                internal.last_state_folded = Some(state_folded);
+            }
             self.refresh_visual_cache(internal, max.width, &metrics);
+            {
+                // Samakan pelacak gulir dengan nilai aplikasi, lalu
+                // ikuti kursor bila ia berpindah keluar viewport
+                // (Enter/tempel/Ctrl+End di akhir teks panjang
+                // membuat tampilan turun mengikuti, berapa pun
+                // perkiraan tinggi di sisi aplikasi).
+                let doc = self.document(internal.cache.as_ref());
+                let bounds = Rectangle::new(Point::ORIGIN, max);
+                let map = self.visual_map(&doc, internal, bounds, &metrics);
+                let host_row = self.host_start_row(&map);
+                let cursor_head = self.state.selection().head.min(doc.text.len());
+                let cursor_row = map.row_for_offset(cursor_head);
+                let capacity = metrics.full_rows_for_height(max.height);
+                let row_count = map.row_count();
+                internal.scroll.sync_host(self.host_scroll());
+                internal.scroll.reveal_cursor(
+                    cursor_head,
+                    cursor_row,
+                    capacity,
+                    host_row,
+                    row_count,
+                );
+            }
             if self.wrap_enabled() {
                 // Baris terputus selalu mulai di tepi kiri; tidak
                 // ada geser mendatar saat soft-wrap aktif.
@@ -1631,7 +2207,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 let doc = self.document(internal.cache.as_ref());
                 let bounds = Rectangle::new(Point::ORIGIN, max);
                 let map = self.visual_map(&doc, internal, bounds, &metrics);
-                let rows = self.visible_visual_rows(&map, bounds, &metrics);
+                let rows = self.visible_visual_rows(&map, bounds, &metrics, internal);
                 let cursor = self.state.selection().head.min(doc.text.len());
                 // Geser mendatar tidak boleh melewati ujung tampilan
                 // baris terpanjang yang terlihat, termasuk lebar
@@ -1659,7 +2235,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 }
             }
         }
-        layout::atomic(limits, self.width, self.height)
+        node
     }
 
     fn operate(
@@ -1694,7 +2270,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
         let doc = self.document(internal.cache.as_ref());
         let total_lines = doc.line_count();
         let map = self.visual_map(&doc, internal, bounds, &metrics);
-        let rows = self.visible_visual_rows(&map, bounds, &metrics);
+        let rows = self.visible_visual_rows(&map, bounds, &metrics, internal);
         let h_offset = if self.wrap_enabled() {
             0
         } else {
@@ -2153,7 +2729,8 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
 
             for selection in selections {
                 let head = selection.head.min(doc.text.len());
-                let Some(row) = self.screen_row_of_offset(&map, bounds, &metrics, head) else {
+                let Some(row) = self.screen_row_of_offset(&map, bounds, &metrics, internal, head)
+                else {
                     continue;
                 };
                 let Some((_, column)) = map.display_position(&doc.text, head) else {
@@ -2215,7 +2792,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
 
             // Kepala scope menempel di atas viewport, menutupi
             // baris-baris teratas yang sudah tergulir keluar.
-            let sticky = self.sticky_headers_for(&doc, &map);
+            let sticky = self.sticky_headers_for(&doc, &map, internal);
             for (index, header) in sticky.iter().enumerate() {
                 let y = bounds.y + metrics.pad_top + index as f32 * metrics.line_height;
                 fill_rect(
@@ -2269,21 +2846,18 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
             if metrics.scrollbar_width > 0.0 {
                 let track_x = code_right + metrics.dp(1.0);
                 let track_height = bounds.height;
-                let (scroll_unit, total_units) = self.scroll_units(&map, &doc);
-                let visible = rows.len().max(1) as f32;
-                let ratio = (visible / total_units.max(1) as f32).clamp(0.15, 1.0);
-                let thumb_height = (track_height * ratio)
-                    .max(metrics.dp(28.0))
-                    .min(track_height.max(0.0));
-                let position = if total_units <= 1 {
-                    0.0
-                } else {
-                    (scroll_unit.min(total_units - 1) as f32 / (total_units - 1) as f32)
-                        .clamp(0.0, 1.0)
-                };
-                // Sebanding dengan jarak tempuh thumb, sama seperti
-                // pemetaan klik/seret bilah gulir.
-                let thumb_y = bounds.y + position * (track_height - thumb_height).max(0.0);
+                // Thumb mencerminkan baris visual yang efektif
+                // ditampilkan (termasuk baris lanjutan soft-wrap),
+                // bukan satuan aplikasi, dan ukurannya tetap
+                // sebanding kapasitas viewport selama menggulir.
+                let (thumb_offset, thumb_height) = scrollbar_thumb(
+                    track_height,
+                    metrics.full_rows_for_height(bounds.height),
+                    map.row_count(),
+                    self.start_row(&map, internal),
+                    metrics.dp(28.0),
+                );
+                let thumb_y = bounds.y + thumb_offset;
                 fill_rounded(
                     renderer,
                     Rectangle::new(
@@ -2321,7 +2895,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 // (paling banyak 8 per baris minimap).
                 let capacity = minimap_capacity(total_lines, bounds.height, &metrics).max(1);
                 let first_visible_line = map
-                    .row(self.start_row(&map))
+                    .row(self.start_row(&map, internal))
                     .map_or(0, |row| row.buffer_line);
                 let last_visible_line = rows
                     .last()
@@ -2481,7 +3055,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                         internal.h_offset
                     };
                     let cursor_rect = match (
-                        self.screen_row_of_offset(&map, bounds, &metrics, head),
+                        self.screen_row_of_offset(&map, bounds, &metrics, internal, head),
                         map.display_position(&doc.text, head),
                     ) {
                         (Some(row), Some((_, column))) => Rectangle::new(
@@ -2535,10 +3109,13 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     let index = row * total / capacity;
                     let target = index.saturating_sub(5).min(total.saturating_sub(1));
                     let map = self.visual_map(&doc, internal, bounds, &metrics);
-                    let delta = self.scroll_delta_to_line(&map, &doc, target);
-                    if delta != 0.0 {
-                        shell.publish(CodeEditorEvent::Scroll(delta));
-                    }
+                    let target_row = map
+                        .first_row_of_line(target)
+                        .unwrap_or_else(|| self.start_row(&map, internal));
+                    let plan = self.scroll_publish_plan(&map, target_row);
+                    drop(map);
+                    drop(doc);
+                    apply_scroll_plan(internal, target_row, plan, shell);
                     shell.capture_event();
                     shell.request_redraw();
                     return;
@@ -2552,11 +3129,15 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     internal.scrollbar_dragging = true;
                     let doc = self.document(internal.cache.as_ref());
                     let map = self.visual_map(&doc, internal, bounds, &metrics);
-                    let (current, total_units) = self.scroll_units(&map, &doc);
-                    let target = scrollbar_target(bounds, total_units, point.y);
-                    if target != current {
-                        shell.publish(CodeEditorEvent::Scroll(target as f32 - current as f32));
-                    }
+                    // Satuan bilah gulir adalah baris visual,
+                    // sama seperti thumb yang digambar: seret ke
+                    // dasar mencapai baris visual terakhir juga
+                    // saat satu baris buffer terputus soft-wrap.
+                    let target_row = scrollbar_target(bounds, map.row_count(), point.y);
+                    let plan = self.scroll_publish_plan(&map, target_row);
+                    drop(map);
+                    drop(doc);
+                    apply_scroll_plan(internal, target_row, plan, shell);
                     shell.capture_event();
                     shell.request_redraw();
                     return;
@@ -2566,17 +3147,20 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 // baris kepalanya, bukan memilih teks di bawahnya.
                 {
                     let map = self.visual_map(&doc, internal, bounds, &metrics);
-                    let sticky = self.sticky_headers_for(&doc, &map);
+                    let sticky = self.sticky_headers_for(&doc, &map, internal);
                     let rel_y = point.y - bounds.y - metrics.pad_top;
                     if rel_y >= 0.0 {
                         let index = (rel_y / metrics.line_height).floor() as usize;
                         if let Some(header) = sticky.get(index) {
-                            let delta = self.scroll_delta_to_line(&map, &doc, header.start_line);
+                            let target_row = map
+                                .first_row_of_line(header.start_line)
+                                .unwrap_or_else(|| self.start_row(&map, internal));
+                            let plan = self.scroll_publish_plan(&map, target_row);
+                            drop(map);
+                            drop(doc);
                             internal.focused = true;
                             internal.goal_column = None;
-                            if delta != 0.0 {
-                                shell.publish(CodeEditorEvent::Scroll(delta));
-                            }
+                            apply_scroll_plan(internal, target_row, plan, shell);
                             shell.capture_event();
                             shell.request_redraw();
                             return;
@@ -2584,17 +3168,27 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     }
                 }
                 let (line, offset) = self.offset_at(&doc, internal, bounds, point);
+                let glyph_offset = self.glyph_offset_at(&doc, internal, bounds, point);
                 let fold_range = doc
                     .folds
                     .iter()
                     .find(|fold| fold.start_line == line)
                     .cloned();
-                let word_bounds = word_range_at(&doc, offset);
+                // Klik ganda di atas inlay hint memilih kata yang
+                // dianotasi hint itu (kata sesudah offset sisipan
+                // menang, selain itu kata sebelumnya); klik ganda
+                // pada glyph buffer memilih glyph yang diklik,
+                // dengan kolom yang sudah memperhitungkan lebar
+                // hint lewat peta baris visual yang sama.
+                let word_bounds = match self.inlay_hint_offset_at(&doc, internal, bounds, point) {
+                    Some(hint_offset) => word_range_at(&doc.text, hint_offset),
+                    None => word_range_clicked(&doc.text, glyph_offset, offset),
+                };
                 let line_bounds = line_selection_bounds(&doc, offset);
                 // Klik di area kosong bawah baris terakhir tidak
                 // boleh melipat baris terakhir yang dijepit offset_at.
                 let map = self.visual_map(&doc, internal, bounds, &metrics);
-                let drawn = self.visible_visual_rows(&map, bounds, &metrics);
+                let drawn = self.visible_visual_rows(&map, bounds, &metrics, internal);
                 let drawn_rows = drawn.len();
                 let rel_y = point.y - bounds.y - metrics.pad_top;
                 let clicked_row = if rel_y >= 0.0 {
@@ -2636,22 +3230,17 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 }
                 internal.focused = true;
                 internal.goal_column = None;
+                if internal.modifiers.alt() {
+                    // Alt+klik menambah kursor di titik klik
+                    // tanpa membuang kursor yang sudah ada.
+                    shell.publish(CodeEditorEvent::Action(Action::AddCursorAt { offset }));
+                    internal.last_click = None;
+                    shell.capture_event();
+                    shell.request_redraw();
+                    return;
+                }
                 let now = Instant::now();
-                let click_count = match internal.last_click {
-                    Some((last_time, last_point, count))
-                        if now.duration_since(last_time).as_millis() < 400
-                            && point.distance(last_point) < 5.0 =>
-                    {
-                        // Klik keempat mulai lagi dari satu, bukan
-                        // selamanya memilih baris.
-                        if count >= 3 {
-                            1
-                        } else {
-                            count + 1
-                        }
-                    }
-                    _ => 1,
-                };
+                let click_count = next_click_count(internal.last_click, now, point);
                 internal.last_click = Some((now, point, click_count));
                 match click_count {
                     3 => {
@@ -2671,7 +3260,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                         });
                     }
                     _ => {
-                        if internal.modifiers.shift() && !self.wrap_enabled() {
+                        if internal.modifiers.shift() {
                             let anchor = self.state.selection().anchor;
                             shell.publish(CodeEditorEvent::SetSelection(Selection::new(
                                 anchor, offset,
@@ -2698,11 +3287,11 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                     let metrics = self.metrics();
                     let doc = self.document(internal.cache.as_ref());
                     let map = self.visual_map(&doc, internal, bounds, &metrics);
-                    let (current, total_units) = self.scroll_units(&map, &doc);
-                    let target = scrollbar_target(bounds, total_units, position.y);
-                    if target != current {
-                        shell.publish(CodeEditorEvent::Scroll(target as f32 - current as f32));
-                    }
+                    let target_row = scrollbar_target(bounds, map.row_count(), position.y);
+                    let plan = self.scroll_publish_plan(&map, target_row);
+                    drop(map);
+                    drop(doc);
+                    apply_scroll_plan(internal, target_row, plan, shell);
                     shell.capture_event();
                     shell.request_redraw();
                     return;
@@ -2710,11 +3299,38 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 let Some(mode) = internal.dragging else {
                     return;
                 };
+                // Seret yang berpindah jauh membatalkan rangkaian
+                // klik: klik tunggal berikutnya adalah kursor
+                // biasa, bukan klik ketiga dari rangkaian lama.
+                if let Some((_, click_point, _)) = internal.last_click {
+                    if position.distance(click_point) >= 5.0 {
+                        internal.last_click = None;
+                    }
+                }
                 let metrics = self.metrics();
-                if position.y < bounds.y + metrics.pad_top {
-                    shell.publish(CodeEditorEvent::Scroll(-1.0));
+                // Menyeret seleksi melewati tepi atas/bawah
+                // menggulir tampilan satu baris visual per gerakan,
+                // lewat pelacak internal agar tetap bergerak juga
+                // di dalam baris lanjutan soft-wrap.
+                let drag_delta = if position.y < bounds.y + metrics.pad_top {
+                    -1_isize
                 } else if position.y > bounds.y + bounds.height - metrics.pad_top {
-                    shell.publish(CodeEditorEvent::Scroll(1.0));
+                    1
+                } else {
+                    0
+                };
+                if drag_delta != 0 {
+                    let doc = self.document(internal.cache.as_ref());
+                    let map = self.visual_map(&doc, internal, bounds, &metrics);
+                    let start = self.start_row(&map, internal);
+                    if let Some(target_row) =
+                        wheel_scroll_target(start, drag_delta, map.row_count())
+                    {
+                        let plan = self.scroll_publish_plan(&map, target_row);
+                        drop(map);
+                        drop(doc);
+                        apply_scroll_plan(internal, target_row, plan, shell);
+                    }
                 }
                 let doc = self.document(internal.cache.as_ref());
                 let (_, offset) = self.offset_at(&doc, internal, bounds, *position);
@@ -2724,7 +3340,7 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                         anchor_start,
                         anchor_end,
                     } => {
-                        let (word_start, word_end) = word_range_at(&doc, offset);
+                        let (word_start, word_end) = word_range_at(&doc.text, offset);
                         if offset >= anchor_start {
                             Selection::new(anchor_start, word_end.max(anchor_end))
                         } else {
@@ -2753,30 +3369,103 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
                 if !cursor.is_over(bounds) {
                     return;
                 }
-                // Akumulasi pecahan: roda trackpad mengirim delta
-                // kecil yang hilang bila langsung dibulatkan.
-                let (delta_x, delta_y) = match delta {
-                    mouse::ScrollDelta::Lines { x, y } => (*x * 3.0, -*y * 3.0),
-                    mouse::ScrollDelta::Pixels { x, y } => (*x / 20.0, -*y / 20.0),
+                // Delta iced positif berarti isi bergerak ke
+                // kanan/bawah (viewport ke kiri/atas), jadi jumlah
+                // gulir turun/kanan adalah negasinya. Akumulasi
+                // pecahan: roda trackpad mengirim delta kecil yang
+                // hilang bila langsung dibulatkan.
+                let (scroll_right, scroll_down) = match delta {
+                    mouse::ScrollDelta::Lines { x, y } => (-*x * 3.0, -*y * 3.0),
+                    mouse::ScrollDelta::Pixels { x, y } => (-*x / 20.0, -*y / 20.0),
                 };
-                if delta_x != 0.0 || delta_y != 0.0 {
-                    if internal.modifiers.shift() {
-                        let raw = if delta_y != 0.0 { delta_y } else { delta_x };
-                        internal.h_wheel_accum += raw * 4.0;
-                        let whole = internal.h_wheel_accum.trunc();
-                        if whole != 0.0 {
-                            internal.h_wheel_accum -= whole;
-                            internal.h_offset =
-                                internal.h_offset.saturating_add_signed(whole as isize);
-                        }
-                    } else if delta_y != 0.0 {
-                        internal.wheel_accum += delta_y;
-                        let whole = internal.wheel_accum.trunc();
-                        if whole != 0.0 {
-                            internal.wheel_accum -= whole;
-                            shell.publish(CodeEditorEvent::Scroll(whole));
+                if scroll_right == 0.0 && scroll_down == 0.0 {
+                    return;
+                }
+                let shift = internal.modifiers.shift();
+                // Shift+roda menggulir mendatar; macOS menukar
+                // sumbu roda saat Shift, jadi di sana sumbu x yang
+                // membawa gerakan vertikal roda (sama seperti
+                // widget scrollable iced).
+                let (vertical_raw, horizontal_raw) = if shift {
+                    let raw = if cfg!(target_os = "macos") && scroll_right != 0.0 {
+                        scroll_right
+                    } else if scroll_down != 0.0 {
+                        scroll_down
+                    } else {
+                        scroll_right
+                    };
+                    (0.0, raw)
+                } else {
+                    (scroll_down, scroll_right)
+                };
+                // Batas gulir saat ini, untuk memutuskan apakah
+                // roda ini menggerakkan editor atau diteruskan ke
+                // halaman induk yang bisa digulir.
+                let metrics = self.metrics();
+                let (start_row, row_count, max_column) = {
+                    let doc = self.document(internal.cache.as_ref());
+                    let map = self.visual_map(&doc, internal, bounds, &metrics);
+                    let start_row = self.start_row(&map, internal);
+                    let rows = self.visible_visual_rows(&map, bounds, &metrics, internal);
+                    // Batas geser mendatar memakai lebar tampilan
+                    // termasuk inlay hint, sama seperti penjepitan
+                    // h_offset di layout: end_column buffer saja
+                    // membuat ujung baris ber-hint tidak terjangkau
+                    // roda mendatar.
+                    let max_column = rows
+                        .iter()
+                        .filter_map(|row| map.row(*row))
+                        .map(|visual| visual.display_width())
+                        .max()
+                        .unwrap_or(0);
+                    (start_row, map.row_count(), max_column)
+                };
+                let mut moved = false;
+                if vertical_raw != 0.0 {
+                    internal.wheel_accum += vertical_raw;
+                    let whole = internal.wheel_accum.trunc();
+                    if whole != 0.0 {
+                        internal.wheel_accum -= whole;
+                        if let Some(target_row) =
+                            wheel_scroll_target(start_row, whole as isize, row_count)
+                        {
+                            let doc = self.document(internal.cache.as_ref());
+                            let map = self.visual_map(&doc, internal, bounds, &metrics);
+                            let plan = self.scroll_publish_plan(&map, target_row);
+                            drop(map);
+                            drop(doc);
+                            apply_scroll_plan(internal, target_row, plan, shell);
+                            moved = true;
                         }
                     }
+                }
+                // Roda mendatar (trackpad/tilt wheel) dan
+                // Shift+roda menggeser baris panjang tanpa wrap;
+                // dengan soft-wrap tidak ada geser mendatar.
+                if horizontal_raw != 0.0 && !self.wrap_enabled() {
+                    internal.h_wheel_accum += horizontal_raw * 4.0;
+                    let whole = internal.h_wheel_accum.trunc();
+                    if whole != 0.0 {
+                        internal.h_wheel_accum -= whole;
+                        if let Some(target) =
+                            horizontal_scroll_target(internal.h_offset, whole as isize, max_column)
+                        {
+                            internal.h_offset = target;
+                            moved = true;
+                        }
+                    }
+                }
+                // Hanya tangkap roda yang benar-benar menggerakkan
+                // editor, atau pecahan trackpad yang sedang
+                // terakumulasi ke arah yang masih bisa bergerak:
+                // di tepi dokumen gulir diteruskan ke halaman
+                // induk, bukan ditelan editor.
+                let can_move_vertical = (vertical_raw > 0.0 && start_row + 1 < row_count)
+                    || (vertical_raw < 0.0 && start_row > 0);
+                let can_move_horizontal = !self.wrap_enabled()
+                    && ((horizontal_raw > 0.0 && internal.h_offset < max_column)
+                        || (horizontal_raw < 0.0 && internal.h_offset > 0));
+                if moved || can_move_vertical || can_move_horizontal {
                     shell.capture_event();
                     shell.request_redraw();
                 }
@@ -2856,7 +3545,9 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
             let doc = self.document(internal.cache.as_ref());
             let (line, _) = self.offset_at(&doc, internal, bounds, point);
             let map = self.visual_map(&doc, internal, bounds, &metrics);
-            let drawn_rows = self.visible_visual_rows(&map, bounds, &metrics).len();
+            let drawn_rows = self
+                .visible_visual_rows(&map, bounds, &metrics, internal)
+                .len();
             let rel_y = point.y - bounds.y - metrics.pad_top;
             if rel_y >= 0.0
                 && rel_y < drawn_rows as f32 * metrics.line_height
@@ -2866,6 +3557,24 @@ impl Widget<CodeEditorEvent, iced::Theme, iced::Renderer> for CodeEditor<'_> {
             }
         }
         mouse::Interaction::Text
+    }
+}
+
+/// Menerapkan rencana gulir ke baris visual `target_row`:
+/// mencatatnya di pelacak internal (tampilan bergerak seketika,
+/// juga bila aplikasi mengabaikan atau menjepit event-nya) dan
+/// menerbitkan [`CodeEditorEvent::Scroll`] bila satuan aplikasi
+/// ikut berpindah.
+fn apply_scroll_plan(
+    internal: &mut Internal,
+    target_row: usize,
+    plan: (f32, HostScroll),
+    shell: &mut Shell<'_, CodeEditorEvent>,
+) {
+    let (delta, predicted_host) = plan;
+    internal.scroll.set_override(target_row, predicted_host);
+    if delta != 0.0 {
+        shell.publish(CodeEditorEvent::Scroll(delta));
     }
 }
 
@@ -2892,43 +3601,173 @@ fn to_key_event(key: &Key, modifiers: IcedModifiers, latin: Option<char>) -> Opt
         Key::Named(key::Named::Tab) => KeyCode::Tab,
         Key::Named(key::Named::Escape) => KeyCode::Escape,
         Key::Named(key::Named::Space) => KeyCode::Char(' '),
+        Key::Named(key::Named::F1) => KeyCode::Function(1),
+        Key::Named(key::Named::F2) => KeyCode::Function(2),
+        Key::Named(key::Named::F3) => KeyCode::Function(3),
+        Key::Named(key::Named::F4) => KeyCode::Function(4),
+        Key::Named(key::Named::F5) => KeyCode::Function(5),
+        Key::Named(key::Named::F6) => KeyCode::Function(6),
+        Key::Named(key::Named::F7) => KeyCode::Function(7),
+        Key::Named(key::Named::F8) => KeyCode::Function(8),
+        Key::Named(key::Named::F9) => KeyCode::Function(9),
+        Key::Named(key::Named::F10) => KeyCode::Function(10),
+        Key::Named(key::Named::F11) => KeyCode::Function(11),
+        Key::Named(key::Named::F12) => KeyCode::Function(12),
         Key::Character(text) => {
-            // Pintasan perintah memakai huruf Latin tombol fisik agar
-            // Ctrl+Z/Y/A tetap bekerja pada tata letak non-Latin.
-            if command {
+            // Pintasan perintah/Alt memakai huruf Latin tombol
+            // fisik agar Ctrl+Z/Y/A dan Alt+huruf tetap bekerja
+            // pada tata letak non-Latin.
+            if command || modifiers.alt() {
                 if let Some(ch) = latin {
-                    return Some(KeyEvent::new(
-                        KeyCode::Char(ch),
-                        Modifiers {
-                            ctrl: true,
-                            shift: modifiers.shift(),
-                            alt: modifiers.alt(),
-                            meta: false,
-                        },
-                    ));
+                    KeyCode::Char(ch)
+                } else {
+                    let mut chars = text.chars();
+                    let ch = chars.next()?;
+                    if chars.next().is_some() {
+                        return None;
+                    }
+                    KeyCode::Char(ch.to_ascii_lowercase())
                 }
+            } else {
+                let mut chars = text.chars();
+                let ch = chars.next()?;
+                if chars.next().is_some() {
+                    return None;
+                }
+                KeyCode::Char(ch)
             }
-            let mut chars = text.chars();
-            let ch = chars.next()?;
-            if chars.next().is_some() {
-                return None;
-            }
-            KeyCode::Char(if command { ch.to_ascii_lowercase() } else { ch })
         }
         _ => return None,
     };
     Some(KeyEvent::new(
         code,
         Modifiers {
-            ctrl: command,
+            ctrl: modifiers.control(),
             shift: modifiers.shift(),
             alt: modifiers.alt(),
-            meta: false,
+            meta: modifiers.logo(),
         },
     ))
 }
 
 impl CodeEditor<'_> {
+    /// Menerbitkan action dari keymap, mengisi jumlah baris
+    /// halaman dari kapasitas viewport sebenarnya dan menangani
+    /// gerak vertikal soft-wrap satu kursor selebar widget ini
+    /// (lebar EditorWidth hanya widget yang tahu). `true` bila
+    /// action sudah ditangani di sini.
+    fn publish_keymap_action(
+        &self,
+        internal: &mut Internal,
+        bounds: Rectangle,
+        action: Action,
+        shell: &mut Shell<'_, CodeEditorEvent>,
+    ) -> bool {
+        let page = page_rows(self.metrics().full_rows_for_height(bounds.height));
+        let action = match action {
+            Action::MovePageUp { extend, rows: 0 } => Action::MovePageUp { extend, rows: page },
+            Action::MovePageDown { extend, rows: 0 } => Action::MovePageDown { extend, rows: page },
+            other => other,
+        };
+        // Escape dengan satu kursor melepaskan fokus tanpa
+        // ditangkap, agar aplikasi tetap menerima Escape untuk
+        // menutup modal/pencarian/popup-nya.
+        if action == Action::RemoveSecondaryCursors && self.state.cursor_count() <= 1 {
+            internal.focused = false;
+            internal.preedit = None;
+            internal.pending_chord.clear();
+            shell.request_redraw();
+            return true;
+        }
+        let vertical = match &action {
+            Action::MoveUp { extend } => Some((-1_isize, *extend)),
+            Action::MoveDown { extend } => Some((1, *extend)),
+            Action::MovePageUp { extend, rows } => Some((-(*rows as isize), *extend)),
+            Action::MovePageDown { extend, rows } => Some((*rows as isize, *extend)),
+            _ => None,
+        };
+        if vertical.is_none() {
+            internal.goal_column = None;
+        }
+        if self.wrap_enabled() && self.state.cursor_count() == 1 {
+            if let Some((delta, extend)) = vertical {
+                let metrics = self.metrics();
+                let doc = self.document(internal.cache.as_ref());
+                let map = self.visual_map(&doc, internal, bounds, &metrics);
+                let selection = self.state.selection();
+                let (target, goal) =
+                    map.move_vertical(&doc.text, selection.head, delta, internal.goal_column);
+                internal.goal_column = Some(goal);
+                let next = if extend {
+                    selection.extend_to(target)
+                } else {
+                    Selection::cursor(target)
+                };
+                shell.publish(CodeEditorEvent::SetSelection(next));
+                shell.capture_event();
+                shell.request_redraw();
+                return true;
+            }
+            // Home/End mengikuti baris visual widget ini; Home
+            // berikutnya memakai smart-home baris buffer.
+            if let Action::MoveLineStart { extend } | Action::MoveLineEnd { extend } = action {
+                let to_start = matches!(action, Action::MoveLineStart { .. });
+                let metrics = self.metrics();
+                let doc = self.document(internal.cache.as_ref());
+                let map = self.visual_map(&doc, internal, bounds, &metrics);
+                let selection = self.state.selection();
+                if let Some(visual) = map
+                    .row_for_offset(selection.head)
+                    .and_then(|row| map.row(row))
+                {
+                    let target = if to_start {
+                        if visual.is_continuation() && selection.head != visual.range.start {
+                            Some(visual.range.start)
+                        } else {
+                            None
+                        }
+                    } else {
+                        Some(visual.range.end)
+                    };
+                    if let Some(target) = target {
+                        let next = if extend {
+                            selection.extend_to(target)
+                        } else {
+                            Selection::cursor(target)
+                        };
+                        shell.publish(CodeEditorEvent::SetSelection(next));
+                        shell.capture_event();
+                        shell.request_redraw();
+                        return true;
+                    }
+                }
+            }
+        }
+        // Event bantuan tanda tangan mengikuti action-nya, bukan
+        // tombol fisiknya: sisipan karakter pemicu dari ikatan
+        // keymap/chord aplikasi membuka atau memajukan popup sama
+        // seperti mengetiknya, dan hapus/Enter (action
+        // DeleteBackward/DeleteForward/Insert("\n") pada keymap
+        // bawaan) selagi popup tampil memicu ulang. Tanpa ini
+        // keymap-first mematahkan popup yang dulu ditangani cabang
+        // tombol terkunci.
+        let signature_insert = match &action {
+            Action::InsertChar(ch) => Some(ch.to_string()),
+            Action::Insert(text) if text != "\n" => Some(text.clone()),
+            _ => None,
+        };
+        let signature_retrigger = self.signature_popup_open()
+            && (matches!(action, Action::DeleteBackward | Action::DeleteForward)
+                || matches!(&action, Action::Insert(text) if text == "\n"));
+        publish_action(shell, action);
+        if let Some(inserted) = signature_insert {
+            self.publish_signature_trigger(shell, &inserted);
+        } else if signature_retrigger {
+            shell.publish(CodeEditorEvent::SignatureHelpRetrigger);
+        }
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn handle_key(
         &self,
@@ -2943,8 +3782,17 @@ impl CodeEditor<'_> {
         shell: &mut Shell<'_, CodeEditorEvent>,
     ) {
         let command = modifiers.control() || modifiers.logo();
-        let shift = modifiers.shift();
 
+        // Urutan prioritas tombol: popup yang sedang terbuka
+        // (penyelesaian, menu code action, bantuan tanda tangan)
+        // mengambil tombol navigasinya lebih dulu, baru urutan
+        // chord dan ikatan keymap aplikasi, lalu tombol aplikasi
+        // yang diteruskan, dan terakhir teks tercetak. Dengan
+        // begitu keymap-first tidak mematahkan event popup LSP,
+        // dan popup tidak menelan ikatan aplikasi di luar tombol
+        // navigasinya. Tombol yang dimakan popup membatalkan
+        // urutan chord yang sedang menunggu.
+        //
         // Popup penyelesaian aplikasi mengambil alih tombol navigasi;
         // tanpa ini ↑/↓ menggerakkan kursor dan Enter menyisipkan
         // baris baru di belakang popup.
@@ -2957,6 +3805,7 @@ impl CodeEditor<'_> {
                 _ => None,
             };
             if let Some(completion_key) = completion_key {
+                internal.pending_chord.clear();
                 shell.publish(CodeEditorEvent::CompletionKey(completion_key));
                 shell.capture_event();
                 shell.request_redraw();
@@ -2975,6 +3824,7 @@ impl CodeEditor<'_> {
                 _ => None,
             };
             if let Some(menu_key) = menu_key {
+                internal.pending_chord.clear();
                 shell.publish(CodeEditorEvent::CodeActionKey(menu_key));
                 shell.capture_event();
                 shell.request_redraw();
@@ -2983,266 +3833,147 @@ impl CodeEditor<'_> {
         }
 
         // Escape menutup popup bantuan tanda tangan tanpa melepas
-        // fokus editor.
+        // fokus editor, sekaligus membatalkan urutan chord yang
+        // menunggu (satu Escape memenuhi keduanya).
         if self.signature_popup_open()
             && !command
             && matches!(key.as_ref(), Key::Named(key::Named::Escape))
         {
+            internal.pending_chord.clear();
             shell.publish(CodeEditorEvent::SignatureHelpDismissed);
             shell.capture_event();
             shell.request_redraw();
             return;
         }
 
-        // Dengan soft-wrap, navigasi vertikal mengikuti baris
-        // visual selebar widget ini (termasuk EditorWidth, yang
-        // lebarnya hanya widget yang tahu). Satu kursor digerakkan
-        // langsung; multi-kursor diteruskan sebagai Action agar
-        // EditorState menggerakkan semuanya sekaligus menurut
-        // konfigurasi wrap-nya.
-        let vertical_delta = match key.as_ref() {
-            Key::Named(key::Named::ArrowUp) => Some(-1_isize),
-            Key::Named(key::Named::ArrowDown) => Some(1),
-            Key::Named(key::Named::PageUp) => Some(-12),
-            Key::Named(key::Named::PageDown) => Some(12),
-            _ => None,
-        };
-        if vertical_delta.is_none() {
-            internal.goal_column = None;
-        }
-        if self.wrap_enabled() && !command && !modifiers.alt() {
-            if let Some(delta) = vertical_delta {
-                if self.state.cursor_count() == 1 {
-                    let metrics = self.metrics();
-                    let doc = self.document(internal.cache.as_ref());
-                    let map = self.visual_map(&doc, internal, bounds, &metrics);
-                    let selection = self.state.selection();
-                    let (target, goal) =
-                        map.move_vertical(&doc.text, selection.head, delta, internal.goal_column);
-                    internal.goal_column = Some(goal);
-                    let next = if shift {
-                        selection.extend_to(target)
-                    } else {
-                        Selection::cursor(target)
-                    };
-                    shell.publish(CodeEditorEvent::SetSelection(next));
+        let latin = key.to_latin(physical_key).map(|ch| ch.to_ascii_lowercase());
+        let key_event = to_key_event(key, modifiers, latin);
+
+        // Urutan tombol (chord) dari keymap aplikasi, misalnya
+        // Ctrl+K Ctrl+0. Escape membatalkan urutan yang menunggu.
+        if let Some(event) = key_event {
+            if !internal.pending_chord.is_empty()
+                && matches!(key.as_ref(), Key::Named(key::Named::Escape))
+            {
+                internal.pending_chord.clear();
+                shell.capture_event();
+                shell.request_redraw();
+                return;
+            }
+            match self.keymap.resolve_chord(&internal.pending_chord, event) {
+                ChordResolution::Action(action) => {
+                    internal.pending_chord.clear();
+                    self.publish_keymap_action(internal, bounds, action, shell);
+                    return;
+                }
+                ChordResolution::Pending => {
+                    internal.pending_chord.push(event);
                     shell.capture_event();
                     shell.request_redraw();
                     return;
                 }
-            }
-            if matches!(key.as_ref(), Key::Named(key::Named::End)) && self.state.cursor_count() == 1
-            {
-                let metrics = self.metrics();
-                let doc = self.document(internal.cache.as_ref());
-                let map = self.visual_map(&doc, internal, bounds, &metrics);
-                let selection = self.state.selection();
-                if let Some(visual) = map
-                    .row_for_offset(selection.head)
-                    .and_then(|row| map.row(row))
-                {
-                    let next = if shift {
-                        selection.extend_to(visual.range.end)
-                    } else {
-                        Selection::cursor(visual.range.end)
-                    };
-                    shell.publish(CodeEditorEvent::SetSelection(next));
-                    shell.capture_event();
-                    shell.request_redraw();
-                    return;
-                }
-            }
-        }
-
-        if command && modifiers.alt() {
-            let latin = key.to_latin(physical_key).map(|ch| ch.to_ascii_lowercase());
-            if let Some(action) =
-                to_key_event(key, modifiers, latin).and_then(|event| self.keymap.resolve(event))
-            {
-                publish_action(shell, action);
-            } else if let Some(text) =
-                text.filter(|text| !text.is_empty() && text.chars().all(|ch| !ch.is_control()))
-            {
-                // AltGr pada banyak tata letak = Ctrl+Alt dan
-                // menghasilkan karakter tercetak (mis. @); jangan
-                // telan karakter itu.
-                publish_action(shell, Action::Insert(text.to_owned()));
-            }
-            return;
-        }
-
-        if command {
-            let latin = key.to_latin(physical_key).map(|ch| ch.to_ascii_lowercase());
-            match latin {
-                Some('c') => {
-                    self.copy_editor(internal, false, clipboard, shell);
-                    return;
-                }
-                Some('x') => {
-                    self.copy_editor(internal, true, clipboard, shell);
-                    return;
-                }
-                Some('v') => {
-                    if let Some(contents) = clipboard.read(clipboard::Kind::Standard) {
-                        let normalized = contents.replace("\r\n", "\n");
-                        if !normalized.is_empty() {
-                            shell.publish(CodeEditorEvent::Action(Action::Insert(normalized)));
+                ChordResolution::None => {
+                    if internal.pending_chord.len() == 1 {
+                        // Urutan gagal: tombol pertama yang punya
+                        // ikatan tunggal tetap dijalankan, lalu
+                        // tombol ini diproses normal di bawah.
+                        let first = internal.pending_chord[0];
+                        internal.pending_chord.clear();
+                        if let Some(action) = self.keymap.binding_for(first).cloned() {
+                            self.publish_keymap_action(internal, bounds, action, shell);
                         }
+                    } else {
+                        internal.pending_chord.clear();
                     }
-                    shell.capture_event();
-                    shell.request_redraw();
-                    return;
                 }
-                Some('d') if shift => {
-                    self.duplicate_current_line(internal, shell);
-                    return;
+            }
+        }
+
+        // Tombol milik aplikasi (cari/ganti/simpan/go-to-line/
+        // penyelesaian/zoom dan Ctrl+. menu code action)
+        // diteruskan tanpa ditangkap, kecuali aplikasi mengikatnya
+        // sendiri di keymap editor: ikatan aplikasi selalu menang
+        // atas bawaan widget. Keymap bawaan tidak mengikat Ctrl+.,
+        // jadi menu code action tetap terbuka seperti sebelumnya.
+        if command && !modifiers.alt() {
+            let bound = key_event
+                .and_then(|event| self.keymap.binding_for(event))
+                .is_some();
+            if !bound {
+                match latin {
+                    Some('c') => {
+                        self.copy_editor(internal, false, clipboard, shell);
+                        return;
+                    }
+                    Some('x') => {
+                        self.copy_editor(internal, true, clipboard, shell);
+                        return;
+                    }
+                    Some('v') => {
+                        if let Some(contents) = clipboard.read(clipboard::Kind::Standard) {
+                            let normalized = contents.replace("\r\n", "\n");
+                            if !normalized.is_empty() {
+                                shell.publish(CodeEditorEvent::Action(Action::Insert(normalized)));
+                            }
+                        }
+                        shell.capture_event();
+                        shell.request_redraw();
+                        return;
+                    }
+                    Some('s' | 'f' | 'h' | 'g' | '=' | '+' | '-') => return,
+                    // Ctrl+. membuka menu code action aplikasi.
+                    Some('.') => {
+                        shell.publish(CodeEditorEvent::CodeActionRequested);
+                        shell.capture_event();
+                        shell.request_redraw();
+                        return;
+                    }
+                    _ => {}
                 }
-                Some('k') if shift => {
-                    self.delete_current_line(internal, shell);
-                    return;
-                }
-                Some('s' | 'f' | 'h') => return,
-                // Ctrl+. membuka menu code action aplikasi.
-                Some('.') => {
+                if matches!(key.as_ref(), Key::Character(text) if text == ".") {
                     shell.publish(CodeEditorEvent::CodeActionRequested);
                     shell.capture_event();
                     shell.request_redraw();
                     return;
                 }
-                _ => {}
+                if matches!(key.as_ref(), Key::Named(key::Named::Space)) {
+                    return;
+                }
             }
-            if matches!(key.as_ref(), Key::Character(text) if text == ".") {
-                shell.publish(CodeEditorEvent::CodeActionRequested);
-                shell.capture_event();
-                shell.request_redraw();
-                return;
-            }
-            if matches!(key.as_ref(), Key::Named(key::Named::Space)) {
-                return;
-            }
-            if let Some(action) =
-                to_key_event(key, modifiers, latin).and_then(|event| self.keymap.resolve(event))
-            {
-                publish_action(shell, action);
-            } else if matches!(key.as_ref(), Key::Named(key::Named::Home | key::Named::End)) {
-                publish_action(
-                    shell,
-                    if matches!(key.as_ref(), Key::Named(key::Named::Home)) {
-                        Action::MoveDocumentStart { extend: shift }
-                    } else {
-                        Action::MoveDocumentEnd { extend: shift }
-                    },
-                );
-            }
-            return;
         }
 
-        match key.as_ref() {
-            Key::Named(key::Named::PageUp) => {
-                for _ in 0..12 {
-                    shell.publish(CodeEditorEvent::Action(Action::MoveUp { extend: shift }));
-                }
-                shell.capture_event();
-                shell.request_redraw();
+        // Keymap adalah sumber kebenaran binding: tombol bernama,
+        // ber-modifier, dan karakter terikat dijalankan dari sana,
+        // bukan dari cabang terkunci di widget.
+        if let Some(event) = key_event {
+            if let Some(action) = self.keymap.binding_for(event).cloned() {
+                self.publish_keymap_action(internal, bounds, action, shell);
                 return;
             }
-            Key::Named(key::Named::PageDown) => {
-                for _ in 0..12 {
-                    shell.publish(CodeEditorEvent::Action(Action::MoveDown { extend: shift }));
-                }
-                shell.capture_event();
-                shell.request_redraw();
-                return;
-            }
-            Key::Named(key::Named::Home) => {
-                self.smart_home(internal, bounds, shift, shell);
-                return;
-            }
-            Key::Named(key::Named::Tab) => {
-                self.indent_or_outdent(internal, shift, shell);
-                return;
-            }
-            Key::Named(key::Named::Escape) => {
-                if self.state.cursor_count() > 1 {
-                    publish_action(shell, Action::RemoveSecondaryCursors);
-                } else {
-                    // Lepas fokus, tetapi jangan tangkap: aplikasi
-                    // tetap menerima Escape untuk menutup
-                    // modal/pencarian/popup-nya.
-                    internal.focused = false;
-                    internal.preedit = None;
-                    shell.request_redraw();
-                }
-                return;
-            }
-            Key::Named(
-                key::Named::ArrowLeft
-                | key::Named::ArrowRight
-                | key::Named::ArrowUp
-                | key::Named::ArrowDown
-                | key::Named::End
-                | key::Named::Backspace
-                | key::Named::Delete
-                | key::Named::Enter,
-            ) => {
-                let extendable = matches!(
-                    key.as_ref(),
-                    Key::Named(
-                        key::Named::ArrowLeft
-                            | key::Named::ArrowRight
-                            | key::Named::ArrowUp
-                            | key::Named::ArrowDown
-                            | key::Named::End
-                    )
-                );
-                let plain_modifiers = if shift && extendable {
-                    IcedModifiers::SHIFT
-                } else {
-                    IcedModifiers::empty()
-                };
-                if let Some(action) = to_key_event(key, modifiers, None)
-                    .and_then(|event| self.keymap.resolve(event))
-                    .or_else(|| {
-                        to_key_event(key, plain_modifiers, None)
-                            .and_then(|event| self.keymap.resolve(event))
-                    })
-                {
-                    publish_action(shell, action);
-                    // Menghapus/menambah baris selagi popup bantuan
-                    // tampil mengubah parameter aktif; aplikasi
-                    // meminta ulang dan menutup popup bila kursor
-                    // keluar panggilan.
-                    if self.signature_popup_open()
-                        && matches!(
-                            key.as_ref(),
-                            Key::Named(
-                                key::Named::Backspace | key::Named::Delete | key::Named::Enter
-                            )
-                        )
-                    {
-                        shell.publish(CodeEditorEvent::SignatureHelpRetrigger);
-                    }
-                }
-                return;
-            }
-            _ => {}
         }
 
         if let Some(text) =
             text.filter(|text| !text.is_empty() && text.chars().all(|ch| !ch.is_control()))
         {
-            let mut chars = text.chars();
-            match (chars.next(), chars.next()) {
-                (Some(ch), None) => publish_action(shell, Action::InsertChar(ch)),
-                _ => publish_action(shell, Action::Insert(text.to_owned())),
+            // AltGr pada banyak tata letak = Ctrl+Alt dan
+            // menghasilkan karakter tercetak (mis. @); jangan
+            // telan karakter itu. Teks tercetak biasa juga masuk
+            // lewat sini agar komposisi/dead-key utuh.
+            if !command || modifiers.alt() {
+                let mut chars = text.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(ch), None) => publish_action(shell, Action::InsertChar(ch)),
+                    _ => publish_action(shell, Action::Insert(text.to_owned())),
+                }
+                // Karakter pemicu membuka/memajukan bantuan tanda
+                // tangan, kurung tutup selagi popup tampil memicu
+                // ulang: diterbitkan sesudah sisipannya.
+                self.publish_signature_trigger(shell, text);
+                return;
             }
-            self.publish_signature_trigger(shell, text);
-            return;
         }
-        if let Some(action) =
-            to_key_event(key, modifiers, None).and_then(|event| self.keymap.resolve(event))
-        {
-            publish_action(shell, action);
+        if let Some(action) = key_event.and_then(|event| self.keymap.resolve(event)) {
+            self.publish_keymap_action(internal, bounds, action, shell);
         }
     }
 
@@ -3282,7 +4013,7 @@ impl CodeEditor<'_> {
             let text = format!("{}\n", doc.line_text(line));
             clipboard.write(clipboard::Kind::Standard, text);
             if cut {
-                self.delete_current_line(internal, shell);
+                publish_action(shell, Action::DeleteLine);
                 return;
             }
         } else {
@@ -3305,166 +4036,13 @@ impl CodeEditor<'_> {
         shell.capture_event();
         shell.request_redraw();
     }
-
-    fn smart_home(
-        &self,
-        internal: &Internal,
-        bounds: Rectangle,
-        extend: bool,
-        shell: &mut Shell<'_, CodeEditorEvent>,
-    ) {
-        let doc = self.document(internal.cache.as_ref());
-        let selection = self.state.selection();
-        // Dengan soft-wrap, Home pertama berhenti di awal baris
-        // visual; Home berikutnya memakai smart-home baris buffer.
-        if self.wrap_enabled() {
-            let metrics = self.metrics();
-            let map = self.visual_map(&doc, internal, bounds, &metrics);
-            if let Some(visual) = map
-                .row_for_offset(selection.head)
-                .and_then(|row| map.row(row))
-            {
-                if visual.is_continuation() && selection.head != visual.range.start {
-                    let next = if extend {
-                        selection.extend_to(visual.range.start)
-                    } else {
-                        Selection::cursor(visual.range.start)
-                    };
-                    shell.publish(CodeEditorEvent::SetSelection(next));
-                    shell.capture_event();
-                    shell.request_redraw();
-                    return;
-                }
-            }
-        }
-        let line = doc.line_of(selection.head.min(doc.text.len()));
-        let range = doc.line_range(line);
-        let line_text = doc.line_text(line);
-        let indent_bytes = line_text.len() - line_text.trim_start().len();
-        let first_non_ws = range.start + indent_bytes;
-        let target = if selection.head == first_non_ws || indent_bytes == line_text.len() {
-            range.start
-        } else {
-            first_non_ws
-        };
-        let next = if extend {
-            selection.extend_to(target)
-        } else {
-            Selection::cursor(target)
-        };
-        shell.publish(CodeEditorEvent::SetSelection(next));
-        shell.capture_event();
-        shell.request_redraw();
-    }
-
-    fn indent_or_outdent(
-        &self,
-        internal: &Internal,
-        outdent: bool,
-        shell: &mut Shell<'_, CodeEditorEvent>,
-    ) {
-        let selection = self.state.selection();
-        if !outdent && selection.is_empty() {
-            publish_action(shell, Action::Insert("    ".to_owned()));
-            return;
-        }
-        let doc = self.document(internal.cache.as_ref());
-        let range = selection.range();
-        let start_line = doc.line_of(range.start.min(doc.text.len()));
-        let mut end_line = doc.line_of(range.end.min(doc.text.len()));
-        if range.end > range.start
-            && end_line > start_line
-            && range.end == doc.line_range(end_line).start
-        {
-            end_line -= 1;
-        }
-        let mut updated = Vec::new();
-        let mut deltas: Vec<(usize, isize)> = Vec::new();
-        for line in start_line..=end_line {
-            let text = doc.line_text(line);
-            let line_start = doc.line_range(line).start;
-            if outdent {
-                // Satu tab sama dengan satu tingkat indentasi.
-                let remove = if text.starts_with('\t') {
-                    1
-                } else {
-                    text.chars().take(4).take_while(|&ch| ch == ' ').count()
-                };
-                deltas.push((line_start, -(remove as isize)));
-                updated.push(text[remove..].to_owned());
-            } else {
-                deltas.push((line_start, 4));
-                updated.push(format!("    {text}"));
-            }
-        }
-        let start = doc.line_range(start_line).start;
-        let end = doc.line_range(end_line).end;
-        shell.publish(CodeEditorEvent::SetSelection(Selection::new(start, end)));
-        publish_action(shell, Action::Insert(updated.join("\n")));
-        // Petakan pilihan lama ke teks baru agar indent/outdent tidak
-        // membuang pilihan dan kolom kursor pengguna.
-        let map_offset = |offset: usize| {
-            let mut shift_before = 0isize;
-            for (line_start, delta) in &deltas {
-                if offset <= *line_start {
-                    break;
-                }
-                let next_start = deltas
-                    .iter()
-                    .find(|(start, _)| start > line_start)
-                    .map(|(start, _)| *start);
-                if next_start.is_none_or(|next| offset < next) {
-                    // Di baris ini: geser penuh, tetapi jangan
-                    // melewati awal baris baru saat outdent.
-                    let mapped = (offset as isize + shift_before + delta)
-                        .max(*line_start as isize + shift_before);
-                    return mapped.max(0) as usize;
-                }
-                shift_before += delta;
-            }
-            (offset as isize + shift_before).max(0) as usize
-        };
-        shell.publish(CodeEditorEvent::SetSelection(Selection::new(
-            map_offset(selection.anchor),
-            map_offset(selection.head),
-        )));
-    }
-
-    fn duplicate_current_line(&self, internal: &Internal, shell: &mut Shell<'_, CodeEditorEvent>) {
-        let doc = self.document(internal.cache.as_ref());
-        let line = doc.line_of(self.state.selection().head.min(doc.text.len()));
-        let range = doc.line_range(line);
-        let text = doc.line_text(line).to_owned();
-        shell.publish(CodeEditorEvent::SetSelection(Selection::cursor(range.end)));
-        publish_action(shell, Action::Insert(format!("\n{text}")));
-    }
-
-    fn delete_current_line(&self, internal: &Internal, shell: &mut Shell<'_, CodeEditorEvent>) {
-        let doc = self.document(internal.cache.as_ref());
-        let line = doc.line_of(self.state.selection().head.min(doc.text.len()));
-        let range = doc.line_range(line);
-        let len = doc.text.len();
-        let delete_range = if line + 1 < doc.line_count() {
-            range.start..(range.end + 1).min(len)
-        } else if line > 0 {
-            range.start.saturating_sub(1)..range.end
-        } else {
-            range
-        };
-        shell.publish(CodeEditorEvent::SetSelection(Selection::new(
-            delete_range.start,
-            delete_range.end,
-        )));
-        publish_action(shell, Action::DeleteBackward);
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        char_cells, hints_on_line, visual_column, visual_column_with_hints, EditorInlayHint,
-    };
-    use crate::wrap::{byte_at_visual, VisualLineMap};
+    use super::*;
+    use crate::wrap::byte_at_visual;
+    use crate::{Action, EditorState, Language};
 
     #[test]
     fn sel_karakter_lebar_dan_biasa() {
@@ -3530,5 +4108,651 @@ mod tests {
         let unicode_line = "let \u{1f980} = 1;";
         let mid_char = vec![EditorInlayHint::new(5, ": u32")];
         assert!(hints_on_line(&mid_char, &(0..unicode_line.len()), unicode_line).is_empty());
+    }
+
+    #[test]
+    fn batas_scroll_maksimum_teks_panjang() {
+        // 5000 baris: roda turun terus mencapai baris terakhir
+        // sebagai baris pertama, tidak pernah melewatinya, dan
+        // roda naik kembali ke nol.
+        assert_eq!(max_scroll_line(5000), 4999);
+        assert_eq!(max_scroll_line(1), 0);
+        assert_eq!(max_scroll_line(0), 0);
+        let mut scroll = 0usize;
+        for _ in 0..3000 {
+            scroll = apply_scroll_delta(scroll, 3.0, 5000);
+        }
+        assert_eq!(scroll, 4999);
+        assert_eq!(apply_scroll_delta(scroll, 300.0, 5000), 4999);
+        for _ in 0..3000 {
+            scroll = apply_scroll_delta(scroll, -3.0, 5000);
+        }
+        assert_eq!(scroll, 0);
+        // Tujuan roda mentok di tepi: None berarti event tidak
+        // ditangkap dan halaman induk boleh menggulir.
+        assert_eq!(wheel_scroll_target(4999, 3, 5000), None);
+        assert_eq!(wheel_scroll_target(0, -3, 5000), None);
+        assert_eq!(wheel_scroll_target(4998, 3, 5000), Some(4999));
+        assert_eq!(wheel_scroll_target(2, -3, 5000), Some(0));
+    }
+
+    #[test]
+    fn ensure_visible_ke_baris_terakhir() {
+        // Kursor di baris terakhir 5000 baris selalu masuk
+        // viewport, dari posisi gulir mana pun.
+        for scroll in [0, 100, 4969, 4999] {
+            let next = ensure_visible_scroll(scroll, 4999, 31);
+            assert!(
+                next <= 4999 && 4999 < next + 31,
+                "scroll {scroll} -> {next}"
+            );
+        }
+        assert_eq!(ensure_visible_scroll(0, 4999, 31), 4969);
+        assert_eq!(ensure_visible_scroll_row(0, 99, 31), 69);
+    }
+
+    #[test]
+    fn enter_dan_tempel_di_akhir_menggeser_tampilan_mengikuti() {
+        // Simulasi layout widget: kapasitas viewport kecil
+        // (jendela minimum), aplikasi tidak menjaga kursor sama
+        // sekali (scroll_line tetap 0). Pelacak internal harus
+        // tetap membuat tampilan turun mengikuti Enter/tempel.
+        let capacity = 20;
+        let mut state = EditorState::with_text(&"baris\n".repeat(4999), Language::PlainText);
+        assert_eq!(state.buffer().line_count(), 5000);
+        let mut tracker = ScrollTracker::default();
+        tracker.sync_host((None, 0));
+        tracker.reveal_cursor(0, Some(0), capacity, 0, 5000);
+        assert_eq!(tracker.effective_start(0, 5000), 0);
+
+        // Ctrl+End: kursor melompat ke baris terakhir.
+        state.apply(Action::MoveDocumentEnd { extend: false });
+        let head = state.selection().head;
+        let row = state.cursor_position().line;
+        tracker.reveal_cursor(head, Some(row), capacity, 0, 5000);
+        let start = tracker.effective_start(0, 5000);
+        assert_eq!(start, 4999 + 1 - capacity);
+        assert!(row >= start && row < start + capacity);
+
+        // Enter di akhir menambah baris; tampilan turun satu lagi.
+        state.apply(Action::Insert("\n".to_owned()));
+        assert_eq!(state.buffer().line_count(), 5001);
+        let head = state.selection().head;
+        let row = state.cursor_position().line;
+        tracker.reveal_cursor(head, Some(row), capacity, 0, 5001);
+        let start = tracker.effective_start(0, 5001);
+        assert_eq!(row, 5000);
+        assert!(row >= start && row < start + capacity);
+
+        // Tempel teks panjang di akhir juga diikuti.
+        state.apply(Action::Insert("tempel\n".repeat(500)));
+        let total = state.buffer().line_count();
+        let head = state.selection().head;
+        let row = state.cursor_position().line;
+        tracker.reveal_cursor(head, Some(row), capacity, 0, total);
+        let start = tracker.effective_start(0, total);
+        assert!(
+            row >= start && row < start + capacity,
+            "baris {row} dari {start}"
+        );
+    }
+
+    #[test]
+    fn gulir_roda_menjauhi_kursor_tidak_dibatalkan() {
+        // Kursor tidak berpindah: roda ke tengah dokumen bertahan
+        // melewati layout berikutnya, tidak disnap balik ke kursor.
+        let mut tracker = ScrollTracker::default();
+        tracker.sync_host((None, 0));
+        tracker.reveal_cursor(0, Some(0), 20, 0, 5000);
+        tracker.set_override(2500, (None, 2500));
+        tracker.sync_host((None, 2500));
+        tracker.reveal_cursor(0, Some(0), 20, 2500, 5000);
+        assert_eq!(tracker.effective_start(2500, 5000), 2500);
+        // Tetapi mengetik (kursor berpindah) di luar viewport
+        // membawa tampilan kembali ke kursor.
+        tracker.reveal_cursor(5, Some(0), 20, 2500, 5000);
+        assert_eq!(tracker.effective_start(2500, 5000), 0);
+    }
+
+    #[test]
+    fn pelacak_menang_atas_host_yang_mengabaikan_dan_kalah_dari_lompatan_luar() {
+        let mut tracker = ScrollTracker::default();
+        tracker.sync_host((None, 0));
+        // Widget menggulir ke baris visual 99, aplikasi menjepit
+        // delta-nya ke baris buffer 0 (tidak berubah): override
+        // tetap berlaku.
+        tracker.set_override(99, (None, 0));
+        tracker.sync_host((None, 0));
+        assert_eq!(tracker.effective_start(0, 100), 99);
+        // Aplikasi melompat sendiri (hasil cari): nilai luar itu
+        // menang dan override dibuang.
+        tracker.sync_host((None, 40));
+        assert_eq!(tracker.effective_start(40, 5000), 40);
+    }
+
+    #[test]
+    fn baris_sangat_panjang_dengan_soft_wrap_bisa_turun_sampai_akhir() {
+        // Satu baris buffer 5000 karakter terputus menjadi 100
+        // baris visual. Jalur lama (scroll_line dijepit ke
+        // line_count-1 = 0) tidak pernah bisa turun; pelacak
+        // baris visual bisa, sampai baris visual terakhir.
+        let text = "x".repeat(5000);
+        let map = VisualLineMap::build(&text, Some(50), |_| false);
+        assert_eq!(map.row_count(), 100);
+        let mut start = 0usize;
+        for _ in 0..100 {
+            if let Some(target) = wheel_scroll_target(start, 3, map.row_count()) {
+                start = target;
+            }
+        }
+        assert_eq!(start, 99);
+        // Kursor di akhir baris: baris visual 99, ensure per baris
+        // visual menggeser tampilan ke sana.
+        let cursor_row = map.row_for_offset(text.len()).unwrap();
+        assert_eq!(cursor_row, 99);
+        assert_eq!(ensure_visible_scroll_row(0, cursor_row, 20), 80);
+        // Bilah gulir memakai satuan yang sama: seret ke dasar
+        // mencapai baris visual terakhir.
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(520.0, 600.0));
+        assert_eq!(scrollbar_target(bounds, map.row_count(), 600.0), 99);
+        assert_eq!(scrollbar_target(bounds, map.row_count(), 0.0), 0);
+    }
+
+    #[test]
+    fn baris_sangat_panjang_tanpa_wrap_gulir_mendatar() {
+        // Tanpa wrap satu baris adalah satu baris visual; yang
+        // bergerak adalah geser mendatar, dijepit ke kolom akhir
+        // baris dan mentok di kedua tepi.
+        let text = "y".repeat(5000);
+        let map = VisualLineMap::build(&text, None, |_| false);
+        assert_eq!(map.row_count(), 1);
+        let max_column = map.row(0).unwrap().end_column;
+        assert_eq!(max_column, 5000);
+        assert_eq!(horizontal_scroll_target(0, 12, max_column), Some(12));
+        assert_eq!(horizontal_scroll_target(4995, 12, max_column), Some(5000));
+        assert_eq!(horizontal_scroll_target(5000, 12, max_column), None);
+        assert_eq!(horizontal_scroll_target(0, -12, max_column), None);
+        assert_eq!(horizontal_scroll_target(12, -12, max_column), Some(0));
+    }
+
+    #[test]
+    fn thumb_bilah_gulir_mencerminkan_posisi_dan_ukuran_tetap() {
+        // Ukuran thumb sebanding kapasitas/total dan tidak
+        // menyusut saat mendekati dasar; posisinya mencapai dasar
+        // trek tepat di baris terakhir, kebalikan scrollbar_target.
+        let (offset_top, height_top) = scrollbar_thumb(600.0, 31, 100, 0, 28.0);
+        let (offset_bottom, height_bottom) = scrollbar_thumb(600.0, 31, 100, 99, 28.0);
+        assert_eq!(height_top, height_bottom);
+        assert!((height_top - 186.0).abs() < 0.01);
+        assert_eq!(offset_top, 0.0);
+        assert!((offset_bottom + height_bottom - 600.0).abs() < 0.01);
+        let (offset_mid, _) = scrollbar_thumb(600.0, 31, 100, 50, 28.0);
+        assert!(offset_mid > offset_top && offset_mid < offset_bottom);
+        // Dokumen yang muat seluruhnya: thumb memenuhi trek.
+        let (offset, height) = scrollbar_thumb(600.0, 31, 10, 0, 28.0);
+        assert_eq!((offset, height), (0.0, 600.0));
+    }
+
+    #[test]
+    fn page_rows_satu_halaman_viewport() {
+        assert_eq!(page_rows(37), 36);
+        assert_eq!(page_rows(20), 19);
+        assert_eq!(page_rows(1), 1);
+        assert_eq!(page_rows(0), 1);
+    }
+
+    #[test]
+    fn batas_kata_identifier_dan_unicode() {
+        let text = "let nyawit_editor2 = cafe\u{301} + \u{65e5}\u{672c}\u{8a9e}2;";
+        // Identifier huruf/angka/underscore utuh dari tengah,
+        // awal, dan akhir kata.
+        let start = text.find("nyawit").unwrap();
+        for offset in [start, start + 3, start + "nyawit_editor2".len()] {
+            let (s, e) = word_range_at(text, offset);
+            assert_eq!(&text[s..e], "nyawit_editor2", "offset {offset}");
+        }
+        // Tanda gabung tidak membelah kata.
+        let cafe = text.find("cafe").unwrap();
+        let (s, e) = word_range_clicked(text, cafe + 2, cafe + 2);
+        assert_eq!(&text[s..e], "cafe\u{301}");
+        // Identifier Unicode (CJK + angka) utuh.
+        let cjk = text.find('\u{65e5}').unwrap();
+        let (s, e) = word_range_clicked(text, cjk, cjk);
+        assert_eq!(&text[s..e], "\u{65e5}\u{672c}\u{8a9e}2");
+        // Awal dan akhir dokumen/baris.
+        let (s, e) = word_range_at("kata", 0);
+        assert_eq!(&"kata"[s..e], "kata");
+        let (s, e) = word_range_at("kata", 4);
+        assert_eq!(&"kata"[s..e], "kata");
+        let text = "satu\ndua";
+        let (s, e) = word_range_at(text, 5);
+        assert_eq!(&text[s..e], "dua");
+    }
+
+    #[test]
+    fn batas_kata_angka_desimal() {
+        let text = "harga 3.14 dan 1.2.3 serta 1.5e-3 selesai.";
+        for (needle, expected) in [
+            ("3", "3.14"),
+            (".14", "3.14"),
+            ("14", "3.14"),
+            ("1.2.3", "1.2.3"),
+            ("1.5e-3", "1.5e-3"),
+            ("-3", "1.5e-3"),
+        ] {
+            let at = text.find(needle).unwrap();
+            let (s, e) = word_range_clicked(text, at, at);
+            assert_eq!(&text[s..e], expected, "klik {needle}");
+        }
+        // Titik akhir kalimat bukan bagian kata sebelumnya.
+        let selesai = text.find("selesai").unwrap();
+        let (s, e) = word_range_clicked(text, selesai + 2, selesai + 2);
+        assert_eq!(&text[s..e], "selesai");
+        let dot = text.rfind('.').unwrap();
+        let (s, e) = word_range_clicked(text, dot, dot);
+        assert_eq!(&text[s..e], ".");
+    }
+
+    #[test]
+    fn batas_kata_tanda_baca_dan_spasi() {
+        let text = "a+b -> c::d();  e";
+        // Tanda baca yang diklik yang dipilih, bukan kata tetangga.
+        let plus = text.find('+').unwrap();
+        let (s, e) = word_range_clicked(text, plus, plus);
+        assert_eq!(&text[s..e], "+");
+        // Rangkaian tanda baca sejenis utuh.
+        let arrow = text.find("->").unwrap();
+        let (s, e) = word_range_clicked(text, arrow, arrow);
+        assert_eq!(&text[s..e], "->");
+        let colon = text.find("::").unwrap();
+        let (s, e) = word_range_clicked(text, colon + 1, colon + 1);
+        assert_eq!(&text[s..e], "::");
+        // Bracket satu karakter, tidak ikut memilih tetangganya.
+        let paren = text.find('(').unwrap();
+        let (s, e) = word_range_clicked(text, paren, paren);
+        assert_eq!(&text[s..e], "(");
+        let semi = text.find(';').unwrap();
+        let (s, e) = word_range_clicked(text, semi, semi);
+        assert_eq!(&text[s..e], ";");
+        // Spasi memilih rangkaian spasi itu saja secara konsisten.
+        let spaces = text.find("  ").unwrap();
+        let (s, e) = word_range_clicked(text, spaces, spaces);
+        assert_eq!(&text[s..e], "  ");
+        // Kutip kosong dipilih berpasangan.
+        let text = "let s = \"\";";
+        let quote = text.find("\"\"").unwrap();
+        let (s, e) = word_range_clicked(text, quote, quote);
+        assert_eq!(&text[s..e], "\"\"");
+    }
+
+    #[test]
+    fn hitungan_klik_ganda_triple_dan_tunggal_lagi() {
+        use std::time::Duration;
+        let t0 = Instant::now();
+        let point = Point::new(100.0, 50.0);
+        assert_eq!(next_click_count(None, t0, point), 1);
+        let last = Some((t0, point, 1));
+        assert_eq!(
+            next_click_count(last, t0 + Duration::from_millis(200), point),
+            2
+        );
+        let last = Some((t0, point, 2));
+        assert_eq!(
+            next_click_count(last, t0 + Duration::from_millis(200), point),
+            3
+        );
+        // Klik keempat mulai lagi dari kursor biasa.
+        let last = Some((t0, point, 3));
+        assert_eq!(
+            next_click_count(last, t0 + Duration::from_millis(200), point),
+            1
+        );
+        // Sesudah jeda atau berpindah tempat: klik tunggal.
+        let last = Some((t0, point, 2));
+        assert_eq!(
+            next_click_count(last, t0 + Duration::from_millis(500), point),
+            1
+        );
+        assert_eq!(
+            next_click_count(
+                last,
+                t0 + Duration::from_millis(100),
+                Point::new(200.0, 50.0)
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn seleksi_klik_ganda_bisa_disalin_dan_diganti_ketik() {
+        let mut state = EditorState::with_text("halo dunia sawit", Language::PlainText);
+        let text = state.text();
+        let at = text.find("dunia").unwrap() + 2;
+        let (start, end) = word_range_clicked(&text, at, at);
+        state.set_selection(Selection::new(start, end));
+        // Inilah teks yang disalin Ctrl+C untuk seleksi tak kosong.
+        assert_eq!(state.selected_text(), "dunia");
+        // Mengetik mengganti kata terseleksi utuh.
+        state.apply(Action::InsertChar('x'));
+        assert_eq!(state.text(), "halo x sawit");
+    }
+
+    #[test]
+    fn klik_triple_memilih_baris_utuh() {
+        let state = EditorState::with_text("satu\ndua tiga\nempat", Language::PlainText);
+        let editor = CodeEditor::new(&state);
+        let doc = editor.document(None);
+        let offset = doc.text.find("tiga").unwrap();
+        let (start, end) = line_selection_bounds(&doc, offset);
+        assert_eq!(&doc.text[start..end], "dua tiga\n");
+    }
+
+    #[test]
+    fn klik_ganda_pada_teks_panjang_tergulir() {
+        // 5000 baris tergulir ke baris 4000: klik ganda pada kata
+        // di baris layar kelima memilih kata di baris 4005.
+        let text: String = (0..5000).map(|i| format!("baris{i} kata{i}\n")).collect();
+        let state = EditorState::with_text(&text, Language::PlainText);
+        let editor = CodeEditor::new(&state).scroll_line(4000);
+        let internal = Internal::default();
+        let doc = editor.document(None);
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(520.0, 600.0));
+        let metrics = editor.metrics();
+        // "baris4005 kata4005": kata mulai kolom 10.
+        let point = Point::new(
+            metrics.text_x + 10.5 * metrics.char_width,
+            metrics.pad_top + 5.0 * metrics.line_height + metrics.line_height / 2.0,
+        );
+        let glyph = editor.glyph_offset_at(&doc, &internal, bounds, point);
+        let (start, end) = word_range_clicked(&doc.text, glyph, glyph);
+        assert_eq!(&doc.text[start..end], "kata4005");
+    }
+
+    #[test]
+    fn klik_ganda_dengan_soft_wrap() {
+        // Kata di tengah satu baris sangat panjang yang terputus
+        // soft-wrap: pemetaan glyph mengikuti baris visual yang
+        // digambar, kata utuh terpilih.
+        let text = format!("{} kata {} kata2", "x".repeat(300), "y".repeat(300));
+        let state = EditorState::with_text(&text, Language::PlainText);
+        let map = VisualLineMap::build(&text, Some(50), |_| false);
+        let kata = text.find("kata").unwrap();
+        let (row, column) = map.display_position(&text, kata).unwrap();
+        assert!(row > 0, "kata harus di baris lanjutan, baris {row}");
+        let editor = CodeEditor::new(&state)
+            .soft_wrap(SoftWrap::PreferredLineLength(50))
+            .scroll_row(row);
+        let internal = Internal::default();
+        let doc = editor.document(None);
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(520.0, 600.0));
+        let metrics = editor.metrics();
+        let point = Point::new(
+            metrics.text_x + (column as f32 + 0.5) * metrics.char_width,
+            metrics.pad_top + metrics.line_height / 2.0,
+        );
+        let glyph = editor.glyph_offset_at(&doc, &internal, bounds, point);
+        let (start, end) = word_range_clicked(&doc.text, glyph, glyph);
+        assert_eq!(&doc.text[start..end], "kata");
+    }
+
+    /// Menekan satu tombol lewat `handle_key` sungguhan dan
+    /// mengumpulkan event yang diterbitkan widget.
+    fn tekan(
+        editor: &CodeEditor<'_>,
+        internal: &mut Internal,
+        key: Key,
+        modifiers: IcedModifiers,
+        text: Option<&str>,
+    ) -> Vec<CodeEditorEvent> {
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(520.0, 600.0));
+        let mut messages = Vec::new();
+        let mut shell = Shell::new(&mut messages);
+        let mut clipboard = clipboard::Null;
+        editor.handle_key(
+            internal,
+            bounds,
+            &key,
+            &key,
+            key::Physical::Unidentified(key::NativeCode::Unidentified),
+            modifiers,
+            text,
+            &mut clipboard,
+            &mut shell,
+        );
+        messages
+    }
+
+    fn popup_signature_terbuka() -> SignatureHelpPopup {
+        let mut popup = SignatureHelpPopup::new();
+        popup.show(
+            crate::LspSignatureHelp {
+                signatures: vec![crate::LspSignatureInformation {
+                    label: "fn tanam(jumlah: u32)".to_owned(),
+                    documentation: None,
+                    parameters: Vec::new(),
+                    active_parameter: None,
+                }],
+                active_signature: None,
+                active_parameter: None,
+            },
+            0,
+            0,
+        );
+        popup
+    }
+
+    #[test]
+    fn keymap_tidak_mematahkan_popup_lsp_dan_chord() {
+        let state = EditorState::with_text("tanam(75);", Language::PlainText);
+        let popup = popup_signature_terbuka();
+        let mut menu = CodeActionMenu::new();
+        menu.open_with(
+            vec![crate::LspCodeAction {
+                title: "Perbaiki".to_owned(),
+                ..crate::LspCodeAction::default()
+            }],
+            0,
+            0,
+        );
+        let editor = CodeEditor::new(&state)
+            .signature_help(&popup)
+            .code_action_menu(&menu);
+        let mut internal = Internal::default();
+        let plain = IcedModifiers::empty();
+        let ctrl = IcedModifiers::CTRL;
+
+        // Menu code action terbuka: panah/Enter/Escape milik menu,
+        // bukan ikatan keymap (MoveDown/Insert/RemoveSecondary).
+        assert_eq!(
+            tekan(
+                &editor,
+                &mut internal,
+                Key::Named(key::Named::ArrowDown),
+                plain,
+                None
+            ),
+            vec![CodeEditorEvent::CodeActionKey(CompletionKey::Next)]
+        );
+        assert_eq!(
+            tekan(
+                &editor,
+                &mut internal,
+                Key::Named(key::Named::Enter),
+                plain,
+                None
+            ),
+            vec![CodeEditorEvent::CodeActionKey(CompletionKey::Accept)]
+        );
+
+        // Backspace bukan tombol navigasi menu: jatuh ke keymap,
+        // dan karena popup signature tampil, retrigger menyusul
+        // sesudah action hapusnya.
+        assert_eq!(
+            tekan(
+                &editor,
+                &mut internal,
+                Key::Named(key::Named::Backspace),
+                plain,
+                None
+            ),
+            vec![
+                CodeEditorEvent::Action(Action::DeleteBackward),
+                CodeEditorEvent::SignatureHelpRetrigger,
+            ]
+        );
+
+        // Escape menutup signature (menu di sini masih terbuka di
+        // model tes, jadi Escape pertama milik menu; tanpa menu
+        // ia menutup signature tanpa melepas fokus).
+        let editor_tanpa_menu = CodeEditor::new(&state).signature_help(&popup);
+        assert_eq!(
+            tekan(
+                &editor_tanpa_menu,
+                &mut internal,
+                Key::Named(key::Named::Escape),
+                plain,
+                None
+            ),
+            vec![CodeEditorEvent::SignatureHelpDismissed]
+        );
+
+        // Mengetik pemicu menerbitkan sisipan lalu permintaan
+        // signature; Ctrl+. membuka menu code action; chord
+        // Ctrl+K Ctrl+0 tetap melipat semua.
+        assert_eq!(
+            tekan(
+                &editor_tanpa_menu,
+                &mut internal,
+                Key::Character("(".into()),
+                IcedModifiers::SHIFT,
+                Some("(")
+            ),
+            vec![
+                CodeEditorEvent::Action(Action::InsertChar('(')),
+                CodeEditorEvent::SignatureHelpRequested { trigger: '(' },
+            ]
+        );
+        assert_eq!(
+            tekan(
+                &editor_tanpa_menu,
+                &mut internal,
+                Key::Character(".".into()),
+                ctrl,
+                None
+            ),
+            vec![CodeEditorEvent::CodeActionRequested]
+        );
+        assert!(tekan(
+            &editor_tanpa_menu,
+            &mut internal,
+            Key::Character("k".into()),
+            ctrl,
+            None
+        )
+        .is_empty());
+        assert_eq!(
+            tekan(
+                &editor_tanpa_menu,
+                &mut internal,
+                Key::Character("0".into()),
+                ctrl,
+                None
+            ),
+            vec![CodeEditorEvent::Action(Action::FoldAll)]
+        );
+
+        // PageDown satu halaman viewport: kapasitas 600px pada
+        // font bawaan dikurangi satu baris tumpang tindih, bukan
+        // angka tetap 12 lama.
+        let page = tekan(
+            &editor_tanpa_menu,
+            &mut internal,
+            Key::Named(key::Named::PageDown),
+            plain,
+            None,
+        );
+        let capacity = editor_tanpa_menu.metrics().full_rows_for_height(600.0);
+        assert_eq!(
+            page,
+            vec![CodeEditorEvent::Action(Action::MovePageDown {
+                extend: false,
+                rows: page_rows(capacity),
+            })]
+        );
+        assert!(capacity > 13, "kapasitas viewport {capacity}");
+    }
+
+    #[test]
+    fn klik_ganda_dengan_inlay_hint() {
+        // "let jumlah = tanam(75);": hint tipe ": u32" (5 sel)
+        // sesudah "jumlah", hint parameter "nilai: " (7 sel)
+        // sebelum "75". Kolom tampilan: hint tipe 10..15, "(" di
+        // 23, hint parameter 24..31, "75" di 31..33.
+        let text = "let jumlah = tanam(75);";
+        let state = EditorState::with_text(text, Language::PlainText);
+        let jumlah = text.find("jumlah").unwrap();
+        let angka = text.find("75").unwrap();
+        let hints = vec![
+            EditorInlayHint::new(jumlah + "jumlah".len(), ": u32"),
+            EditorInlayHint::new(angka, "nilai: "),
+        ];
+        let editor = CodeEditor::new(&state).inlay_hints(&hints);
+        let internal = Internal::default();
+        let doc = editor.document(None);
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(520.0, 600.0));
+        let metrics = editor.metrics();
+        let point_at = |column: f32| {
+            Point::new(
+                metrics.text_x + column * metrics.char_width,
+                metrics.pad_top + metrics.line_height / 2.0,
+            )
+        };
+
+        // Klik ganda di atas hint tipe memilih identifier yang
+        // dianotasinya, bukan spasi sesudahnya.
+        let hint_offset = editor
+            .inlay_hint_offset_at(&doc, &internal, bounds, point_at(12.5))
+            .expect("klik di hint tipe");
+        let (start, end) = word_range_at(&doc.text, hint_offset);
+        assert_eq!(&doc.text[start..end], "jumlah");
+
+        // Klik ganda di atas hint parameter memilih argumennya.
+        let hint_offset = editor
+            .inlay_hint_offset_at(&doc, &internal, bounds, point_at(27.5))
+            .expect("klik di hint parameter");
+        let (start, end) = word_range_at(&doc.text, hint_offset);
+        assert_eq!(&doc.text[start..end], "75");
+
+        // Klik ganda pada glyph sesudah kedua hint tetap memetakan
+        // ke byte buffer yang benar (tidak bergeser selebar hint).
+        assert!(editor
+            .inlay_hint_offset_at(&doc, &internal, bounds, point_at(32.5))
+            .is_none());
+        let glyph = editor.glyph_offset_at(&doc, &internal, bounds, point_at(32.5));
+        let (start, end) = word_range_clicked(&doc.text, glyph, glyph);
+        assert_eq!(&doc.text[start..end], "75");
+        let glyph = editor.glyph_offset_at(&doc, &internal, bounds, point_at(5.5));
+        let (start, end) = word_range_clicked(&doc.text, glyph, glyph);
+        assert_eq!(&doc.text[start..end], "jumlah");
+    }
+
+    #[test]
+    fn pelacak_mengikuti_kursor_yang_terdorong_reflow_hint() {
+        // Kursor tidak berpindah, tetapi baris visualnya terdorong
+        // keluar viewport (inlay hint datang / wrap berubah):
+        // tampilan mengikuti. Tanpa reflow, roda menjauhi kursor
+        // tetap tidak dibatalkan.
+        let mut tracker = ScrollTracker::default();
+        tracker.sync_host((None, 0));
+        tracker.reveal_cursor(100, Some(10), 20, 0, 500);
+        assert_eq!(tracker.effective_start(0, 500), 0);
+        tracker.set_override(200, (None, 200));
+        tracker.sync_host((None, 200));
+        tracker.reveal_cursor(100, Some(10), 20, 200, 500);
+        assert_eq!(tracker.effective_start(200, 500), 200);
+        // Reflow: kursor yang sama kini di baris visual 260.
+        tracker.reveal_cursor(100, Some(260), 20, 200, 560);
+        let start = tracker.effective_start(200, 560);
+        assert!(start <= 260 && 260 < start + 20, "start {start}");
     }
 }

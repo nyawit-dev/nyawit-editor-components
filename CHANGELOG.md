@@ -45,6 +45,23 @@
   tick host (API lama `Spinner::tick` tetap ada). Reduced-motion
   lewat `Theme::with_reduced_motion(true)` atau saklar global
   mematikan animasi non-esensial.
+- **Gulir teks panjang, klik ganda, dan keymap fleksibel**: widget
+  `CodeEditor` melacak baris visual pertama di dalam dirinya, jadi
+  roda mouse, bilah gulir, minimap, dan kepala sticky mencapai baris
+  visual terakhir (termasuk baris lanjutan soft-wrap satu baris
+  buffer sangat panjang) walaupun aplikasi mengabaikan event gulir
+  atau menjepitnya per baris buffer; kursor yang berpindah keluar
+  viewport diikuti berdasarkan tinggi widget sebenarnya, roda
+  mendatar/Shift+roda menggeser baris panjang tanpa wrap, dan
+  PageUp/PageDown bergerak satu halaman viewport. Klik ganda
+  memilih kata/angka/tanda baca yang benar-benar diklik (di atas
+  inlay hint: kata yang dianotasinya), klik tiga kali memilih baris
+  utuh, seret memperluas per kata/baris. Kontrol keyboard
+  sepenuhnya dari `Keymap` yang bisa dikustomisasi aplikasi
+  (`CodeEditor::with_keymap`): ikat ulang/hapus ikatan dan urutan
+  chord (mis. Ctrl+K Ctrl+0); popup penyelesaian, menu code
+  action, dan bantuan tanda tangan tetap mengambil tombol
+  navigasinya mendahului keymap.
 - **Grid editor karakter gabungan**: tanda combining, pemilih variasi,
   ZWJ, dan kontrol kini nol sel (sebelumnya satu sel), sehingga kolom
   kursor/seleksi tidak bergeser pada teks beraksen gabungan dan emoji
