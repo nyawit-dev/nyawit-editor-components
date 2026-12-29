@@ -10,6 +10,8 @@ use iced::widget::{container, text};
 use iced::{Background, Border, Color as IcedColor, Element, Length, Shadow};
 use nyawit_editor_theme::{Color, Theme};
 
+use crate::style::{current_render_context, ComponentState, RenderStyleContext};
+
 /// Peristiwa interaksi dari komponen katalog.
 ///
 /// String pertama adalah identitas komponen (label/nama yang terlihat),
@@ -37,10 +39,37 @@ pub fn iced_color(color: Color) -> IcedColor {
     IcedColor::from_rgba8(color.r, color.g, color.b, f32::from(color.a) / 255.0)
 }
 
+/// Konteks gaya aktif saat view dibangun, untuk ditangkap closure
+/// gaya yang baru dievaluasi saat menggambar.
+pub(crate) fn render_context() -> Option<RenderStyleContext> {
+    current_render_context()
+}
+
+/// Ukuran font setelah override konteks aktif diterapkan.
+pub(crate) fn context_font_size(size: f32) -> f32 {
+    current_render_context().map_or(size, |context| context.apply_to_font_size(size))
+}
+
+/// Warna teks setelah override konteks aktif diterapkan.
+pub(crate) fn context_text_color(color: Color) -> Color {
+    current_render_context().map_or(color, |context| context.apply_to_color(color))
+}
+
+/// Warna teks satu keadaan setelah override konteks diterapkan;
+/// `context` ditangkap saat view dibangun karena closure gaya
+/// dievaluasi belakangan, di luar masa konteks terpasang.
+pub(crate) fn context_text_color_for(
+    context: Option<RenderStyleContext>,
+    color: Color,
+    state: ComponentState,
+) -> Color {
+    context.map_or(color, |context| context.apply_to_color_for(color, state))
+}
+
 /// Gaya container permukaan bertema Hutan.
 pub fn surface_style(theme: &Theme, radius: f32) -> container::Style {
     container::Style {
-        text_color: Some(iced_color(theme.foreground)),
+        text_color: Some(iced_color(context_text_color(theme.foreground))),
         background: Some(Background::Color(iced_color(theme.current_line))),
         border: Border {
             color: iced_color(theme.border),
@@ -55,7 +84,7 @@ pub fn surface_style(theme: &Theme, radius: f32) -> container::Style {
 /// Gaya container latar editor bertema Hutan.
 pub fn background_style(theme: &Theme, radius: f32) -> container::Style {
     container::Style {
-        text_color: Some(iced_color(theme.foreground)),
+        text_color: Some(iced_color(context_text_color(theme.foreground))),
         background: Some(Background::Color(iced_color(theme.background))),
         border: Border {
             color: iced_color(theme.border),
@@ -67,12 +96,16 @@ pub fn background_style(theme: &Theme, radius: f32) -> container::Style {
     }
 }
 
-/// Teks bertema dengan ukuran dan warna tertentu.
+/// Teks bertema dengan ukuran dan warna tertentu. Bila ada konteks
+/// gaya aktif ([`crate::Styled::view`]), override warna teks,
+/// ukuran font, dan alpha dari konteks menimpa nilai di sini.
 pub fn themed_text<'a>(
     content: impl Into<String>,
     size: f32,
     color: Color,
 ) -> Element<'a, ComponentEvent> {
+    let (size, color) = current_render_context()
+        .map_or((size, color), |context| context.apply_to_text(size, color));
     text(content.into())
         .size(size)
         .color(iced_color(color))
@@ -136,10 +169,17 @@ pub fn card<'a>(
     padding: f32,
 ) -> Element<'a, ComponentEvent> {
     let theme = theme.clone();
+    let context = current_render_context();
     container(content)
         .padding(padding)
         .width(Length::Fill)
-        .style(move |_| surface_style(&theme, radius))
+        .style(move |_| {
+            let mut style = surface_style(&theme, radius);
+            if let Some(context) = context {
+                style.text_color = Some(iced_color(context.apply_to_color(theme.foreground)));
+            }
+            style
+        })
         .into()
 }
 

@@ -23,8 +23,9 @@ pub mod style;
 
 pub use native::ComponentEvent;
 pub use style::{
-    ComponentColors, ComponentState, ComponentStyle, ComponentView, CornerRadius, Density, Padding,
-    ResolvedStyle, Scale, StateColors, StyleExt, StyleOverride, Styled, TransformOrigin,
+    current_render_context, with_render_context, ComponentColors, ComponentState, ComponentStyle,
+    ComponentView, CornerRadius, Density, Padding, RenderStyleContext, ResolvedStyle, Scale,
+    StateColors, StyleExt, StyleOverride, Styled, TransformOrigin,
 };
 
 /// Ukuran standar komponen interaktif.
@@ -1177,8 +1178,10 @@ use iced::{
 };
 
 use crate::native::{
-    accent_bg, faint, hover, iced_color, icon_glyph, muted, on_accent, raised, themed_text, tone_bg,
+    accent_bg, context_font_size, context_text_color, context_text_color_for, faint, hover,
+    iced_color, icon_glyph, muted, on_accent, raised, render_context, themed_text, tone_bg,
 };
+use crate::style::ComponentState;
 
 /// Gaya tombol datar bertema Hutan: latar `bg`, teks `fg`, hover/pressed
 /// dicampur sedikit warna foreground tema.
@@ -1190,15 +1193,22 @@ fn flat_button_style(
     border: Option<Color>,
 ) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
     let theme = theme.clone();
+    let context = render_context();
     move |_, status| {
         let background = match status {
             button::Status::Hovered => bg.blend(theme.foreground, 0.08),
             button::Status::Pressed => bg.blend(theme.foreground, 0.14),
             _ => bg,
         };
+        let state = match status {
+            button::Status::Hovered => ComponentState::Hover,
+            button::Status::Pressed => ComponentState::Pressed,
+            button::Status::Disabled => ComponentState::Disabled,
+            button::Status::Active => ComponentState::Enabled,
+        };
         button::Style {
             background: Some(Background::Color(iced_color(background))),
-            text_color: iced_color(fg),
+            text_color: iced_color(context_text_color_for(context, fg, state)),
             border: Border {
                 color: border.map_or(iced::Color::TRANSPARENT, iced_color),
                 width: if border.is_some() { 1.0 } else { 0.0 },
@@ -1226,15 +1236,16 @@ fn ghost_button<'a>(
     ))
 }
 
-/// Teks tebal (semibold) bertema.
+/// Teks tebal (semibold) bertema; override konteks gaya aktif
+/// menimpa ukuran dan warnanya seperti `themed_text`.
 fn bold_text<'a>(
     content: impl Into<String>,
     size: f32,
     color: Color,
 ) -> Element<'a, ComponentEvent> {
     text(content.into())
-        .size(size)
-        .color(iced_color(color))
+        .size(context_font_size(size))
+        .color(iced_color(context_text_color(color)))
         .font(iced::Font {
             weight: iced::font::Weight::Semibold,
             ..iced::Font::default()
@@ -1445,7 +1456,7 @@ impl Button {
         if self.loading {
             children.push(
                 text(format!("⟳ {}", self.label))
-                    .size(resolved.font_size)
+                    .size(context_font_size(resolved.font_size))
                     .font(iced::Font {
                         weight: iced::font::Weight::Semibold,
                         ..iced::Font::default()
@@ -1454,11 +1465,15 @@ impl Button {
             );
         } else {
             if let Some(icon) = &self.leading_icon {
-                children.push(text(icon_glyph(icon)).size(resolved.font_size + 2.0).into());
+                children.push(
+                    text(icon_glyph(icon))
+                        .size(context_font_size(resolved.font_size + 2.0))
+                        .into(),
+                );
             }
             children.push(
                 text(self.label.clone())
-                    .size(resolved.font_size)
+                    .size(context_font_size(resolved.font_size))
                     .font(iced::Font {
                         weight: iced::font::Weight::Semibold,
                         ..iced::Font::default()
@@ -1469,6 +1484,7 @@ impl Button {
 
         let me = self.clone();
         let theme = theme.clone();
+        let context = render_context();
         button(row(children).spacing(8).align_y(Alignment::Center))
             .padding([0.0, resolved.padding_x])
             .height(resolved.height)
@@ -1482,7 +1498,11 @@ impl Button {
                 let style = me.style(&theme, state);
                 button::Style {
                     background: Some(Background::Color(iced_color(style.background))),
-                    text_color: iced_color(style.foreground),
+                    text_color: iced_color(context_text_color_for(
+                        context,
+                        style.foreground,
+                        ComponentState::from(state),
+                    )),
                     border: Border {
                         color: style.border.map_or(iced::Color::TRANSPARENT, iced_color),
                         width: if style.border.is_some() { 1.0 } else { 0.0 },
@@ -1524,22 +1544,25 @@ impl IconButton {
             Size::Medium => 30.0,
             Size::Large => 34.0,
         };
-        let element: Element<'_, ComponentEvent> =
-            button(text(icon_glyph(&self.icon)).size(12.5).font(iced::Font {
-                weight: iced::font::Weight::Semibold,
-                ..iced::Font::default()
-            }))
-            .padding([0.0, 12.0])
-            .height(height)
-            .style(flat_button_style(
-                theme,
-                raised(theme),
-                fg,
-                7.0,
-                Some(theme.border),
-            ))
-            .on_press_maybe((!self.disabled).then(|| ComponentEvent::Pressed(self.icon.clone())))
-            .into();
+        let element: Element<'_, ComponentEvent> = button(
+            text(icon_glyph(&self.icon))
+                .size(context_font_size(12.5))
+                .font(iced::Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..iced::Font::default()
+                }),
+        )
+        .padding([0.0, 12.0])
+        .height(height)
+        .style(flat_button_style(
+            theme,
+            raised(theme),
+            fg,
+            7.0,
+            Some(theme.border),
+        ))
+        .on_press_maybe((!self.disabled).then(|| ComponentEvent::Pressed(self.icon.clone())))
+        .into();
         match &self.tooltip {
             Some(tip) => Tooltip::new(tip.clone()).wrap(theme, element),
             None => element,
@@ -1552,6 +1575,7 @@ impl Toggle {
     /// Nonaktif tidak memasang handler.
     pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
         let theme = theme.clone();
+        let context = render_context();
         toggler(self.on)
             .size(24)
             .on_toggle_maybe(
@@ -1581,7 +1605,11 @@ impl Toggle {
                     })),
                     foreground_border_width: 0.0,
                     foreground_border_color: iced::Color::TRANSPARENT,
-                    text_color: Some(iced_color(theme.foreground)),
+                    text_color: Some(iced_color(context_text_color_for(
+                        context,
+                        theme.foreground,
+                        ComponentState::Enabled,
+                    ))),
                     border_radius: None,
                     padding_ratio: 0.125,
                 }
@@ -1599,9 +1627,10 @@ impl Checkbox {
         let disabled = self.disabled;
         let indeterminate = self.indeterminate;
         let theme = theme.clone();
+        let context = render_context();
         let mut widget = checkbox(self.checked || self.indeterminate)
             .size(19)
-            .text_size(12.5)
+            .text_size(context_font_size(12.5))
             .spacing(9)
             .on_toggle_maybe((!disabled).then_some({
                 move |checked: bool| ComponentEvent::Toggled(identity.clone(), checked)
@@ -1628,13 +1657,21 @@ impl Checkbox {
                         width: 1.0,
                         radius: 5.0.into(),
                     },
-                    text_color: Some(iced_color(if disabled {
-                        theme.line_number
-                    } else if indeterminate {
-                        muted(&theme)
-                    } else {
-                        theme.foreground
-                    })),
+                    text_color: Some(iced_color(context_text_color_for(
+                        context,
+                        if disabled {
+                            theme.line_number
+                        } else if indeterminate {
+                            muted(&theme)
+                        } else {
+                            theme.foreground
+                        },
+                        if disabled {
+                            ComponentState::Disabled
+                        } else {
+                            ComponentState::Enabled
+                        },
+                    ))),
                 }
             });
         if self.indeterminate {
@@ -1725,7 +1762,7 @@ impl Tab {
         }
         children.push(
             ghost_button(
-                text(self.title.clone()).size(12.5),
+                text(self.title.clone()).size(context_font_size(12.5)),
                 theme,
                 theme.foreground,
                 7.0,
@@ -1736,10 +1773,15 @@ impl Tab {
         );
         if self.closable {
             children.push(
-                ghost_button(text("×").size(12.5), theme, faint(theme), 7.0)
-                    .padding([0, 2])
-                    .on_press(ComponentEvent::Dismissed(self.title.clone()))
-                    .into(),
+                ghost_button(
+                    text("×").size(context_font_size(12.5)),
+                    theme,
+                    faint(theme),
+                    7.0,
+                )
+                .padding([0, 2])
+                .on_press(ComponentEvent::Dismissed(self.title.clone()))
+                .into(),
             );
         }
         container(row(children).spacing(7).align_y(Alignment::Center))
@@ -1781,17 +1823,27 @@ impl TabBar {
                 tab_children.push(dot_el(theme.syntax.number, 6.0));
             }
             tab_children.push(
-                ghost_button(text(tab.title.clone()).size(11.5), theme, fg, 7.0)
-                    .padding(0)
-                    .on_press(ComponentEvent::Selected("TabBar".to_string(), index))
-                    .into(),
+                ghost_button(
+                    text(tab.title.clone()).size(context_font_size(11.5)),
+                    theme,
+                    fg,
+                    7.0,
+                )
+                .padding(0)
+                .on_press(ComponentEvent::Selected("TabBar".to_string(), index))
+                .into(),
             );
             if tab.closable {
                 tab_children.push(
-                    ghost_button(text("×").size(11.5), theme, faint(theme), 7.0)
-                        .padding([0, 2])
-                        .on_press(ComponentEvent::Dismissed(tab.title.clone()))
-                        .into(),
+                    ghost_button(
+                        text("×").size(context_font_size(11.5)),
+                        theme,
+                        faint(theme),
+                        7.0,
+                    )
+                    .padding([0, 2])
+                    .on_press(ComponentEvent::Dismissed(tab.title.clone()))
+                    .into(),
                 );
             }
             let theme = theme.clone();
@@ -1844,9 +1896,9 @@ impl List {
             let mut row_children: Vec<Element<'_, ComponentEvent>> = vec![
                 themed_text(if item.selected { "●" } else { "▣" }, 11.0, theme.accent),
                 text(item.label.clone())
-                    .size(12)
+                    .size(context_font_size(12.0))
                     .font(iced::Font::MONOSPACE)
-                    .color(iced_color(fg))
+                    .color(iced_color(context_text_color(fg)))
                     .into(),
             ];
             if let Some(detail) = &item.detail {
@@ -1907,9 +1959,9 @@ impl TreeNode {
                             .width((depth as f32) * 16.0)
                             .into(),
                         text(format!("{prefix}{}", node.label))
-                            .size(12)
+                            .size(context_font_size(12.0))
                             .font(iced::Font::MONOSPACE)
-                            .color(iced_color(fg))
+                            .color(iced_color(context_text_color(fg)))
                             .into(),
                     ])
                     .align_y(Alignment::Center),
@@ -2133,7 +2185,10 @@ impl Menu {
                 None => "",
             };
             let mut row_children: Vec<Element<'_, ComponentEvent>> =
-                vec![text(format!("{prefix}{}", item.label)).size(12.5).into()];
+                vec![text(format!("{prefix}{}", item.label))
+                    .size(context_font_size(12.5))
+                    .color(iced_color(context_text_color(fg)))
+                    .into()];
             row_children.push(Space::new().width(Length::Fill).into());
             row_children.push(themed_text(
                 item.shortcut.clone().unwrap_or_default(),
@@ -2214,10 +2269,14 @@ impl Modal {
             return Space::new().into();
         }
         let modal_button = |label: &str, bg: Color, fg: Color, event: ComponentEvent| {
-            button(text(label.to_owned()).size(12.5).font(iced::Font {
-                weight: iced::font::Weight::Semibold,
-                ..iced::Font::default()
-            }))
+            button(
+                text(label.to_owned())
+                    .size(context_font_size(12.5))
+                    .font(iced::Font {
+                        weight: iced::font::Weight::Semibold,
+                        ..iced::Font::default()
+                    }),
+            )
             .padding([0.0, 12.0])
             .height(30.0)
             .style(flat_button_style(theme, bg, fg, 7.0, Some(theme.border)))
@@ -2288,10 +2347,15 @@ impl Notification {
             .spacing(8)
             .width(Length::Fill)
             .into(),
-            ghost_button(text("×").size(13), theme, muted(theme), 6.0)
-                .padding([0, 4])
-                .on_press(ComponentEvent::Dismissed(self.title.clone()))
-                .into(),
+            ghost_button(
+                text("×").size(context_font_size(13.0)),
+                theme,
+                muted(theme),
+                6.0,
+            )
+            .padding([0, 4])
+            .on_press(ComponentEvent::Dismissed(self.title.clone()))
+            .into(),
         ])
         .spacing(10)
         .align_y(Alignment::Start);
@@ -2334,10 +2398,15 @@ impl Banner {
         ];
         if self.dismissible {
             children.push(
-                ghost_button(text("×").size(13), theme, muted(theme), 6.0)
-                    .padding([0, 6])
-                    .on_press(ComponentEvent::Dismissed(self.message.clone()))
-                    .into(),
+                ghost_button(
+                    text("×").size(context_font_size(13.0)),
+                    theme,
+                    muted(theme),
+                    6.0,
+                )
+                .padding([0, 6])
+                .on_press(ComponentEvent::Dismissed(self.message.clone()))
+                .into(),
             );
         }
         let theme = theme.clone();
@@ -2515,9 +2584,10 @@ impl TextField {
         let disabled = self.disabled;
         let has_error = self.error.is_some();
         let style_theme = theme.clone();
+        let context = render_context();
         let input = text_input(&self.placeholder, &self.value)
             .secure(self.secret)
-            .size(13)
+            .size(context_font_size(13.0))
             .padding([8.0, 11.0])
             .width(Length::Fill)
             .on_input_maybe((!disabled).then(|| {
@@ -2543,12 +2613,30 @@ impl TextField {
                         radius: 7.0.into(),
                     },
                     icon: iced_color(style_theme.line_number),
-                    placeholder: iced_color(style_theme.line_number),
-                    value: iced_color(if disabled {
-                        style_theme.line_number
-                    } else {
-                        style_theme.foreground
-                    }),
+                    // Placeholder ikut warna override tetapi tetap
+                    // lebih redup dari nilai yang diketik.
+                    placeholder: iced_color(
+                        context
+                            .and_then(|context| context.foreground())
+                            .map_or(style_theme.line_number, |color| {
+                                color.with_alpha((f32::from(color.a) * 0.6).round() as u8)
+                            }),
+                    ),
+                    value: iced_color(context_text_color_for(
+                        context,
+                        if disabled {
+                            style_theme.line_number
+                        } else {
+                            style_theme.foreground
+                        },
+                        if disabled {
+                            ComponentState::Disabled
+                        } else if matches!(status, text_input::Status::Focused { .. }) {
+                            ComponentState::Focused
+                        } else {
+                            ComponentState::Enabled
+                        },
+                    )),
                     selection: iced_color(style_theme.selection),
                 }
             });

@@ -36,11 +36,43 @@
 //!   radius, dan font benar-benar berubah. Diatur global lewat
 //!   `Theme::with_density`/`with_font_scale`, dan bisa dioverride
 //!   per-komponen lewat [`Styled::density`]/[`Styled::font_scale`].
+//!
+//! [`Styled::view`] menembus ke dalam komponen, bukan hanya membungkus
+//! permukaannya: sebelum komponen menggambar dirinya, override warna
+//! teks per-keadaan, ukuran font, alpha, dan density/font-scale
+//! dipasang sebagai [`RenderStyleContext`] aktif, dan helper teks
+//! katalog membaca konteks itu saat membangun element. Ukuran font
+//! override adalah ukuran dasar komponen (seperti
+//! [`ResolvedStyle::font_size`]); teks turunan yang lebih besar/kecil
+//! di dalam komponen diskalakan proporsional agar hierarkinya tetap.
+//! Scale visual diterapkan widget pembungkus yang menggambar isi
+//! dengan transformasi renderer dari pivot, tanpa mengubah layout,
+//! dan memetakan balik posisi kursor untuk interaksi.
+//!
+//! Batas yang jujur: renderer iced hanya menyediakan transformasi
+//! scale seragam, jadi `scale_xy` non-seragam dirender dengan faktor
+//! seragam rata-rata geometris kedua sumbu (lihat
+//! [`Scale::render_factor`]); nilai persisnya tetap terbaca lewat
+//! [`Styled::resolve`]. Overlay (tooltip/menu melayang) dan permukaan
+//! internal komponen tidak ikut diskalakan/diredupkan alpha, dan
+//! warna semantik di dalam komponen (mis. teks redup, aksen, error)
+//! ikut tertimpa bila warna teks override diisi — itu memang arti
+//! override per-instance. Teks yang dibangun komponen di luar helper
+//! katalog pada closure gaya yang tidak menangkap konteks juga tidak
+//! tertimpa; daftarnya menyusut seiring helper bersama dipakai.
 
+use std::cell::RefCell;
 use std::ops::{Deref, DerefMut};
 
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer::{self, Renderer as _};
+use iced::advanced::widget::{tree, Operation, Tree, Widget};
+use iced::advanced::{mouse, overlay, Clipboard, Shell};
 use iced::widget::container;
-use iced::{Background, Border, Element, Length, Shadow, Vector};
+use iced::{
+    Background, Border, Element, Event, Length, Point, Rectangle, Shadow, Size, Transformation,
+    Vector,
+};
 use nyawit_editor_theme::{Color, Theme};
 
 use crate::git_graph::GitLogGraph;
@@ -321,6 +353,38 @@ impl Scale {
         (
             self.origin.x * (layout_width - self.visual_width(layout_width)),
             self.origin.y * (layout_height - self.visual_height(layout_height)),
+        )
+    }
+
+    /// Faktor seragam yang benar-benar dipakai menggambar.
+    ///
+    /// Renderer iced hanya menyediakan transformasi scale seragam,
+    /// jadi scale X/Y yang berbeda dirender dengan rata-rata
+    /// geometrisnya (luas gambar tetap sama); nilai per-sumbu yang
+    /// persis tetap tersedia lewat [`Scale::visual_width`] dan
+    /// [`Scale::visual_height`] untuk perhitungan sendiri.
+    pub fn render_factor(self) -> f32 {
+        if self.scale_x == self.scale_y {
+            self.scale_x
+        } else {
+            (self.scale_x * self.scale_y).sqrt()
+        }
+    }
+
+    /// Transformasi renderer untuk menggambar isi `bounds` ter-scale
+    /// dari titik pivot, tanpa mengubah ukuran layout-nya.
+    pub fn transformation(self, bounds: Rectangle) -> Transformation {
+        let pivot = self.pivot(bounds);
+        Transformation::translate(pivot.x, pivot.y)
+            * Transformation::scale(self.render_factor())
+            * Transformation::translate(-pivot.x, -pivot.y)
+    }
+
+    /// Titik pivot absolut di dalam `bounds`.
+    pub fn pivot(self, bounds: Rectangle) -> Point {
+        Point::new(
+            bounds.x + self.origin.x * bounds.width,
+            bounds.y + self.origin.y * bounds.height,
         )
     }
 }
@@ -790,6 +854,225 @@ fn apply_alpha(color: Color, alpha: f32) -> Color {
     color.with_alpha(scaled)
 }
 
+/// Faktor font yang aman dipakai menggambar: bukan NaN/tak hingga,
+/// dan dijepit agar teks tidak runtuh atau meledak.
+fn sanitize_font_factor(factor: f32) -> f32 {
+    if factor.is_finite() {
+        factor.clamp(0.1, 8.0)
+    } else {
+        1.0
+    }
+}
+
+/// Konteks gaya aktif saat komponen menggambar dirinya.
+///
+/// [`Styled::view`] memasang konteks ini sebelum memanggil
+/// `view(&self, theme)` komponen, dan helper teks katalog
+/// (`themed_text`, `bold_text`, dan sejenisnya) membacanya lewat
+/// [`current_render_context`] sehingga override warna teks, ukuran
+/// font, dan alpha benar-benar menembus teks eksplisit di dalam
+/// komponen. Komponen kustom di luar katalog bisa ikut membaca
+/// konteks yang sama, atau memasangnya sendiri lewat
+/// [`with_render_context`] / [`ComponentView::view_with_style`].
+///
+/// Ukuran font diwakili faktor terhadap ukuran dasar komponen:
+/// override `font_size` menetapkan ukuran dasar baru, teks turunan
+/// diskalakan proporsional. Density/font-scale override ikut
+/// diperhitungkan sebagai rasio terhadap density tema, jadi tanpa
+/// override density perilaku lama persis dipertahankan.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RenderStyleContext {
+    foregrounds: StateColors,
+    font_size: Option<f32>,
+    font_scale_factor: f32,
+    alpha: f32,
+    scale: Scale,
+}
+
+impl Default for RenderStyleContext {
+    fn default() -> Self {
+        Self {
+            foregrounds: StateColors::default(),
+            font_size: None,
+            font_scale_factor: 1.0,
+            alpha: 1.0,
+            scale: Scale::IDENTITY,
+        }
+    }
+}
+
+impl RenderStyleContext {
+    /// Konteks kosong: tidak mengubah teks apa pun.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Turunkan konteks dari override per-instance. `base_font_size`
+    /// adalah ukuran font dasar komponen (dari
+    /// [`ComponentStyle::base_style`]); tanpa itu faktor font
+    /// dihitung terhadap 13sp, ukuran teks katalog yang umum.
+    pub fn from_override(
+        style: &StyleOverride,
+        theme: &Theme,
+        base_font_size: Option<f32>,
+    ) -> Self {
+        let density_ratio = style.density.map_or(1.0, |density| {
+            (density.density * density.font_scale)
+                / (theme.density.density * theme.density.font_scale)
+        });
+        let font_ratio = style.font_size.map_or(1.0, |font_size| {
+            let base = base_font_size.filter(|base| *base > 0.0).unwrap_or(13.0);
+            font_size / base
+        });
+        Self {
+            foregrounds: style.colors,
+            font_size: style.font_size,
+            font_scale_factor: sanitize_font_factor(font_ratio * density_ratio),
+            alpha: style.alpha.unwrap_or(1.0).clamp(0.0, 1.0),
+            scale: style.scale,
+        }
+    }
+
+    /// Warna teks keadaan enabled (setelah alpha), bila dioverride.
+    pub fn foreground(&self) -> Option<Color> {
+        self.foreground_for(ComponentState::Enabled)
+    }
+
+    /// Warna teks satu keadaan: override keadaan itu, jatuh ke
+    /// override enabled, persis seperti resolusi [`StyleOverride`].
+    pub fn foreground_for(&self, state: ComponentState) -> Option<Color> {
+        self.foregrounds
+            .for_state(state)
+            .foreground
+            .or(self.foregrounds.enabled.foreground)
+            .map(|color| apply_alpha(color, self.alpha))
+    }
+
+    /// Ukuran font dasar tujuan override, bila diisi.
+    pub fn font_size(&self) -> Option<f32> {
+        self.font_size
+    }
+
+    /// Faktor pengali semua ukuran font di dalam komponen.
+    pub fn font_scale_factor(&self) -> f32 {
+        self.font_scale_factor
+    }
+
+    /// Alpha keseluruhan konteks ini.
+    pub fn alpha(&self) -> f32 {
+        self.alpha
+    }
+
+    /// Scale visual konteks ini.
+    pub fn scale(&self) -> Scale {
+        self.scale
+    }
+
+    /// Apakah konteks ini tidak mengubah apa pun.
+    pub fn is_identity(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Terapkan konteks ke warna teks bawaan komponen: override
+    /// warna menang, selain itu warna bawaan diredupkan alpha.
+    pub fn apply_to_color(&self, color: Color) -> Color {
+        self.apply_to_color_for(color, ComponentState::Enabled)
+    }
+
+    /// Seperti [`RenderStyleContext::apply_to_color`] untuk satu
+    /// keadaan interaksi tertentu.
+    pub fn apply_to_color_for(&self, color: Color, state: ComponentState) -> Color {
+        self.foreground_for(state)
+            .unwrap_or_else(|| apply_alpha(color, self.alpha))
+    }
+
+    /// Terapkan konteks ke ukuran font bawaan komponen.
+    pub fn apply_to_font_size(&self, size: f32) -> f32 {
+        size * self.font_scale_factor
+    }
+
+    /// Terapkan konteks ke pasangan ukuran + warna teks sekaligus.
+    pub fn apply_to_text(&self, size: f32, color: Color) -> (f32, Color) {
+        (self.apply_to_font_size(size), self.apply_to_color(color))
+    }
+
+    /// Gabungkan konteks luar (`self`) dengan konteks dalam:
+    /// warna/ukuran dalam menang, faktor font dan alpha berkalian,
+    /// scale berkalian per sumbu. Dipakai `Styled` bersarang.
+    pub fn merged(self, inner: Self) -> Self {
+        let foregrounds = StateColors {
+            enabled: merge_colors(self.foregrounds.enabled, inner.foregrounds.enabled),
+            disabled: merge_colors(self.foregrounds.disabled, inner.foregrounds.disabled),
+            hover: merge_colors(self.foregrounds.hover, inner.foregrounds.hover),
+            pressed: merge_colors(self.foregrounds.pressed, inner.foregrounds.pressed),
+            selected: merge_colors(self.foregrounds.selected, inner.foregrounds.selected),
+            focused: merge_colors(self.foregrounds.focused, inner.foregrounds.focused),
+        };
+        Self {
+            foregrounds,
+            font_size: inner.font_size.or(self.font_size),
+            font_scale_factor: sanitize_font_factor(
+                self.font_scale_factor * inner.font_scale_factor,
+            ),
+            alpha: (self.alpha * inner.alpha).clamp(0.0, 1.0),
+            scale: Scale {
+                scale_x: self.scale.scale_x * inner.scale.scale_x,
+                scale_y: self.scale.scale_y * inner.scale.scale_y,
+                origin: if inner.scale.is_identity() {
+                    self.scale.origin
+                } else {
+                    inner.scale.origin
+                },
+            },
+        }
+    }
+}
+
+fn merge_colors(outer: ComponentColors, inner: ComponentColors) -> ComponentColors {
+    ComponentColors {
+        background: inner.background.or(outer.background),
+        foreground: inner.foreground.or(outer.foreground),
+        border: inner.border.or(outer.border),
+    }
+}
+
+thread_local! {
+    /// Tumpukan konteks render thread ini. Hanya dibaca/ditulis
+    /// sebentar saat view dibangun (sinkron, satu thread), tidak
+    /// pernah ditahan melewati pemanggilan komponen, jadi tidak ada
+    /// keadaan yang bocor antar frame atau antar komponen sejajar.
+    static RENDER_CONTEXTS: RefCell<Vec<RenderStyleContext>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// Konteks render yang sedang aktif di thread ini, bila ada.
+pub fn current_render_context() -> Option<RenderStyleContext> {
+    RENDER_CONTEXTS.with(|contexts| contexts.borrow().last().copied())
+}
+
+/// Jalankan `build` dengan `context` terpasang, digabung di atas
+/// konteks luar yang sedang aktif. Konteks dilepas lagi sesudahnya,
+/// termasuk bila `build` panik.
+pub fn with_render_context<T>(context: RenderStyleContext, build: impl FnOnce() -> T) -> T {
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            RENDER_CONTEXTS.with(|contexts| {
+                contexts.borrow_mut().pop();
+            });
+        }
+    }
+    RENDER_CONTEXTS.with(|contexts| {
+        let mut contexts = contexts.borrow_mut();
+        let merged = contexts
+            .last()
+            .map_or(context, |outer| outer.merged(context));
+        contexts.push(merged);
+    });
+    let _guard = Guard;
+    build()
+}
+
 /// Komponen yang punya gaya dasar dari tema untuk dioverride.
 /// Diimplementasikan seluruh katalog 68 komponen.
 pub trait ComponentStyle {
@@ -980,6 +1263,25 @@ impl<T: ComponentStyle> Styled<T> {
 pub trait ComponentView {
     /// Gambar komponen dengan tema yang diberikan.
     fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent>;
+
+    /// Ukuran font dasar komponen, acuan faktor override
+    /// `font_size`. Komponen katalog mengisinya dari
+    /// [`ComponentStyle::base_style`]; implementasi luar boleh
+    /// membiarkannya `None` (acuan 13sp dipakai).
+    fn base_font_size(&self, _theme: &Theme) -> Option<f32> {
+        None
+    }
+
+    /// Gambar komponen dengan konteks gaya terpasang, sehingga
+    /// helper teks di dalamnya membaca override warna/ukuran/alpha.
+    /// API lama [`ComponentView::view`] tetap jalan tanpa konteks.
+    fn view_with_style(
+        &self,
+        theme: &Theme,
+        context: RenderStyleContext,
+    ) -> Element<'_, ComponentEvent> {
+        with_render_context(context, || self.view(theme))
+    }
 }
 
 macro_rules! impl_component_view {
@@ -990,6 +1292,10 @@ macro_rules! impl_component_view {
                     // Metode inherent komponen; trait ini hanya
                     // menyeragamkan tanda tangannya.
                     <$type>::view(self, theme)
+                }
+
+                fn base_font_size(&self, theme: &Theme) -> Option<f32> {
+                    Some(self.base_style(theme, ComponentState::Enabled).font_size)
                 }
             }
         )*
@@ -1072,26 +1378,181 @@ impl_component_view!(
     GitLogGraph,
 );
 
+/// Pembungkus scale visual: layout, ukuran, dan pohon state persis
+/// isi di dalamnya, tetapi gambar akhir ditransformasikan dari
+/// pivot dan posisi kursor dipetakan balik agar hover/klik mengikuti
+/// gambar yang terlihat, seperti `graphicsLayer` di Compose.
+/// Overlay isi diteruskan apa adanya (tidak ikut ter-scale).
+struct Scaled<'a> {
+    content: Element<'a, ComponentEvent>,
+    scale: Scale,
+}
+
+impl Scaled<'_> {
+    /// Petakan posisi kursor dari ruang visual ke ruang layout.
+    fn map_cursor(&self, layout: Layout<'_>, cursor: mouse::Cursor) -> mouse::Cursor {
+        let factor = self.scale.render_factor();
+        if factor == 1.0 || factor == 0.0 {
+            return cursor;
+        }
+        let pivot = self.scale.pivot(layout.bounds());
+        let map = |point: Point| {
+            Point::new(
+                pivot.x + (point.x - pivot.x) / factor,
+                pivot.y + (point.y - pivot.y) / factor,
+            )
+        };
+        match cursor {
+            mouse::Cursor::Available(point) => mouse::Cursor::Available(map(point)),
+            mouse::Cursor::Levitating(point) => mouse::Cursor::Levitating(map(point)),
+            mouse::Cursor::Unavailable => mouse::Cursor::Unavailable,
+        }
+    }
+}
+
+impl Widget<ComponentEvent, iced::Theme, iced::Renderer> for Scaled<'_> {
+    fn tag(&self) -> tree::Tag {
+        self.content.as_widget().tag()
+    }
+
+    fn state(&self) -> tree::State {
+        self.content.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.content.as_widget().children()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        self.content.as_widget().diff(tree);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        // Layout tidak berubah oleh scale visual.
+        self.content.as_widget_mut().layout(tree, renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, ComponentEvent>,
+        viewport: &Rectangle,
+    ) {
+        let cursor = self.map_cursor(layout, cursor);
+        self.content.as_widget_mut().update(
+            tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        let cursor = self.map_cursor(layout, cursor);
+        self.content
+            .as_widget()
+            .mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let cursor = self.map_cursor(layout, cursor);
+        let transformation = self.scale.transformation(layout.bounds());
+        renderer.with_transformation(transformation, |renderer| {
+            self.content
+                .as_widget()
+                .draw(tree, renderer, theme, style, layout, cursor, viewport);
+        });
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, ComponentEvent, iced::Theme, iced::Renderer>> {
+        self.content
+            .as_widget_mut()
+            .overlay(tree, layout, renderer, viewport, translation)
+    }
+}
+
 impl<T: ComponentView> Styled<T> {
     /// Gambar komponen beserta override gaya per-instance ini.
     ///
     /// Override kosong merender komponen persis seperti
     /// `komponen.view(theme)` tanpa pembungkus tambahan. Override
-    /// terisi diterapkan sebagai permukaan pembungkus di sekeliling
-    /// komponen: warna latar, warna teks bawaan, border, radius
-    /// sudut, padding, lebar, tinggi, alpha, dan bayangan elevasi
-    /// benar-benar terlihat; density/font-scale override diteruskan
-    /// ke tema yang dipakai komponen menggambar dirinya.
+    /// terisi diterapkan dua lapis:
     ///
-    /// Batas yang jujur: warna teks dan ukuran font yang sudah
-    /// ditetapkan eksplisit di dalam komponen, serta scale visual,
-    /// tidak bisa ditimpa dari pembungkus generik ini; untuk itu
-    /// pakai [`Styled::resolve`] dan gambar sendiri seperti contoh
-    /// showcase, atau ubah field komponennya langsung.
+    /// 1. Ke dalam komponen, lewat [`RenderStyleContext`] yang
+    ///    terpasang saat komponen menggambar dirinya: warna teks
+    ///    per-keadaan, ukuran font (proporsional terhadap ukuran
+    ///    dasar komponen), alpha teks, dan density/font-scale
+    ///    menembus teks eksplisit di dalam komponen.
+    /// 2. Sebagai permukaan pembungkus di sekelilingnya: warna
+    ///    latar, border, radius sudut, padding, lebar, tinggi, dan
+    ///    bayangan elevasi.
+    ///
+    /// Scale visual menggambar hasil akhir ter-transformasi dari
+    /// pivot tanpa mengubah layout; kursor dipetakan balik agar
+    /// interaksi mengikuti gambar. Batasnya: scale X/Y non-seragam
+    /// dirender seragam dengan rata-rata geometris (renderer iced
+    /// tidak menyediakan transformasi non-seragam), overlay tidak
+    /// ikut ter-scale, dan permukaan internal komponen tidak
+    /// diredupkan alpha — hanya teksnya.
     pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
         if self.style.is_empty() {
             return self.component.view(theme);
         }
+        let context = RenderStyleContext::from_override(
+            &self.style,
+            theme,
+            self.component.base_font_size(theme),
+        );
         let themed;
         let theme = match self.style.density {
             Some(density) => {
@@ -1100,7 +1561,7 @@ impl<T: ComponentView> Styled<T> {
             }
             None => theme,
         };
-        let inner = self.component.view(theme);
+        let inner = self.component.view_with_style(theme, context);
         let style = &self.style;
         let colors = style.colors.enabled;
         let alpha = style.alpha.unwrap_or(1.0);
@@ -1150,7 +1611,15 @@ impl<T: ComponentView> Styled<T> {
         if let Some(height) = style.height {
             element = element.height(Length::Fixed(height));
         }
-        element.into()
+        let element: Element<'_, ComponentEvent> = element.into();
+        if style.scale.is_identity() {
+            element
+        } else {
+            Element::new(Scaled {
+                content: element,
+                scale: style.scale,
+            })
+        }
     }
 }
 
@@ -1522,6 +1991,11 @@ impl_component_style! {
             .with_padding(Padding::symmetric(12.0, 8.0))
             .with_font_size(13.0)
     };
+    AgentThread => |_this: &AgentThread, theme: &Theme, _state| {
+        ResolvedStyle::background(theme)
+            .with_padding(Padding::all(10.0))
+            .with_font_size(15.0)
+    };
     KeybindingDisplay => |_this: &KeybindingDisplay, theme: &Theme, _state| {
         ResolvedStyle::new(theme.surface_variant, theme.foreground)
             .with_shape(CornerRadius::all(4.0))
@@ -1557,6 +2031,11 @@ impl_component_style! {
     InlineDiagnostics => |_this: &InlineDiagnostics, theme: &Theme, _state| {
         ResolvedStyle::new(theme.background.with_alpha(0), theme.syntax.error)
             .with_font_size(12.0)
+    };
+    DiagnosticSummary => |_this: &DiagnosticSummary, theme: &Theme, _state| {
+        ResolvedStyle::new(theme.background.with_alpha(0), theme.foreground)
+            .with_font_size(12.0)
+            .with_height(20.0)
     };
     CompletionPopup => |_this: &CompletionPopup, theme: &Theme, _state| {
         ResolvedStyle::surface(theme)
@@ -1733,6 +2212,9 @@ impl_component_style! {
         ResolvedStyle::new(theme.surface_variant, theme.primary)
             .with_shape(CornerRadius::all(geometry::PROGRESS_TRACK / 2.0))
             .with_height(geometry::PROGRESS_TRACK)
+    };
+    GitLogGraph => |_this: &GitLogGraph, theme: &Theme, _state| {
+        ResolvedStyle::background(theme).with_font_size(12.0)
     };
 }
 
@@ -2078,6 +2560,201 @@ mod tests {
         // Komponen dari modul lain ikut ter-cover trait yang sama.
         let label = Label::new("Judul").styled().shape(6.0);
         let _label = label.view(&theme);
+    }
+
+    #[test]
+    fn konteks_override_warna_teks_dan_ukuran_font() {
+        let theme = theme();
+        let ungu = Color::rgb(0x7C, 0x3A, 0xED);
+        // Ukuran dasar Button 14sp dioverride ke 21sp: faktor 1,5.
+        let style = StyleOverride::new().foreground(ungu).font_size(21.0);
+        let context = RenderStyleContext::from_override(&style, &theme, Some(14.0));
+        assert_eq!(context.foreground(), Some(ungu));
+        assert_eq!(context.font_size(), Some(21.0));
+        assert_eq!(context.font_scale_factor(), 1.5);
+        // Teks dasar tepat mencapai ukuran override, teks turunan
+        // diskalakan proporsional, warna eksplisit tertimpa.
+        assert_eq!(context.apply_to_text(14.0, theme.foreground), (21.0, ungu));
+        assert_eq!(context.apply_to_font_size(10.0), 15.0);
+        assert_eq!(context.apply_to_color(theme.syntax.error), ungu);
+    }
+
+    #[test]
+    fn konteks_warna_per_keadaan_jatuh_ke_enabled() {
+        let theme = theme();
+        let style = StyleOverride::new()
+            .foreground(Color::rgb(1, 2, 3))
+            .hover_foreground(Color::rgb(4, 5, 6))
+            .disabled_foreground(Color::rgb(7, 8, 9));
+        let context = RenderStyleContext::from_override(&style, &theme, Some(14.0));
+        assert_eq!(context.foreground(), Some(Color::rgb(1, 2, 3)));
+        assert_eq!(
+            context.foreground_for(ComponentState::Hover),
+            Some(Color::rgb(4, 5, 6))
+        );
+        assert_eq!(
+            context.foreground_for(ComponentState::Disabled),
+            Some(Color::rgb(7, 8, 9))
+        );
+        // Keadaan tanpa override khusus memakai warna enabled.
+        assert_eq!(
+            context.foreground_for(ComponentState::Pressed),
+            Some(Color::rgb(1, 2, 3))
+        );
+    }
+
+    #[test]
+    fn konteks_alpha_dan_density_font_scale() {
+        let theme = theme();
+        // Alpha meredupkan warna bawaan maupun warna override.
+        let style = StyleOverride::new().alpha(0.5);
+        let context = RenderStyleContext::from_override(&style, &theme, Some(14.0));
+        assert_eq!(context.apply_to_color(Color::rgb(10, 20, 30)).a, 128);
+        assert_eq!(context.font_scale_factor(), 1.0);
+        // Font-scale override adalah rasio terhadap tema: 2x font
+        // tanpa mengubah ukuran dasar yang diminta.
+        let style = StyleOverride::new().font_scale(2.0);
+        let context = RenderStyleContext::from_override(&style, &theme, Some(14.0));
+        assert_eq!(context.font_scale_factor(), 2.0);
+        assert_eq!(context.apply_to_font_size(14.0), 28.0);
+        // Tema yang sudah ber-font-scale tidak dihitung dua kali.
+        let theme_besar = Theme::hutan_siang().with_font_scale(2.0);
+        let context =
+            RenderStyleContext::from_override(&StyleOverride::new(), &theme_besar, Some(14.0));
+        assert_eq!(context.font_scale_factor(), 1.0);
+        assert!(context.is_identity());
+    }
+
+    #[test]
+    fn konteks_bersarang_bergabung_dan_dilepas() {
+        let theme = theme();
+        let luar = RenderStyleContext::from_override(
+            &StyleOverride::new()
+                .foreground(Color::rgb(1, 1, 1))
+                .font_size(28.0),
+            &theme,
+            Some(14.0),
+        );
+        let dalam = RenderStyleContext::from_override(
+            &StyleOverride::new().font_size(21.0),
+            &theme,
+            Some(14.0),
+        );
+        assert_eq!(current_render_context(), None);
+        with_render_context(luar, || {
+            let aktif = current_render_context().expect("konteks luar aktif");
+            assert_eq!(aktif.font_scale_factor(), 2.0);
+            with_render_context(dalam, || {
+                let aktif = current_render_context().expect("konteks dalam aktif");
+                // Faktor berkalian, warna luar tetap berlaku.
+                assert_eq!(aktif.font_scale_factor(), 3.0);
+                assert_eq!(aktif.foreground(), Some(Color::rgb(1, 1, 1)));
+            });
+            // Sesudah konteks dalam dilepas, luar utuh lagi.
+            assert_eq!(
+                current_render_context().map(|context| context.font_scale_factor()),
+                Some(2.0)
+            );
+        });
+        assert_eq!(current_render_context(), None);
+    }
+
+    #[test]
+    fn scale_render_seragam_dan_xy_geometris() {
+        assert_eq!(Scale::uniform(1.5).render_factor(), 1.5);
+        assert_eq!(Scale::xy(2.0, 0.5).render_factor(), 1.0);
+        assert!((Scale::xy(4.0, 1.0).render_factor() - 2.0).abs() < 0.001);
+        // Transformasi dari pivot tengah: pivot tetap, sudut bergerak
+        // sejauh faktor scale dari pivot, layout tidak berubah.
+        let bounds = Rectangle::new(Point::new(10.0, 20.0), Size::new(100.0, 40.0));
+        let transformation = Scale::uniform(2.0).transformation(bounds);
+        assert_eq!(
+            Point::new(60.0, 40.0) * transformation,
+            Point::new(60.0, 40.0)
+        );
+        assert_eq!(
+            Point::new(10.0, 20.0) * transformation,
+            Point::new(-40.0, 0.0)
+        );
+        // Pivot kiri-atas menahan sudut itu di tempatnya.
+        let transformation =
+            Scale::with_origin(2.0, TransformOrigin::TOP_START).transformation(bounds);
+        assert_eq!(
+            Point::new(10.0, 20.0) * transformation,
+            Point::new(10.0, 20.0)
+        );
+    }
+
+    #[test]
+    fn styled_view_komponen_utama_menembus_teks_dan_scale() {
+        let theme = theme();
+        let putih = Color::rgb(0xFF, 0xFF, 0xFF);
+        // Setiap komponen utama punya ukuran dasar untuk faktor font
+        // dan menerima override warna/ukuran/scale saat view dibangun.
+        macro_rules! cek {
+            ($komponen:expr) => {{
+                let komponen = $komponen;
+                let base = komponen
+                    .base_font_size(&theme)
+                    .expect("komponen katalog punya ukuran font dasar");
+                assert!(base > 0.0);
+                let context = RenderStyleContext::from_override(
+                    &StyleOverride::new().foreground(putih).font_size(base * 1.5),
+                    &theme,
+                    Some(base),
+                );
+                assert_eq!(context.apply_to_font_size(base), base * 1.5);
+                assert_eq!(context.foreground(), Some(putih));
+                let _element = komponen
+                    .styled()
+                    .foreground(putih)
+                    .font_size(base * 1.5)
+                    .scale(1.25)
+                    .view(&theme);
+            }};
+        }
+        cek!(Button::filled("Simpan"));
+        cek!(TextField::new("cari"));
+        cek!(Chip::new("tag"));
+        cek!(TabBar::default());
+        cek!(Card::new("Judul", "Isi"));
+        cek!(List::default());
+        cek!(Menu::default());
+        cek!(Dialog::basic("Judul", "Isi"));
+        // Tiga komponen yang sebelumnya belum punya ComponentStyle
+        // kini ikut bisa dioverride dan di-view lewat Styled.
+        let _utas = AgentThread::new("utas-1", "Judul")
+            .styled()
+            .foreground(putih)
+            .scale(1.1)
+            .view(&theme);
+        let _ringkasan = DiagnosticSummary {
+            errors: 1,
+            warnings: 2,
+            infos: 0,
+            hints: 0,
+        }
+        .styled()
+        .font_size(18.0)
+        .view(&theme);
+        let _grafik = GitLogGraph::new(&[]).styled().scale(0.9).view(&theme);
+    }
+
+    #[test]
+    fn view_with_style_memasang_konteks_tanpa_mengubah_api_lama() {
+        let theme = theme();
+        let label = Label::new("Judul");
+        let _biasa = label.view(&theme);
+        let context = RenderStyleContext::from_override(
+            &StyleOverride::new()
+                .foreground(Color::rgb(0xD4, 0x2B, 0x2B))
+                .font_size(26.0),
+            &theme,
+            label.base_font_size(&theme),
+        );
+        let _kustom = label.view_with_style(&theme, context);
+        // Konteks tidak bocor keluar pembangunan view.
+        assert_eq!(current_render_context(), None);
     }
 
     #[test]

@@ -6,9 +6,11 @@
 //! dipetakan ke token tema Hutan Malam/Siang.
 
 use crate::native::{
-    accent_bg, faint, hover, iced_color, icon_glyph, muted, muted_text, on_accent, raised,
-    themed_text, tone_bg, ComponentEvent,
+    accent_bg, context_font_size, context_text_color, context_text_color_for, faint, hover,
+    iced_color, icon_glyph, muted, muted_text, on_accent, raised, render_context, themed_text,
+    tone_bg, ComponentEvent,
 };
+use crate::style::ComponentState;
 use crate::{Avatar, Tone};
 use iced::widget::{
     button, column, container, progress_bar, row, space, stack, text, text_input, Space,
@@ -18,7 +20,7 @@ use iced::{Background, Border, Center, Font, Length, Shadow, Vector};
 /// Teks tebal/semibold bertema.
 fn bold_text<'a>(content: impl Into<String>, size: f32, color: Color, semibold: bool) -> El<'a> {
     text(content.into())
-        .size(size)
+        .size(context_font_size(size))
         .font(Font {
             weight: if semibold {
                 iced::font::Weight::Semibold
@@ -27,7 +29,7 @@ fn bold_text<'a>(content: impl Into<String>, size: f32, color: Color, semibold: 
             },
             ..Font::DEFAULT
         })
-        .color(iced_color(color))
+        .color(iced_color(context_text_color(color)))
         .into()
 }
 
@@ -39,6 +41,7 @@ fn small_button<'a>(label: &str, active: bool, theme: &Theme, event: ComponentEv
         (raised(theme), theme.foreground, theme.border)
     };
     let theme = theme.clone();
+    let context = render_context();
     button(bold_text(label.to_owned(), 11.5, fg, true))
         .padding([0.0, 8.0])
         .height(24.0)
@@ -48,7 +51,16 @@ fn small_button<'a>(label: &str, active: bool, theme: &Theme, event: ComponentEv
                 button::Status::Hovered | button::Status::Pressed if !active => hover(&theme),
                 _ => bg,
             }))),
-            text_color: iced_color(fg),
+            text_color: iced_color(context_text_color_for(
+                context,
+                fg,
+                match status {
+                    button::Status::Hovered => ComponentState::Hover,
+                    button::Status::Pressed => ComponentState::Pressed,
+                    button::Status::Disabled => ComponentState::Disabled,
+                    button::Status::Active => ComponentState::Enabled,
+                },
+            )),
             border: Border {
                 color: iced_color(border),
                 width: 1.0,
@@ -63,6 +75,7 @@ fn small_button<'a>(label: &str, active: bool, theme: &Theme, event: ComponentEv
 /// Pil tonal lama: padding 8x2 radius penuh semibold 11, klik opsional.
 fn tonal_pill<'a>(label: &str, theme: &Theme, event: Option<ComponentEvent>) -> El<'a> {
     let theme = theme.clone();
+    let context = render_context();
     button(bold_text(label.to_owned(), 11.0, theme.accent, true))
         .padding([2.0, 8.0])
         .on_press_maybe(event)
@@ -71,7 +84,11 @@ fn tonal_pill<'a>(label: &str, theme: &Theme, event: Option<ComponentEvent>) -> 
                 button::Status::Hovered | button::Status::Pressed => hover(&theme),
                 _ => accent_bg(&theme),
             }))),
-            text_color: iced_color(theme.accent),
+            text_color: iced_color(context_text_color_for(
+                context,
+                theme.accent,
+                ComponentState::Enabled,
+            )),
             border: Border {
                 color: iced_color(accent_bg(&theme)),
                 width: 0.0,
@@ -1021,6 +1038,7 @@ fn m3_button<'a>(
         border,
         radius,
     } = style;
+    let context = render_context();
     button(content)
         .padding(0.0)
         .on_press_maybe(event)
@@ -1035,7 +1053,16 @@ fn m3_button<'a>(
             };
             button::Style {
                 background,
-                text_color: iced_color(fg),
+                text_color: iced_color(context_text_color_for(
+                    context,
+                    fg,
+                    match status {
+                        button::Status::Hovered => ComponentState::Hover,
+                        button::Status::Pressed => ComponentState::Pressed,
+                        button::Status::Disabled => ComponentState::Disabled,
+                        button::Status::Active => ComponentState::Enabled,
+                    },
+                )),
                 border: Border {
                     color: border.map_or(iced::Color::TRANSPARENT, iced_color),
                     width: if border.is_some() { 1.0 } else { 0.0 },
@@ -1070,6 +1097,7 @@ fn boxed<'a>(
     border: Option<Color>,
     radius: f32,
 ) -> container::Container<'a, ComponentEvent> {
+    let fg = context_text_color(fg);
     container(content).style(move |_| container::Style {
         text_color: Some(iced_color(fg)),
         background: Some(Background::Color(iced_color(bg))),
@@ -1577,12 +1605,17 @@ fn search_bar_view<'a>(bar: &SearchBar, theme: &Theme, id: &str) -> El<'a> {
         theme.foreground
     };
     let input_id = id.to_owned();
+    let context = render_context();
     let mut input = text_input(&bar.placeholder, &bar.query)
         .padding(0.0)
-        .size(14.0)
+        .size(context_font_size(14.0))
         .width(Length::Fill)
         .style({
-            let (placeholder, value, selection) = (muted(theme), fg, theme.selection);
+            let (placeholder, value, selection) = (
+                muted(theme),
+                context_text_color_for(context, fg, ComponentState::Enabled),
+                theme.selection,
+            );
             move |_, _| text_input::Style {
                 background: Background::Color(iced::Color::TRANSPARENT),
                 border: Border {

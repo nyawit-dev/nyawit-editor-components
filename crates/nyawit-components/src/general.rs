@@ -9,9 +9,11 @@
 //! [`crate::native::ComponentEvent`].
 
 use crate::native::{
-    accent_bg, faint, hover, iced_color, icon_glyph, muted, muted_text, on_accent, raised,
-    surface_style, themed_text, ComponentEvent,
+    accent_bg, context_font_size, context_text_color, context_text_color_for, faint, hover,
+    iced_color, icon_glyph, muted, muted_text, on_accent, raised, render_context, surface_style,
+    themed_text, ComponentEvent,
 };
+use crate::style::ComponentState;
 use crate::{Size, Tone};
 use iced::font::{Style as FontStyle, Weight};
 use iced::widget::{
@@ -2279,8 +2281,8 @@ fn styled_text<'a>(
         font.style = FontStyle::Italic;
     }
     text(content.into())
-        .size(size)
-        .color(iced_color(color))
+        .size(context_font_size(size))
+        .color(iced_color(context_text_color(color)))
         .font(font)
         .into()
 }
@@ -2302,6 +2304,7 @@ fn text_button<'a>(
     message: Option<ComponentEvent>,
 ) -> Element<'a, ComponentEvent> {
     let theme = theme.clone();
+    let context = render_context();
     let enabled = message.is_some();
     button(content)
         .padding(padding_xy(4.0, 2.0))
@@ -2313,7 +2316,15 @@ fn text_button<'a>(
                 }
                 _ => None,
             },
-            text_color: iced_color(if enabled { color } else { theme.line_number }),
+            text_color: iced_color(context_text_color_for(
+                context,
+                if enabled { color } else { theme.line_number },
+                if enabled {
+                    ComponentState::Enabled
+                } else {
+                    ComponentState::Disabled
+                },
+            )),
             border: Border {
                 color: iced_color(theme.border),
                 width: 0.0,
@@ -2555,6 +2566,7 @@ impl RadioGroup {
     /// nonaktif) tampil redup dan tidak bisa dipilih.
     pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
         let font_size = self.size.font_size();
+        let context = render_context();
         let id = event_id(&self.label, "radio-group");
         let options: Vec<Element<'_, ComponentEvent>> = self
             .options
@@ -2589,7 +2601,7 @@ impl RadioGroup {
                     )
                     .size(18.0)
                     .spacing(9.0)
-                    .text_size(13.0)
+                    .text_size(context_font_size(13.0))
                     .style(move |_iced_theme, status| radio::Style {
                         background: Background::Color(iced_color(raised(&theme))),
                         dot_color: iced_color(theme.accent),
@@ -2601,7 +2613,15 @@ impl RadioGroup {
                                 theme.border
                             },
                         ),
-                        text_color: Some(iced_color(theme.foreground)),
+                        text_color: Some(iced_color(context_text_color_for(
+                            context,
+                            theme.foreground,
+                            if selected {
+                                ComponentState::Selected
+                            } else {
+                                ComponentState::Enabled
+                            },
+                        ))),
                     })
                     .into()
                 }
@@ -2650,15 +2670,15 @@ impl SegmentedControl {
                 };
                 let message = (!self.disabled && !segment.disabled)
                     .then(|| ComponentEvent::Selected("segmented-control".to_string(), index));
-                let fg = if message.is_none() {
+                let fg = context_text_color(if message.is_none() {
                     theme.line_number
                 } else if selected {
                     on_accent(theme)
                 } else {
                     muted(theme)
-                };
+                });
                 let theme = theme.clone();
-                button(text(label).size(12.5).font(Font {
+                button(text(label).size(context_font_size(12.5)).font(Font {
                     weight: if selected {
                         Weight::Semibold
                     } else {
@@ -2752,11 +2772,16 @@ impl Pagination {
     pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
         let small_button = |label: &str, page: Option<usize>| -> Element<'_, ComponentEvent> {
             let theme = theme.clone();
+            let context = render_context();
             let enabled = page.is_some();
-            button(text(label.to_owned()).size(11.5).font(Font {
-                weight: Weight::Semibold,
-                ..Font::DEFAULT
-            }))
+            button(
+                text(label.to_owned())
+                    .size(context_font_size(11.5))
+                    .font(Font {
+                        weight: Weight::Semibold,
+                        ..Font::DEFAULT
+                    }),
+            )
             .padding([0.0, 8.0])
             .height(24.0)
             .on_press_maybe(
@@ -2767,11 +2792,15 @@ impl Pagination {
                     button::Status::Hovered | button::Status::Pressed if enabled => hover(&theme),
                     _ => raised(&theme),
                 }))),
-                text_color: iced_color(if enabled {
-                    theme.foreground
-                } else {
-                    theme.line_number
-                }),
+                text_color: iced_color(context_text_color_for(
+                    context,
+                    if enabled {
+                        theme.foreground
+                    } else {
+                        theme.line_number
+                    },
+                    ComponentState::Enabled,
+                )),
                 border: Border {
                     color: iced_color(theme.border),
                     width: 1.0,
@@ -2792,20 +2821,24 @@ impl Pagination {
                 PaginationItem::Page(page) => {
                     let selected = page == self.page;
                     let theme = theme.clone();
-                    let fg = if selected {
+                    let fg = context_text_color(if selected {
                         on_accent(&theme)
                     } else {
                         muted(&theme)
-                    };
+                    });
                     content = content.push(
-                        button(text(page.to_string()).size(12).font(Font {
-                            weight: if selected {
-                                Weight::Semibold
-                            } else {
-                                Weight::Normal
-                            },
-                            ..Font::DEFAULT
-                        }))
+                        button(
+                            text(page.to_string())
+                                .size(context_font_size(12.0))
+                                .font(Font {
+                                    weight: if selected {
+                                        Weight::Semibold
+                                    } else {
+                                        Weight::Normal
+                                    },
+                                    ..Font::DEFAULT
+                                }),
+                        )
                         .padding(0)
                         .width(28.0)
                         .height(28.0)
@@ -2866,19 +2899,20 @@ impl Accordion {
                 let message =
                     (!item.disabled).then(|| ComponentEvent::Selected(item.title.clone(), index));
                 let theme_header = theme.clone();
+                let context = render_context();
                 let header = button(
                     row![
                         text(item.title.clone())
-                            .size(12.5)
+                            .size(context_font_size(12.5))
                             .font(Font {
                                 weight: Weight::Semibold,
                                 ..Font::DEFAULT
                             })
-                            .color(iced_color(if item.disabled {
+                            .color(iced_color(context_text_color(if item.disabled {
                                 theme.line_number
                             } else {
                                 theme.foreground
-                            })),
+                            }))),
                         Space::new().width(Length::Fill),
                         themed_text(if item.expanded { "▴" } else { "▾" }, 12.0, muted(theme),),
                     ]
@@ -2894,7 +2928,11 @@ impl Accordion {
                         button::Status::Hovered | button::Status::Pressed => hover(&theme_header),
                         _ => raised(&theme_header),
                     }))),
-                    text_color: iced_color(theme_header.foreground),
+                    text_color: iced_color(context_text_color_for(
+                        context,
+                        theme_header.foreground,
+                        ComponentState::Enabled,
+                    )),
                     border: Border {
                         color: iced_color(theme_header.border),
                         width: 1.0,
@@ -3164,12 +3202,12 @@ impl Thumbnail {
             let theme_pill = theme.clone();
             container(
                 text("✓ Dipilih")
-                    .size(11)
+                    .size(context_font_size(11.0))
                     .font(Font {
                         weight: Weight::Semibold,
                         ..Font::DEFAULT
                     })
-                    .color(iced_color(theme.accent)),
+                    .color(iced_color(context_text_color(theme.accent))),
             )
             .padding([2.0, 8.0])
             .style(move |_iced_theme| container::Style {
@@ -3258,7 +3296,7 @@ fn markdown_spans(
             };
             span(text)
                 .font(font)
-                .color(iced_color(color))
+                .color(iced_color(context_text_color(color)))
                 .underline(md_span.is_link())
                 .link_maybe(if md_span.is_link() {
                     md_span.link.clone()
@@ -3277,7 +3315,7 @@ fn markdown_rich_text<'a>(
     force_bold: bool,
 ) -> Element<'a, ComponentEvent> {
     rich_text(markdown_spans(spans, theme, base_color, force_bold))
-        .size(size)
+        .size(context_font_size(size))
         .width(Length::Fill)
         .on_link_click(ComponentEvent::Pressed)
         .into()

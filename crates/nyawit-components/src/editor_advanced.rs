@@ -11,8 +11,10 @@
 //! pengguna sehingga berbasis satu.
 
 use crate::native::{
-    accent_bg, faint, hover, iced_color, muted, muted_text, raised, themed_text, ComponentEvent,
+    accent_bg, context_font_size, context_text_color, context_text_color_for, faint, hover,
+    iced_color, muted, muted_text, raised, render_context, themed_text, ComponentEvent,
 };
+use crate::style::ComponentState;
 use crate::Tone;
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Stroke};
 use iced::widget::{button, column, container, row, space, text, text_input};
@@ -1616,14 +1618,15 @@ fn chip_button<'a>(
         (raised(theme), theme.foreground, theme.border)
     };
     let theme = theme.clone();
+    let context = render_context();
     button(
         text(label.to_string())
-            .size(11.5)
+            .size(context_font_size(11.5))
             .font(iced::Font {
                 weight: iced::font::Weight::Semibold,
                 ..iced::Font::DEFAULT
             })
-            .color(iced_color(foreground)),
+            .color(iced_color(context_text_color(foreground))),
     )
     .padding([0.0, 8.0])
     .height(24.0)
@@ -1633,7 +1636,16 @@ fn chip_button<'a>(
             button::Status::Hovered | button::Status::Pressed if !active => hover(&theme),
             _ => background,
         }))),
-        text_color: iced_color(foreground),
+        text_color: iced_color(context_text_color_for(
+            context,
+            foreground,
+            match status {
+                button::Status::Hovered => ComponentState::Hover,
+                button::Status::Pressed => ComponentState::Pressed,
+                button::Status::Disabled => ComponentState::Disabled,
+                button::Status::Active => ComponentState::Enabled,
+            },
+        )),
         border: Border {
             color: iced_color(border),
             width: 1.0,
@@ -1650,7 +1662,7 @@ fn input_style(theme: &Theme) -> impl Fn(&iced::Theme, text_input::Status) -> te
     let background = iced_color(theme.background);
     let border = iced_color(theme.border);
     let accent = iced_color(theme.accent);
-    let foreground = iced_color(theme.foreground);
+    let foreground = iced_color(context_text_color(theme.foreground));
     let placeholder = iced_color(theme.line_number);
     let selection = iced_color(theme.selection);
     move |_, status| text_input::Style {
@@ -2048,9 +2060,9 @@ impl CompletionPopup {
                     };
                     let mut parts: Vec<Element<'_, ComponentEvent>> =
                         vec![text(item.label.clone())
-                            .size(12.5)
+                            .size(context_font_size(12.5))
                             .font(iced::Font::MONOSPACE)
-                            .color(iced_color(label_color))
+                            .color(iced_color(context_text_color(label_color)))
                             .into()];
                     parts.push(space().width(Length::Fill).into());
                     if let Some(detail) = &item.detail {
@@ -2126,9 +2138,9 @@ impl HoverPopup {
             if !title.is_empty() {
                 lines.push(
                     text(title.clone())
-                        .size(12)
+                        .size(context_font_size(12.0))
                         .font(iced::Font::MONOSPACE)
-                        .color(iced_color(theme.syntax.function))
+                        .color(iced_color(context_text_color(theme.syntax.function)))
                         .into(),
                 );
             }
@@ -2177,7 +2189,7 @@ impl FindReplaceBar {
                 self.query.clone(),
             ))
             .padding([6.0, 9.0])
-            .size(12)
+            .size(context_font_size(12.0))
             .font(iced::Font::MONOSPACE)
             .style(input_style(theme))
             .width(Length::Fill);
@@ -2198,7 +2210,7 @@ impl FindReplaceBar {
                 self.replacement.clone(),
             ))
             .padding([6.0, 9.0])
-            .size(12)
+            .size(context_font_size(12.0))
             .font(iced::Font::MONOSPACE)
             .style(input_style(theme))
             .width(Length::Fill);

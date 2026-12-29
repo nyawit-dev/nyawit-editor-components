@@ -18,9 +18,11 @@ use iced::{Alignment, Background, Border, Element, Font, Length, Shadow};
 use nyawit_editor_theme::{Color, Theme};
 
 use crate::native::{
-    accent_bg, faint, hover, iced_color, icon_glyph, muted, muted_text, raised, surface_style,
-    themed_text, ComponentEvent,
+    accent_bg, context_font_size, context_text_color, context_text_color_for, faint, hover,
+    iced_color, icon_glyph, muted, muted_text, raised, render_context, surface_style, themed_text,
+    ComponentEvent,
 };
+use crate::style::ComponentState;
 use crate::{Avatar, Size, Tone};
 
 /// Teks tebal/semibold bertema.
@@ -31,7 +33,7 @@ fn bold_text<'a>(
     semibold: bool,
 ) -> Element<'a, ComponentEvent> {
     text(content.into())
-        .size(size)
+        .size(context_font_size(size))
         .font(Font {
             weight: if semibold {
                 iced::font::Weight::Semibold
@@ -40,7 +42,7 @@ fn bold_text<'a>(
             },
             ..Font::DEFAULT
         })
-        .color(iced_color(color))
+        .color(iced_color(context_text_color(color)))
         .into()
 }
 
@@ -1641,7 +1643,7 @@ fn flat_container(
     radius: f32,
 ) -> container::Style {
     container::Style {
-        text_color: Some(iced_color(foreground)),
+        text_color: Some(iced_color(context_text_color(foreground))),
         background: Some(Background::Color(iced_color(background))),
         border: Border {
             color: iced_color(border),
@@ -2047,10 +2049,11 @@ impl PromptInput {
     /// tombol kirim `Submitted("prompt-input", nilai)`.
     pub fn view(&self, theme: &Theme) -> Element<'_, ComponentEvent> {
         let input_theme = theme.clone();
+        let context = render_context();
         let input = text_input(&self.placeholder, &self.value)
             .width(Length::Fill)
             .padding(0)
-            .size(12.0)
+            .size(context_font_size(12.0))
             .on_input_maybe((!self.disabled).then_some(|value: String| {
                 ComponentEvent::TextChanged("prompt-input".to_string(), value)
             }))
@@ -2073,7 +2076,11 @@ impl PromptInput {
                     },
                     icon: iced_color(faint(&input_theme)),
                     placeholder: iced_color(faint(&input_theme)),
-                    value: iced_color(input_theme.foreground),
+                    value: iced_color(context_text_color_for(
+                        context,
+                        input_theme.foreground,
+                        ComponentState::Enabled,
+                    )),
                     selection: iced_color(input_theme.selection),
                 }
             });
@@ -2186,9 +2193,9 @@ impl KeybindingDisplay {
         let theme = theme.clone();
         container(
             text(self.format())
-                .size(11)
+                .size(context_font_size(11.0))
                 .font(Font::MONOSPACE)
-                .color(iced_color(theme.foreground)),
+                .color(iced_color(context_text_color(theme.foreground))),
         )
         .padding([2.0, 6.0])
         .style(move |_theme| {
