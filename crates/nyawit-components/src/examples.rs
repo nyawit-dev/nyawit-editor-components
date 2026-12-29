@@ -1,9 +1,9 @@
-//! Kumpulan contoh kode Rust untuk seluruh 68 komponen Nyawit.
+//! Kumpulan contoh kode Rust untuk seluruh 76 komponen Nyawit.
 //!
 //! Dipakai oleh showcase iced (`</>`) dan binary sampel `nyawit-showcase`
 //! agar setiap komponen langsung memiliki contoh penggunaan nyata.
 
-/// Daftar berurutan `(nama_komponen, cuplikan_rust)` untuk 68 komponen.
+/// Daftar berurutan `(nama_komponen, cuplikan_rust)` untuk 76 komponen.
 pub const COMPONENT_EXAMPLES: &[(&str, &str)] = &[
     (
         "Label",
@@ -1099,6 +1099,149 @@ assert_eq!(circular.fraction(), 0.25);
 use nyawit_editor_theme::Theme;
 let theme = Theme::hutan_malam();
 let _element = linear.view(&theme);"#,
+    ),
+    (
+        "Select",
+        r#"use nyawit_components::extra::{Select, SelectOption};
+use nyawit_components::general::Key;
+
+let mut tema = Select::new(
+    "Tema",
+    vec![
+        SelectOption::new("Hutan Malam"),
+        SelectOption::new("Hutan Siang"),
+    ],
+);
+assert!(tema.handle_key(Key::Down));
+assert!(tema.handle_key(Key::Down));
+assert!(tema.handle_key(Key::Enter));
+assert_eq!(tema.display_text(), "Hutan Siang");
+
+// Tampilan iced native:
+use nyawit_editor_theme::Theme;
+let theme = Theme::hutan_malam();
+let _element = tema.view(&theme);"#,
+    ),
+    (
+        "NumberInput",
+        r#"use nyawit_components::extra::NumberInput;
+
+let mut jumlah = NumberInput::new("Jumlah pohon", 10.0, 0.0, 1_000.0).with_step(5.0);
+jumlah.set_text("1.250,5");
+assert!(jumlah.commit_text());
+assert_eq!(jumlah.value, 1_000.0);
+
+// Tampilan iced native:
+use nyawit_editor_theme::Theme;
+let theme = Theme::hutan_malam();
+let _element = jumlah.view(&theme);"#,
+    ),
+    (
+        "ColorPicker",
+        r##"use nyawit_components::extra::ColorPicker;
+use nyawit_editor_theme::Color;
+
+let mut aksen = ColorPicker::new("Warna aksen", Color::rgb(0x2E, 0x7D, 0x32));
+aksen.set_hex_text("#FFCA28");
+assert!(aksen.commit_hex());
+assert_eq!(aksen.color, Color::rgb(0xFF, 0xCA, 0x28));
+
+// Tampilan iced native:
+use nyawit_editor_theme::Theme;
+let theme = Theme::hutan_malam();
+let _element = aksen.view(&theme);"##,
+    ),
+    (
+        "RangeSlider",
+        r#"use nyawit_components::extra::RangeSlider;
+use nyawit_components::general::Key;
+
+let mut harga = RangeSlider::new("Harga", 20.0, 80.0, 0.0, 100.0).with_step(5.0);
+assert!(harga.handle_key(Key::Right));
+assert!(harga.handle_key(Key::Tab));
+assert!(harga.handle_key(Key::Left));
+assert_eq!((harga.low, harga.high), (25.0, 75.0));
+
+// Tampilan iced native:
+use nyawit_editor_theme::Theme;
+let theme = Theme::hutan_malam();
+let _element = harga.view(&theme);"#,
+    ),
+    (
+        "SplitButton",
+        r#"use nyawit_components::extra::{MenuAction, SplitButton};
+use nyawit_components::general::Key;
+
+let mut simpan = SplitButton::new(
+    "Simpan",
+    vec![MenuAction::new("Simpan sebagai…"), MenuAction::new("Ekspor")],
+);
+assert!(simpan.handle_key(Key::Down));
+assert!(simpan.open);
+assert!(simpan.handle_key(Key::Escape));
+assert!(!simpan.open);
+
+// Tampilan iced native:
+use nyawit_editor_theme::Theme;
+let theme = Theme::hutan_malam();
+let _element = simpan.view(&theme);"#,
+    ),
+    (
+        "ButtonGroup",
+        r#"use nyawit_components::extra::{ButtonGroup, MenuAction};
+use nyawit_components::general::Key;
+
+let mut rata = ButtonGroup::new(
+    "Rata teks",
+    vec![
+        MenuAction::new("Kiri"),
+        MenuAction::new("Tengah"),
+        MenuAction::new("Kanan"),
+    ],
+);
+assert!(rata.handle_key(Key::Right));
+assert!(rata.handle_key(Key::Enter));
+assert_eq!(rata.selected, Some(1));
+
+// Tampilan iced native:
+use nyawit_editor_theme::Theme;
+let theme = Theme::hutan_malam();
+let _element = rata.view(&theme);"#,
+    ),
+    (
+        "FabMenu",
+        r#"use nyawit_components::extra::{FabMenu, MenuAction};
+use nyawit_components::general::Key;
+
+let mut buat = FabMenu::new(
+    "Buat baru",
+    vec![MenuAction::new("Berkas"), MenuAction::new("Folder")],
+);
+assert!(buat.handle_key(Key::Enter));
+assert!(buat.open);
+assert!(buat.handle_key(Key::Escape));
+assert!(!buat.open);
+
+// Tampilan iced native:
+use nyawit_editor_theme::Theme;
+let theme = Theme::hutan_malam();
+let _element = buat.view(&theme);"#,
+    ),
+    (
+        "SideSheet",
+        r#"use nyawit_components::extra::SideSheet;
+use nyawit_components::general::Key;
+
+let mut detail = SideSheet::new("Detail berkas", "lib.rs — 2.776 baris");
+assert!(detail.open);
+assert!(detail.handle_key(Key::Escape));
+assert!(!detail.open);
+detail.show();
+
+// Tampilan iced native:
+use nyawit_editor_theme::Theme;
+let theme = Theme::hutan_malam();
+let _element = detail.view(&theme);"#,
     ),
 ];
 

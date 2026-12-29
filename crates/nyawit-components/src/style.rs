@@ -75,6 +75,9 @@ use iced::{
 };
 use nyawit_editor_theme::{Color, Theme};
 
+use crate::extra::{
+    ButtonGroup, ColorPicker, FabMenu, NumberInput, RangeSlider, Select, SideSheet, SplitButton,
+};
 use crate::git_graph::GitLogGraph;
 use crate::native::{iced_color, ComponentEvent};
 
@@ -1074,7 +1077,7 @@ pub fn with_render_context<T>(context: RenderStyleContext, build: impl FnOnce() 
 }
 
 /// Komponen yang punya gaya dasar dari tema untuk dioverride.
-/// Diimplementasikan seluruh katalog 68 komponen.
+/// Diimplementasikan seluruh katalog 76 komponen.
 pub trait ComponentStyle {
     /// Gaya bawaan komponen ini pada tema + keadaan tertentu,
     /// geometri dalam dp/sp sebelum density.
@@ -1376,6 +1379,14 @@ impl_component_view!(
     HoverPopup,
     FindReplaceBar,
     GitLogGraph,
+    Select,
+    NumberInput,
+    ColorPicker,
+    RangeSlider,
+    SplitButton,
+    ButtonGroup,
+    FabMenu,
+    SideSheet,
 );
 
 /// Pembungkus scale visual: layout, ukuran, dan pohon state persis
@@ -2216,6 +2227,112 @@ impl_component_style! {
     GitLogGraph => |_this: &GitLogGraph, theme: &Theme, _state| {
         ResolvedStyle::background(theme).with_font_size(12.0)
     };
+    Select => |this: &Select, theme: &Theme, state| {
+        let state = if this.disabled { ComponentState::Disabled } else { state };
+        disabled_dim(
+            ResolvedStyle::new(theme.surface_variant, theme.foreground)
+                .with_shape(CornerRadius::all(7.0))
+                .with_padding(Padding::symmetric(11.0, 8.0))
+                .with_height(36.0)
+                .with_font_size(13.0)
+                .with_border(Some(if this.focused || this.open {
+                    theme.primary
+                } else {
+                    theme.border
+                })),
+            theme,
+            state,
+        )
+    };
+    NumberInput => |this: &NumberInput, theme: &Theme, state| {
+        let state = if this.disabled { ComponentState::Disabled } else { state };
+        disabled_dim(
+            ResolvedStyle::new(theme.background, theme.foreground)
+                .with_shape(CornerRadius::all(7.0))
+                .with_padding(Padding::symmetric(11.0, 8.0))
+                .with_height(36.0)
+                .with_font_size(13.0)
+                .with_border(Some(if this.error.is_some() {
+                    theme.syntax.error
+                } else if this.focused {
+                    theme.primary
+                } else {
+                    theme.border
+                })),
+            theme,
+            state,
+        )
+    };
+    ColorPicker => |this: &ColorPicker, theme: &Theme, state| {
+        let state = if this.disabled { ComponentState::Disabled } else { state };
+        disabled_dim(
+            ResolvedStyle::new(this.color, theme.foreground)
+                .with_shape(CornerRadius::all(7.0))
+                .with_height(36.0)
+                .with_font_size(13.0)
+                .with_border(Some(theme.border)),
+            theme,
+            state,
+        )
+    };
+    RangeSlider => |this: &RangeSlider, theme: &Theme, state| {
+        let state = if this.disabled { ComponentState::Disabled } else { state };
+        disabled_dim(
+            ResolvedStyle::new(theme.surface_variant, theme.primary)
+                .with_shape(CornerRadius::all(geometry::SLIDER_TRACK / 2.0))
+                .with_height(geometry::SLIDER_TRACK)
+                .with_font_size(12.0),
+            theme,
+            state,
+        )
+    };
+    SplitButton => |this: &SplitButton, theme: &Theme, state| {
+        let state = if this.disabled { ComponentState::Disabled } else { state };
+        disabled_dim(
+            ResolvedStyle::new(theme.primary, theme.on_primary)
+                .with_shape(CornerRadius::all(18.0))
+                .with_padding(Padding::symmetric(16.0, 0.0))
+                .with_height(36.0)
+                .with_font_size(13.0),
+            theme,
+            state,
+        )
+    };
+    ButtonGroup => |this: &ButtonGroup, theme: &Theme, state| {
+        let state = if this.disabled { ComponentState::Disabled } else { state };
+        disabled_dim(
+            ResolvedStyle::new(theme.surface_variant, theme.foreground)
+                .with_shape(CornerRadius::all(8.0))
+                .with_padding(Padding::symmetric(14.0, 0.0))
+                .with_height(34.0)
+                .with_font_size(12.5)
+                .with_border(Some(theme.border)),
+            theme,
+            state,
+        )
+    };
+    FabMenu => |this: &FabMenu, theme: &Theme, state| {
+        let state = if this.disabled { ComponentState::Disabled } else { state };
+        disabled_dim(
+            ResolvedStyle::new(theme.primary, theme.on_primary)
+                .with_shape(CornerRadius::all(geometry::FAB_RADIUS))
+                .with_width(52.0)
+                .with_height(52.0)
+                .with_font_size(20.0)
+                .with_elevation(3.0),
+            theme,
+            state,
+        )
+    };
+    SideSheet => |this: &SideSheet, theme: &Theme, _state| {
+        ResolvedStyle::surface(theme)
+            .with_shape(CornerRadius::all(12.0))
+            .with_padding(Padding::all(16.0))
+            .with_width(this.width)
+            .with_font_size(12.5)
+            .with_elevation(6.0)
+            .with_border(Some(theme.border))
+    };
 }
 
 /// Button memakai resolusi gaya pill yang sudah ada sebagai dasar,
@@ -2506,6 +2623,23 @@ mod tests {
         cek!(TimePicker::new(9, 30));
         cek!(Carousel::default());
         cek!(ProgressIndicator::linear(0.5));
+        cek!(Select::new("Tema", vec![]));
+        cek!(NumberInput::new("Jumlah", 1.0, 0.0, 10.0));
+        cek!(ColorPicker::new("Aksen", Color::rgb(0x2E, 0x7D, 0x32)));
+        cek!(RangeSlider::new("Harga", 1.0, 9.0, 0.0, 10.0));
+        cek!(SplitButton::new(
+            "Simpan",
+            vec![crate::extra::MenuAction::new("Ekspor")]
+        ));
+        cek!(ButtonGroup::new(
+            "Rata",
+            vec![crate::extra::MenuAction::new("Kiri")]
+        ));
+        cek!(FabMenu::new(
+            "Buat",
+            vec![crate::extra::MenuAction::new("Berkas")]
+        ));
+        cek!(SideSheet::new("Detail", "Isi"));
     }
 
     #[test]

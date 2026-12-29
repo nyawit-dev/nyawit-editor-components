@@ -40,6 +40,11 @@ pub enum Key {
     Enter,
     Space,
     Escape,
+    /// Tab: pindah fokus ke komponen berikutnya (lihat
+    /// `crate::extra::FocusOrder`).
+    Tab,
+    /// Shift+Tab: pindah fokus ke komponen sebelumnya.
+    BackTab,
 }
 
 /// Arah susunan komponen.
@@ -405,7 +410,7 @@ impl Slider {
             Key::End => {
                 self.to_max();
             }
-            Key::Enter | Key::Space | Key::Escape => {}
+            Key::Enter | Key::Space | Key::Escape | Key::Tab | Key::BackTab => {}
         }
         self.value != before
     }
@@ -592,7 +597,7 @@ impl RadioGroup {
                 }
                 return false;
             }
-            Key::PageUp | Key::PageDown | Key::Escape => return false,
+            Key::PageUp | Key::PageDown | Key::Escape | Key::Tab | Key::BackTab => return false,
         }
         self.selected != before
     }
@@ -733,7 +738,13 @@ impl SegmentedControl {
                     self.select(last);
                 }
             }
-            Key::PageUp | Key::PageDown | Key::Enter | Key::Space | Key::Escape => {
+            Key::PageUp
+            | Key::PageDown
+            | Key::Enter
+            | Key::Space
+            | Key::Escape
+            | Key::Tab
+            | Key::BackTab => {
                 return false;
             }
         }
@@ -914,7 +925,7 @@ impl Breadcrumb {
                 Some(index) => self.navigate_to(index),
                 None => false,
             },
-            Key::PageUp | Key::PageDown | Key::Escape => false,
+            Key::PageUp | Key::PageDown | Key::Escape | Key::Tab | Key::BackTab => false,
         }
     }
 }
@@ -1120,7 +1131,7 @@ impl Pagination {
             }
             Key::Home => self.first(),
             Key::End => self.last(),
-            Key::Enter | Key::Space | Key::Escape => false,
+            Key::Enter | Key::Space | Key::Escape | Key::Tab | Key::BackTab => false,
         }
     }
 }
@@ -1321,7 +1332,7 @@ impl Accordion {
                 Some(index) => self.toggle(index).is_some(),
                 None => false,
             },
-            Key::PageUp | Key::PageDown | Key::Escape => false,
+            Key::PageUp | Key::PageDown | Key::Escape | Key::Tab | Key::BackTab => false,
         }
     }
 }

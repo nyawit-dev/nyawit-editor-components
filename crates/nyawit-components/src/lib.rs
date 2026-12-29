@@ -15,12 +15,18 @@ use nyawit_editor_theme::{Color, Theme};
 pub mod collab;
 pub mod editor_advanced;
 pub mod examples;
+pub mod extra;
 pub mod general;
 pub mod git_graph;
 pub mod material3;
 pub mod native;
 pub mod style;
 
+pub use extra::{
+    Accessible, AccessibleRole, ButtonGroup, ColorPicker, DropDown, FabMenu, FocusOrder, Hsv,
+    MenuAction, NumberInput, RangeSlider, RangeThumb, Select, SelectOption, Semantics, SheetSide,
+    SideSheet, SplitButton, VirtualWindow,
+};
 pub use native::ComponentEvent;
 pub use style::{
     current_render_context, with_render_context, ComponentColors, ComponentState, ComponentStyle,
@@ -561,6 +567,28 @@ impl TabBar {
         self.active
     }
 
+    /// Tangani keyboard: Right/Left berpindah tab, Home/End ke
+    /// tab pertama/terakhir.
+    pub fn handle_key(&mut self, key: crate::general::Key) -> bool {
+        use crate::general::Key;
+        if self.tabs.is_empty() {
+            return false;
+        }
+        match key {
+            Key::Right | Key::Down => {
+                self.activate_next();
+                true
+            }
+            Key::Left | Key::Up => {
+                self.activate_previous();
+                true
+            }
+            Key::Home => self.activate(0),
+            Key::End => self.activate(self.tabs.len() - 1),
+            _ => false,
+        }
+    }
+
     /// Pindah ke tab berikutnya, berputar ke awal.
     pub fn activate_next(&mut self) -> usize {
         if !self.tabs.is_empty() {
@@ -641,6 +669,47 @@ impl List {
     pub fn select_highlighted(&mut self) -> Option<usize> {
         let index = self.highlighted?;
         self.select(index).then_some(index)
+    }
+
+    /// Tangani keyboard: Down/Up menggeser sorotan (melewati
+    /// nonaktif), Home/End ke ujung, PageUp/PageDown melompat lima
+    /// baris, Enter/Space memilih sorotan, Escape membersihkan
+    /// sorotan. `true` bila tombol ditangani.
+    pub fn handle_key(&mut self, key: crate::general::Key) -> bool {
+        use crate::general::Key;
+        match key {
+            Key::Down => self.highlight_next().is_some(),
+            Key::Up => self.highlight_previous().is_some(),
+            Key::Home => {
+                self.highlighted = self.items.iter().position(|item| !item.disabled);
+                self.highlighted.is_some()
+            }
+            Key::End => {
+                self.highlighted = self.items.iter().rposition(|item| !item.disabled);
+                self.highlighted.is_some()
+            }
+            Key::PageDown => {
+                let mut moved = false;
+                for _ in 0..5 {
+                    moved |= self.highlight_next().is_some();
+                }
+                moved
+            }
+            Key::PageUp => {
+                let mut moved = false;
+                for _ in 0..5 {
+                    moved |= self.highlight_previous().is_some();
+                }
+                moved
+            }
+            Key::Enter | Key::Space => self.select_highlighted().is_some(),
+            Key::Escape => {
+                let had = self.highlighted.is_some();
+                self.highlighted = None;
+                had
+            }
+            _ => false,
+        }
     }
 
     fn step(&mut self, delta: isize) -> Option<usize> {
@@ -747,6 +816,55 @@ impl TreeNode {
         let mut entries = Vec::new();
         self.collect_entries(0, &mut entries);
         entries
+    }
+
+    /// Baris terlihat pada rentang `start..end` saja, sebagai
+    /// `(indeks_terlihat, kedalaman, simpul, jalur)`, untuk
+    /// virtualisasi: subpohon yang seluruhnya di luar rentang
+    /// dilewati memakai [`TreeNode::visible_count`], jadi pohon
+    /// ribuan simpul tidak mengumpulkan semua barisnya.
+    pub fn visible_window(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> Vec<(usize, usize, &TreeNode, String)> {
+        let mut rows = Vec::new();
+        let mut counter = 0usize;
+        self.collect_window(0, &self.label, start, end, &mut counter, &mut rows);
+        rows
+    }
+
+    fn collect_window<'a>(
+        &'a self,
+        depth: usize,
+        path: &str,
+        start: usize,
+        end: usize,
+        counter: &mut usize,
+        rows: &mut Vec<(usize, usize, &'a TreeNode, String)>,
+    ) {
+        let count = self.visible_count();
+        if *counter + count <= start || *counter >= end {
+            *counter += count;
+            return;
+        }
+        let index = *counter;
+        *counter += 1;
+        if index >= start && index < end {
+            rows.push((index, depth, self, path.to_owned()));
+        }
+        if self.expanded {
+            for child in &self.children {
+                child.collect_window(
+                    depth + 1,
+                    &format!("{path}/{}", child.label),
+                    start,
+                    end,
+                    counter,
+                    rows,
+                );
+            }
+        }
     }
 
     fn collect_entries<'a>(&'a self, depth: usize, entries: &mut Vec<(usize, &'a TreeNode)>) {
@@ -922,6 +1040,46 @@ impl Menu {
         self.step(-1);
     }
 
+    /// Tangani keyboard saat menu terbuka: Down/Up menggeser
+    /// sorotan, Home/End ke ujung, Escape menutup menu.
+    /// Enter/Space tidak memilih di sini (aplikasi membaca
+    /// `highlighted` lalu menutup), tetapi dilaporkan tertangani
+    /// agar tidak tembus ke komponen di belakangnya.
+    pub fn handle_key(&mut self, key: crate::general::Key) -> bool {
+        use crate::general::Key;
+        if !self.open {
+            return false;
+        }
+        match key {
+            Key::Down => {
+                self.next();
+                true
+            }
+            Key::Up => {
+                self.previous();
+                true
+            }
+            Key::Home => {
+                if let Some(first) = self.items.iter().position(MenuItem::is_selectable) {
+                    self.highlighted = first;
+                }
+                true
+            }
+            Key::End => {
+                if let Some(last) = self.items.iter().rposition(MenuItem::is_selectable) {
+                    self.highlighted = last;
+                }
+                true
+            }
+            Key::Enter | Key::Space => self.highlighted_item().is_some_and(MenuItem::is_selectable),
+            Key::Escape => {
+                self.dismiss();
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn step(&mut self, delta: isize) {
         let len = self.items.len();
         if len == 0 || !self.items.iter().any(MenuItem::is_selectable) {
@@ -960,6 +1118,17 @@ impl Popover {
             open: false,
         }
     }
+
+    /// Tangani keyboard: Escape menutup popover yang terbuka.
+    pub fn handle_key(&mut self, key: crate::general::Key) -> bool {
+        match key {
+            crate::general::Key::Escape if self.open => {
+                self.open = false;
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Dialog modal yang memblokir interaksi di belakangnya.
@@ -989,6 +1158,14 @@ impl Modal {
             true
         } else {
             false
+        }
+    }
+
+    /// Tangani keyboard: Escape menutup dialog yang bisa ditutup.
+    pub fn handle_key(&mut self, key: crate::general::Key) -> bool {
+        match key {
+            crate::general::Key::Escape if self.open => self.dismiss(),
+            _ => false,
         }
     }
 }
@@ -1921,6 +2098,92 @@ impl List {
     }
 }
 
+impl List {
+    /// Tinggi baris tetap untuk virtualisasi.
+    pub const ROW_HEIGHT: f32 = 32.0;
+
+    /// Gambar hanya baris pada jendela virtual `window` (lihat
+    /// [`crate::extra::VirtualWindow`]), diapit spacer agar tinggi
+    /// total tetap sama dengan daftar penuh. Untuk data ribuan
+    /// baris di dalam `scrollable`: aplikasi memperbarui offset
+    /// dari `on_scroll`, menghitung jendela, lalu menggambar ini.
+    /// [`List::view`] lama tetap menggambar semua baris.
+    pub fn view_virtual(
+        &self,
+        theme: &Theme,
+        window: crate::extra::VirtualWindow,
+    ) -> Element<'_, ComponentEvent> {
+        let mut children: Vec<Element<'_, ComponentEvent>> = Vec::new();
+        if window.top_spacer() > 0.0 {
+            children.push(crate::extra::spacer(window.top_spacer()));
+        }
+        for index in window.range() {
+            let Some(item) = self.items.get(index) else {
+                continue;
+            };
+            let highlighted = self.highlighted == Some(index);
+            let bg = if highlighted {
+                accent_bg(theme)
+            } else {
+                theme.current_line
+            };
+            let fg = if item.disabled {
+                faint(theme)
+            } else if highlighted {
+                theme.foreground
+            } else {
+                muted(theme)
+            };
+            let mut row_children: Vec<Element<'_, ComponentEvent>> = vec![
+                themed_text(if item.selected { "●" } else { "▣" }, 11.0, theme.accent),
+                text(item.label.clone())
+                    .size(12)
+                    .font(iced::Font::MONOSPACE)
+                    .color(iced_color(fg))
+                    .into(),
+            ];
+            if let Some(detail) = &item.detail {
+                row_children.push(iced::widget::Space::new().width(Length::Fill).into());
+                row_children.push(themed_text(detail.clone(), 10.5, faint(theme)));
+            }
+            children.push(
+                button(row(row_children).spacing(8).align_y(Alignment::Center))
+                    .padding([6, 10])
+                    .width(Length::Fill)
+                    .height(window.row_height)
+                    .style(flat_button_style(theme, bg, fg, 6.0, None))
+                    .on_press_maybe(
+                        (!item.disabled)
+                            .then(|| ComponentEvent::Selected("List".to_string(), index)),
+                    )
+                    .into(),
+            );
+        }
+        if window.bottom_spacer() > 0.0 {
+            children.push(crate::extra::spacer(window.bottom_spacer()));
+        }
+        column(children).width(Length::Fill).into()
+    }
+
+    /// Jalan pintas [`List::view_virtual`]: jendela dihitung dari
+    /// offset gulir + tinggi viewport dengan overscan 4 baris.
+    pub fn view_window(
+        &self,
+        theme: &Theme,
+        scroll_offset: f32,
+        viewport_height: f32,
+    ) -> Element<'_, ComponentEvent> {
+        let window = crate::extra::VirtualWindow::new(
+            self.items.len(),
+            Self::ROW_HEIGHT,
+            viewport_height,
+            scroll_offset,
+            4,
+        );
+        self.view_virtual(theme, window)
+    }
+}
+
 impl TreeNode {
     /// Gambar pohon lama: baris mono 12px padding-y 4 radius 5,
     /// indentasi 8 + kedalaman*16, awalan "▾ 📁 "/"▸ 📁 "/"  📄 ",
@@ -1980,6 +2243,98 @@ impl TreeNode {
             );
         }
         column(children).spacing(8).width(Length::Fill).into()
+    }
+}
+
+impl TreeNode {
+    /// Tinggi baris tetap untuk virtualisasi.
+    pub const ROW_HEIGHT: f32 = 28.0;
+
+    /// Gambar hanya baris pohon terlihat pada jendela virtual
+    /// `window` (total jendela = [`TreeNode::visible_count`]),
+    /// diapit spacer setinggi baris yang dilewati. Klik folder
+    /// `Toggled(jalur, expanded_baru)`, klik berkas
+    /// `Pressed(jalur)`, sama seperti [`TreeNode::view`].
+    pub fn view_virtual(
+        &self,
+        theme: &Theme,
+        window: crate::extra::VirtualWindow,
+    ) -> Element<'_, ComponentEvent> {
+        let mut children: Vec<Element<'_, ComponentEvent>> = Vec::new();
+        if window.top_spacer() > 0.0 {
+            children.push(crate::extra::spacer(window.top_spacer()));
+        }
+        for (_index, depth, node, path) in self.visible_window(window.start, window.end) {
+            let is_dir = !node.children.is_empty();
+            let prefix = if is_dir {
+                if node.expanded {
+                    "▾ 📁 "
+                } else {
+                    "▸ 📁 "
+                }
+            } else {
+                "  📄 "
+            };
+            let event = if is_dir {
+                ComponentEvent::Toggled(path, !node.expanded)
+            } else {
+                ComponentEvent::Pressed(path)
+            };
+            let fg = if is_dir {
+                theme.foreground
+            } else {
+                muted(theme)
+            };
+            children.push(
+                button(
+                    row(vec![
+                        iced::widget::Space::new()
+                            .width((depth as f32) * 16.0)
+                            .into(),
+                        text(format!("{prefix}{}", node.label))
+                            .size(12)
+                            .font(iced::Font::MONOSPACE)
+                            .color(iced_color(fg))
+                            .into(),
+                    ])
+                    .align_y(Alignment::Center),
+                )
+                .padding([4.0, 8.0])
+                .width(Length::Fill)
+                .height(window.row_height)
+                .style(flat_button_style(
+                    theme,
+                    theme.background.with_alpha(0),
+                    fg,
+                    5.0,
+                    None,
+                ))
+                .on_press(event)
+                .into(),
+            );
+        }
+        if window.bottom_spacer() > 0.0 {
+            children.push(crate::extra::spacer(window.bottom_spacer()));
+        }
+        column(children).width(Length::Fill).into()
+    }
+
+    /// Jalan pintas [`TreeNode::view_virtual`] dari offset gulir +
+    /// tinggi viewport dengan overscan 4 baris.
+    pub fn view_window(
+        &self,
+        theme: &Theme,
+        scroll_offset: f32,
+        viewport_height: f32,
+    ) -> Element<'_, ComponentEvent> {
+        let window = crate::extra::VirtualWindow::new(
+            self.visible_count(),
+            Self::ROW_HEIGHT,
+            viewport_height,
+            scroll_offset,
+            4,
+        );
+        self.view_virtual(theme, window)
     }
 }
 
@@ -2569,6 +2924,125 @@ impl DataTable {
     }
 }
 
+impl DataTable {
+    /// Tinggi baris data tetap untuk virtualisasi (kepala terpisah).
+    pub const ROW_HEIGHT: f32 = 32.0;
+
+    /// Gambar kepala tabel + hanya baris data pada jendela virtual
+    /// `window`, diapit spacer agar tinggi total tetap sama.
+    /// Peristiwa sama seperti [`DataTable::view_selected`].
+    pub fn view_virtual(
+        &self,
+        theme: &Theme,
+        selected_row: Option<usize>,
+        window: crate::extra::VirtualWindow,
+    ) -> Element<'_, ComponentEvent> {
+        let mut children: Vec<Element<'_, ComponentEvent>> = Vec::new();
+        let mut header_cells: Vec<Element<'_, ComponentEvent>> = Vec::new();
+        for (index, header) in self.headers.iter().enumerate() {
+            let sorted = self.sort_column == Some(index);
+            let arrow = if sorted {
+                if self.ascending {
+                    " ↑"
+                } else {
+                    " ↓"
+                }
+            } else {
+                ""
+            };
+            let fg = if sorted { theme.accent } else { muted(theme) };
+            header_cells.push(
+                button(
+                    container(bold_text(format!("{header}{arrow}"), 11.5, fg)).width(Length::Fill),
+                )
+                .padding([7, 10])
+                .width(Length::FillPortion(1))
+                .style(flat_button_style(theme, raised(theme), fg, 0.0, None))
+                .on_press(ComponentEvent::Selected("DataTable".to_string(), index))
+                .into(),
+            );
+        }
+        let theme_header = theme.clone();
+        children.push(
+            container(row(header_cells))
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    text_color: Some(iced_color(theme_header.foreground)),
+                    background: Some(Background::Color(iced_color(raised(&theme_header)))),
+                    border: Border {
+                        color: iced_color(theme_header.border),
+                        width: 1.0,
+                        radius: 0.0.into(),
+                    },
+                    shadow: Shadow::default(),
+                    snap: false,
+                })
+                .into(),
+        );
+        if window.top_spacer() > 0.0 {
+            children.push(crate::extra::spacer(window.top_spacer()));
+        }
+        for row_index in window.range() {
+            let Some(cells) = self.rows.get(row_index) else {
+                continue;
+            };
+            let bg = if selected_row == Some(row_index) {
+                accent_bg(theme)
+            } else if row_index % 2 == 0 {
+                theme.current_line
+            } else {
+                raised(theme)
+            };
+            let mut row_cells: Vec<Element<'_, ComponentEvent>> = Vec::new();
+            for index in 0..self.headers.len() {
+                row_cells.push(
+                    container(themed_text(
+                        cells.get(index).cloned().unwrap_or_default(),
+                        12.5,
+                        theme.foreground,
+                    ))
+                    .padding([6, 10])
+                    .width(Length::FillPortion(1))
+                    .into(),
+                );
+            }
+            let identity = cells.first().cloned().unwrap_or_default();
+            children.push(
+                button(row(row_cells))
+                    .padding(0)
+                    .width(Length::Fill)
+                    .height(window.row_height)
+                    .style(flat_button_style(theme, bg, theme.foreground, 0.0, None))
+                    .on_press(ComponentEvent::Pressed(identity))
+                    .into(),
+            );
+        }
+        if window.bottom_spacer() > 0.0 {
+            children.push(crate::extra::spacer(window.bottom_spacer()));
+        }
+        container(column(children)).width(Length::Fill).into()
+    }
+
+    /// Jalan pintas [`DataTable::view_virtual`] dari offset gulir +
+    /// tinggi viewport dengan overscan 4 baris.
+    pub fn view_window(
+        &self,
+        theme: &Theme,
+        selected_row: Option<usize>,
+        scroll_offset: f32,
+        viewport_height: f32,
+    ) -> Element<'_, ComponentEvent> {
+        let window = crate::extra::VirtualWindow::new(
+            self.rows.len(),
+            Self::ROW_HEIGHT,
+            viewport_height,
+            scroll_offset,
+            4,
+        );
+        self.view_virtual(theme, selected_row, window)
+    }
+}
+
 impl TextField {
     /// Gambar kolom masukan iced; ketikan melaporkan
     /// `TextChanged(placeholder, nilai)`, Enter melaporkan
@@ -2718,6 +3192,14 @@ pub const CATALOG: &[&str] = &[
     "TimePicker",
     "Carousel",
     "ProgressIndicator",
+    "Select",
+    "NumberInput",
+    "ColorPicker",
+    "RangeSlider",
+    "SplitButton",
+    "ButtonGroup",
+    "FabMenu",
+    "SideSheet",
 ];
 
 #[cfg(test)]
@@ -2858,7 +3340,81 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_list_menu_tabbar() {
+        use crate::general::Key;
+        let mut list = List {
+            items: vec![
+                ListItem::new("a"),
+                ListItem {
+                    disabled: true,
+                    ..ListItem::new("b")
+                },
+                ListItem::new("c"),
+            ],
+            highlighted: None,
+        };
+        assert!(list.handle_key(Key::Down));
+        assert_eq!(list.highlighted, Some(0));
+        assert!(list.handle_key(Key::Down));
+        assert_eq!(list.highlighted, Some(2));
+        assert!(list.handle_key(Key::Enter));
+        assert!(list.items[2].selected);
+        assert!(list.handle_key(Key::Escape));
+        assert_eq!(list.highlighted, None);
+
+        let mut menu = Menu {
+            items: vec![MenuItem::new("A"), MenuItem::new("B")],
+            open: false,
+            highlighted: 0,
+        };
+        assert!(!menu.handle_key(Key::Down));
+        menu.show();
+        assert!(menu.handle_key(Key::Down));
+        assert_eq!(menu.highlighted, 1);
+        assert!(menu.handle_key(Key::Escape));
+        assert!(!menu.open);
+
+        let mut bar = TabBar {
+            tabs: vec![Tab::new("a.rs"), Tab::new("b.rs")],
+            active: 0,
+        };
+        assert!(bar.handle_key(Key::Right));
+        assert_eq!(bar.active, 1);
+        assert!(bar.handle_key(Key::Home));
+        assert_eq!(bar.active, 0);
+    }
+
+    #[test]
+    fn virtual_window_tree_dan_tabel() {
+        let mut root = TreeNode::new("root");
+        root.expanded = true;
+        for index in 0..1_000 {
+            root.children
+                .push(TreeNode::new(format!("berkas-{index}.rs")));
+        }
+        assert_eq!(root.visible_count(), 1_001);
+        let rows = root.visible_window(500, 510);
+        assert_eq!(rows.len(), 10);
+        assert_eq!(rows[0].0, 500);
+        assert_eq!(rows[0].3, "root/berkas-499.rs");
+        assert_eq!(rows[9].3, "root/berkas-508.rs");
+
+        let window = crate::extra::VirtualWindow::new(
+            root.visible_count(),
+            TreeNode::ROW_HEIGHT,
+            280.0,
+            14_000.0,
+            2,
+        );
+        assert!(window.len() <= 14);
+        assert_eq!(
+            root.visible_window(window.start, window.end).len(),
+            window.len()
+        );
+    }
+
+    #[test]
     fn catalog_complete() {
-        assert_eq!(CATALOG.len(), 68);
+        assert_eq!(CATALOG.len(), 76);
     }
 }
